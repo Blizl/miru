@@ -567,6 +567,24 @@ impl V4l2Camera {
 
     /// Reads the next frame from the stream, returning decoded RGB24 and `CLOCK_MONOTONIC` timestamp.
     pub fn next_frame(&mut self, timeout_ms: i32) -> Result<CapturedFrame, CaptureError> {
+        self.dequeue_and_decode(timeout_ms, false).map(|(f, _)| f)
+    }
+
+    /// Reads the newest frame currently ready in the V4L2 ring buffer, skipping (without
+    /// JPEG decoding) any older frames that piled up while previous inference ran.
+    /// Returns `(frame, stale_dropped)`.
+    pub fn next_latest_frame_counted(
+        &mut self,
+        timeout_ms: i32,
+    ) -> Result<(CapturedFrame, usize), CaptureError> {
+        self.dequeue_and_decode(timeout_ms, true)
+    }
+
+    fn dequeue_and_decode(
+        &mut self,
+        timeout_ms: i32,
+        drop_stale: bool,
+    ) -> Result<(CapturedFrame, usize), CaptureError> {
         let raw_fd = self.fd.as_ref().ok_or(CaptureError::Closed)?.as_raw_fd();
         if !self.poll_readable(timeout_ms)? {
             return Err(CaptureError::Timeout(timeout_ms));
@@ -576,6 +594,24 @@ impl V4l2Camera {
         buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buf.memory = V4L2_MEMORY_MMAP;
         xioctl(raw_fd, VIDIOC_DQBUF, &mut buf, "VIDIOC_DQBUF")?;
+
+        let mut stale_dropped = 0usize;
+        if drop_stale {
+            for _ in 0..16 {
+                if !self.poll_readable(0)? {
+                    break;
+                }
+                // A newer frame is already ready in the V4L2 ring buffer; re-queue the
+                // superseded buffer without JPEG decoding and advance to the newest one.
+                xioctl(raw_fd, VIDIOC_QBUF, &mut buf, "VIDIOC_QBUF")?;
+                buf = unsafe { std::mem::zeroed() };
+                buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+                buf.memory = V4L2_MEMORY_MMAP;
+                xioctl(raw_fd, VIDIOC_DQBUF, &mut buf, "VIDIOC_DQBUF")?;
+                stale_dropped += 1;
+            }
+        }
+
         let ts_ns = monotonic_ns();
         let seq = buf.sequence;
         let idx = buf.index as usize;
@@ -601,13 +637,16 @@ impl V4l2Camera {
         let (rgb, width, height) = decode_res?;
         q_res?;
 
-        Ok(CapturedFrame {
-            rgb,
-            width,
-            height,
-            timestamp_mono_ns: ts_ns,
-            sequence: seq,
-        })
+        Ok((
+            CapturedFrame {
+                rgb,
+                width,
+                height,
+                timestamp_mono_ns: ts_ns,
+                sequence: seq,
+            },
+            stale_dropped,
+        ))
     }
 
     /// Synchronously executes `VIDIOC_STREAMOFF`, unmaps buffers, and closes the fd (LED off).
@@ -940,6 +979,24 @@ impl CameraSession {
             #[cfg(feature = "test-camera")]
             Self::Replay(c) => c.next_frame(timeout_ms),
         }
+    }
+
+    /// Reads the newest ready frame from the camera without blocking on an extra frame
+    /// interval when one is already queued, skipping older buffered frames without decoding.
+    /// Returns `(frame, stale_dropped)`. Replay cameras remain deterministic (`stale_dropped = 0`).
+    pub fn next_latest_frame_counted(
+        &mut self,
+        timeout_ms: i32,
+    ) -> Result<(CapturedFrame, usize), CaptureError> {
+        match self {
+            Self::V4l2(c) => c.next_latest_frame_counted(timeout_ms),
+            #[cfg(feature = "test-camera")]
+            Self::Replay(c) => c.next_frame(timeout_ms).map(|f| (f, 0)),
+        }
+    }
+
+    pub fn next_latest_frame(&mut self, timeout_ms: i32) -> Result<CapturedFrame, CaptureError> {
+        self.next_latest_frame_counted(timeout_ms).map(|(f, _)| f)
     }
 
     pub fn next_fresh_frame(&mut self, timeout_ms: i32) -> Result<CapturedFrame, CaptureError> {

@@ -975,6 +975,37 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
         );
         assert!(seen_progress.contains(&ScanProgress::EyesClosed));
 
+        // Verify infer_frame_for_scan skips heavy PAD models when attention rejects,
+        // while still running the full 4-model PAD ensemble when attention passes.
+        let sample_img = image::open(lfw_dir.join("Abdullah_Gul_0006.jpg")).unwrap().to_rgb8();
+        let (sw, sh) = sample_img.dimensions();
+        let sample_raw = sample_img.into_raw();
+        let att_rej_inf = strict_att_engine
+            .infer_frame_for_scan(&sample_raw, sw, sh, true, None)
+            .unwrap()
+            .expect("face detected");
+        assert!(
+            att_rej_inf.attention.as_ref().is_some_and(|a| !a.passed),
+            "expected attention failure under impossible threshold"
+        );
+        assert_eq!(
+            att_rej_inf.pad_model_probs.len(),
+            2,
+            "expected heavy PAD models to be skipped when attention fails, got {:?}",
+            att_rej_inf.pad_model_probs
+        );
+
+        let att_ok_inf = engine
+            .infer_frame_for_scan(&sample_raw, sw, sh, true, None)
+            .unwrap()
+            .expect("face detected");
+        assert_eq!(
+            att_ok_inf.pad_model_probs.len(),
+            4,
+            "expected full 4-model PAD ensemble when attention passes, got {:?}",
+            att_ok_inf.pad_model_probs
+        );
+
         // With require_attention=false override -> bypasses attention gate and unlocks
         let mut cam_att_bypass = CameraSession::open(&impossible_eye_cfg.camera).unwrap();
         let dec_att_bypass = run_verification_scan(

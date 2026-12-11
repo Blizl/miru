@@ -150,6 +150,8 @@ pub struct ScanTiming {
     pub total_cap_ms: u64,
     pub total_inf_ms: u64,
     pub fast_confirm_used: bool,
+    pub stale_dropped: usize,
+    pub att_short_circuits: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -263,8 +265,8 @@ pub fn run_verification_scan_timed(
 
         let poll_ms = if frames_seen == 0 { 1500 } else { 1000 };
         let t_cap = Instant::now();
-        let frame = match camera.next_frame(poll_ms) {
-            Ok(f) => f,
+        let (frame, dropped) = match camera.next_latest_frame_counted(poll_ms) {
+            Ok(res) => res,
             Err(CaptureError::Timeout(_)) => {
                 timing.total_cap_ms = timing
                     .total_cap_ms
@@ -284,29 +286,24 @@ pub fn run_verification_scan_timed(
             timing.f1_cap_ms = drain_ms.saturating_add(cap_ms);
         }
         timing.total_cap_ms = timing.total_cap_ms.saturating_add(cap_ms);
+        timing.stale_dropped = timing.stale_dropped.saturating_add(dropped);
         frames_seen += 1;
 
         let t_inf = Instant::now();
         let use_fast_confirm = consecutive_ok >= 1
             && consecutive_ok + 1 >= required_consecutive
             && fast_confirm_pad_score.is_some();
-        let inf_opt = if let Some(carry_pad) = fast_confirm_pad_score.filter(|_| use_fast_confirm) {
+        let carry_pad = fast_confirm_pad_score.filter(|_| use_fast_confirm);
+        if carry_pad.is_some() {
             timing.fast_confirm_used = true;
-            engine.infer_frame_fast_confirm(
-                &frame.rgb,
-                frame.width,
-                frame.height,
-                require_attention,
-                carry_pad,
-            )?
-        } else {
-            engine.infer_frame_with_attention(
-                &frame.rgb,
-                frame.width,
-                frame.height,
-                require_attention,
-            )?
-        };
+        }
+        let inf_opt = engine.infer_frame_for_scan(
+            &frame.rgb,
+            frame.width,
+            frame.height,
+            require_attention,
+            carry_pad,
+        )?;
         timing.total_inf_ms = timing
             .total_inf_ms
             .saturating_add(t_inf.elapsed().as_millis() as u64);
@@ -360,10 +357,13 @@ pub fn run_verification_scan_timed(
 
         if id_ok && pad_ok && att_ok {
             if consecutive_ok == 0 {
-                // Only allow Frame-2 fast confirmation when Frame 1 cleared the full
-                // 4-model PAD ensemble + identity by a wide margin.
-                let strong_sim = sim >= (config.recognition.cosine_threshold + 0.18).max(0.60);
-                let strong_pad = inf.pad_score >= config.pad.threshold + 2.5;
+                // Allow Frame-2 fast confirmation when Frame 1 cleared the full
+                // 4-model PAD ensemble + identity by a strong margin (spoofs sit
+                // around -0.75..+0.54 logit, so threshold + 1.0 = 4.5 keeps ~4.0
+                // full logit points of headroom while Frame 2 still verifies
+                // identity, attention, SubjectTracker, and both MiniFASNet models).
+                let strong_sim = sim >= (config.recognition.cosine_threshold + 0.13).max(0.55);
+                let strong_pad = inf.pad_score >= config.pad.threshold + 1.0;
                 fast_confirm_pad_score = if strong_sim && strong_pad {
                     Some(inf.pad_score)
                 } else {
@@ -380,6 +380,7 @@ pub fn run_verification_scan_timed(
         } else if id_ok && pad_ok && !att_ok {
             // Blink tolerance: closed-eye or temporarily averted-pose frames keep scanning
             // without fast rejection, spoof flag, or lockout strike.
+            timing.att_short_circuits = timing.att_short_circuits.saturating_add(1);
             consecutive_ok = 0;
             fast_confirm_pad_score = None;
             attention_blocked = true;
@@ -600,7 +601,7 @@ pub fn capture_enrollment_embeddings(
     let mut embeddings = Vec::with_capacity(captures);
 
     while embeddings.len() < captures && Instant::now() < deadline {
-        match camera.next_frame(1000) {
+        match camera.next_latest_frame(1000) {
             Ok(frame) => {
                 if let Some(inf) =
                     engine.infer_frame_with_attention(&frame.rgb, frame.width, frame.height, false)?

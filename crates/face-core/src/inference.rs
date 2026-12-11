@@ -250,7 +250,10 @@ fn build_session(
     security: &SecurityConfig,
     allow_spinning_override: Option<bool>,
 ) -> Result<Session, InferenceError> {
-    let threads = intra_threads.max(1);
+    let max_cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(8);
+    let threads = intra_threads.clamp(1, max_cpus);
     let spin = allow_spinning_override.unwrap_or(security.allow_spinning);
     let allow_spinning = if spin { "1" } else { "0" };
     let mut builder = Session::builder(env)?
@@ -369,38 +372,47 @@ fn resize_rgb_bilinear(
     let mut dst = vec![0u8; dst_bytes];
     let scale_x = src_w as f64 / dst_w as f64;
     let scale_y = src_h as f64 / dst_h as f64;
+    let max_x = (src_w - 1) as isize;
+    let max_y = (src_h - 1) as isize;
 
+    // Precompute horizontal interpolation coordinates/weights once instead of
+    // repeating `f64::floor` per output pixel across every row.
+    let mut x_lut: Vec<(usize, usize, f32, f32)> = Vec::with_capacity(dst_w);
+    for dx in 0..dst_w {
+        let fx_raw = (dx as f64 + 0.5) * scale_x - 0.5;
+        let x0_i = fx_raw.floor() as isize;
+        let wx = (fx_raw - x0_i as f64).clamp(0.0, 1.0) as f32;
+        let x0 = x0_i.clamp(0, max_x) as usize * 3;
+        let x1 = (x0_i + 1).clamp(0, max_x) as usize * 3;
+        x_lut.push((x0, x1, 1.0 - wx, wx));
+    }
+
+    let row_stride = src_w * 3;
     for dy in 0..dst_h {
         let fy_raw = (dy as f64 + 0.5) * scale_y - 0.5;
         let y0_i = fy_raw.floor() as isize;
         let wy = (fy_raw - y0_i as f64).clamp(0.0, 1.0) as f32;
-        let y0 = y0_i.clamp(0, (src_h - 1) as isize) as usize;
-        let y1 = (y0_i + 1).clamp(0, (src_h - 1) as isize) as usize;
+        let y0 = y0_i.clamp(0, max_y) as usize;
+        let y1 = (y0_i + 1).clamp(0, max_y) as usize;
+        let row0 = &src[y0 * row_stride..(y0 + 1) * row_stride];
+        let row1 = &src[y1 * row_stride..(y1 + 1) * row_stride];
+        let out_row = &mut dst[dy * dst_w * 3..(dy + 1) * dst_w * 3];
+        let wy0 = 1.0 - wy;
+        let wy1 = wy;
 
-        for dx in 0..dst_w {
-            let fx_raw = (dx as f64 + 0.5) * scale_x - 0.5;
-            let x0_i = fx_raw.floor() as isize;
-            let wx = (fx_raw - x0_i as f64).clamp(0.0, 1.0) as f32;
-            let x0 = x0_i.clamp(0, (src_w - 1) as isize) as usize;
-            let x1 = (x0_i + 1).clamp(0, (src_w - 1) as isize) as usize;
-
-            let i00 = (y0 * src_w + x0) * 3;
-            let i10 = (y0 * src_w + x1) * 3;
-            let i01 = (y1 * src_w + x0) * 3;
-            let i11 = (y1 * src_w + x1) * 3;
-            let out_i = (dy * dst_w + dx) * 3;
-
-            let w00 = (1.0 - wx) * (1.0 - wy);
-            let w10 = wx * (1.0 - wy);
-            let w01 = (1.0 - wx) * wy;
-            let w11 = wx * wy;
+        for (dx, &(x0, x1, wx0, wx1)) in x_lut.iter().enumerate() {
+            let out_i = dx * 3;
+            let w00 = wx0 * wy0;
+            let w10 = wx1 * wy0;
+            let w01 = wx0 * wy1;
+            let w11 = wx1 * wy1;
 
             for c in 0..3 {
-                let v = src[i00 + c] as f32 * w00
-                    + src[i10 + c] as f32 * w10
-                    + src[i01 + c] as f32 * w01
-                    + src[i11 + c] as f32 * w11;
-                dst[out_i + c] = v.round().clamp(0.0, 255.0) as u8;
+                let v = row0[x0 + c] as f32 * w00
+                    + row0[x1 + c] as f32 * w10
+                    + row1[x0 + c] as f32 * w01
+                    + row1[x1 + c] as f32 * w11;
+                out_row[out_i + c] = v.round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -1133,7 +1145,7 @@ impl InferenceEngine {
         img_h: u32,
         bbox_xywh: [f32; 4],
     ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
-        self.run_pad_with_fast_confirm(rgb, img_w, img_h, bbox_xywh, None)
+        self.run_pad_internal(rgb, img_w, img_h, bbox_xywh, None, false, false)
     }
 
     /// Runs the PAD ensemble. When `carry_pad_score` is `Some(prev_score)` (only used on
@@ -1148,6 +1160,22 @@ impl InferenceEngine {
         img_h: u32,
         bbox_xywh: [f32; 4],
         carry_pad_score: Option<f32>,
+    ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
+        self.run_pad_internal(rgb, img_w, img_h, bbox_xywh, carry_pad_score, true, false)
+    }
+
+    /// Internal PAD execution with optional exact-bound early exit and fast-only mode
+    /// (used exclusively when attention has already rejected a frame so it cannot unlock).
+    #[allow(clippy::too_many_arguments)]
+    fn run_pad_internal(
+        &self,
+        rgb: &[u8],
+        img_w: u32,
+        img_h: u32,
+        bbox_xywh: [f32; 4],
+        carry_pad_score: Option<f32>,
+        allow_impossible_early_exit: bool,
+        fast_only_attention_rejected: bool,
     ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
         let t0 = std::time::Instant::now();
         if self.pad_runners.is_empty() {
@@ -1173,11 +1201,22 @@ impl InferenceEngine {
 
         let mut probs_by_idx = vec![0.0f32; self.pad_runners.len()];
         let mut fast_all_strong = !fast.is_empty();
+        let mut fast_contrib = 0.0f32;
+        let mut fast_weight_sum = 0.0f32;
         for (idx, runner) in &fast {
             let p_live = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
             probs_by_idx[*idx] = p_live;
             if p_live < 0.85 {
                 fast_all_strong = false;
+            }
+            fast_weight_sum += runner.spec.weight;
+            match self.pad_score_space {
+                PadScoreSpace::Logit => {
+                    fast_contrib += runner.spec.weight * prob_to_logit(p_live);
+                }
+                PadScoreSpace::Probability => {
+                    fast_contrib += runner.spec.weight * p_live;
+                }
             }
         }
 
@@ -1190,6 +1229,45 @@ impl InferenceEngine {
                 model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
             }
             return Ok((prev_score, model_probs, t0.elapsed().as_secs_f64() * 1000.0));
+        }
+
+        // Attention already failed on this frame so it CANNOT unlock; skip heavy ViT/MobileViT
+        // and return the weight-normalized fast-model score to still distinguish spoofs from
+        // genuine blinks / lid-lift frames.
+        if fast_only_attention_rejected && !fast.is_empty() && fast_weight_sum > 0.0 {
+            let total_weight_sum: f32 = self.pad_runners.iter().map(|r| r.spec.weight).sum();
+            let normalized_score = fast_contrib * (total_weight_sum / fast_weight_sum);
+            let mut model_probs = Vec::with_capacity(fast.len());
+            for (idx, runner) in &fast {
+                model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
+            }
+            return Ok((
+                normalized_score,
+                model_probs,
+                t0.elapsed().as_secs_f64() * 1000.0,
+            ));
+        }
+
+        // Exact mathematical early-exit: if even the theoretical maximum score from every
+        // remaining heavy model cannot lift the ensemble to `pad_threshold`, skip ViT/MobileViT
+        // without changing the pass/fail decision.
+        if allow_impossible_early_exit && !fast.is_empty() && !heavy.is_empty() {
+            let heavy_weight_sum: f32 = heavy.iter().map(|(_, r)| r.spec.weight).sum();
+            let max_heavy_unit = match self.pad_score_space {
+                PadScoreSpace::Logit => prob_to_logit(1.0),
+                PadScoreSpace::Probability => 1.0,
+            };
+            if fast_contrib + heavy_weight_sum * max_heavy_unit < self.pad_threshold {
+                let mut model_probs = Vec::with_capacity(fast.len());
+                for (idx, runner) in &fast {
+                    model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
+                }
+                return Ok((
+                    fast_contrib,
+                    model_probs,
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                ));
+            }
         }
 
         for (idx, p_live) in self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh)? {
@@ -1249,6 +1327,73 @@ impl InferenceEngine {
         self.infer_frame_internal(rgb, width, height, run_attention, Some(carry_pad_score))
     }
 
+    /// Live-scan optimized inference path:
+    /// 1. Runs SCRFD detection (~8ms).
+    /// 2. When `run_attention` is enabled, runs head-pose + OCEC-M eye check (~0.4ms) BEFORE
+    ///    launching heavy ViT/MobileViT PAD models. If attention fails (lid still tilting or
+    ///    user blinking), skips heavy PAD models completely (~30ms instead of ~120ms) while
+    ///    still running ArcFace + fast MiniFASNet PAD (never allowing unlock since `att_ok == false`).
+    /// 3. Otherwise runs ArcFace || PAD (with exact impossible-to-pass early exit and optional
+    ///    Frame-2 `carry_pad_score` fast confirmation).
+    pub fn infer_frame_for_scan(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        run_attention: bool,
+        carry_pad_score: Option<f32>,
+    ) -> Result<Option<FrameInference>, InferenceError> {
+        let t0 = std::time::Instant::now();
+        let det_opt = self.detect_primary(rgb, width, height)?;
+        let det_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let Some(det) = det_opt else {
+            return Ok(None);
+        };
+
+        let attention = if run_attention {
+            self.run_attention(rgb, width, height, &det.kps5)?
+        } else {
+            None
+        };
+        let attention_rejected = run_attention && attention.as_ref().is_some_and(|a| !a.passed);
+
+        let bbox_xywh = det.bbox_xywh();
+        let (rec_res, pad_res) = rayon::join(
+            || self.run_recognizer(rgb, width, height, &det.kps5),
+            || {
+                self.run_pad_internal(
+                    rgb,
+                    width,
+                    height,
+                    bbox_xywh,
+                    if attention_rejected {
+                        None
+                    } else {
+                        carry_pad_score
+                    },
+                    true,
+                    attention_rejected,
+                )
+            },
+        );
+
+        let (embedding, rec_ms) = rec_res?;
+        let (pad_score, pad_model_probs, pad_ms) = pad_res?;
+        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        Ok(Some(FrameInference {
+            detection: det,
+            embedding,
+            pad_score,
+            pad_model_probs,
+            attention,
+            det_ms,
+            rec_ms,
+            pad_ms,
+            total_ms,
+        }))
+    }
+
     fn infer_frame_internal(
         &self,
         rgb: &[u8],
@@ -1275,7 +1420,17 @@ impl InferenceEngine {
                 };
                 Ok((embedding, rec_ms, attention))
             },
-            || self.run_pad_with_fast_confirm(rgb, width, height, bbox_xywh, carry_pad_score),
+            || {
+                self.run_pad_internal(
+                    rgb,
+                    width,
+                    height,
+                    bbox_xywh,
+                    carry_pad_score,
+                    false,
+                    false,
+                )
+            },
         );
 
         let (embedding, rec_ms, attention) = rec_att_res?;
