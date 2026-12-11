@@ -14,6 +14,8 @@ use face_core::inference::{
     InferenceEngine, InferenceError, cosine_similarity, silent_face_crop_rgb,
     verify_ort_dylib_sha256,
 };
+#[cfg(feature = "test-camera")]
+use face_core::inference::ScanFrameOutcome;
 use face_core::liveness_flash::{
     FaceRois, FlashObservation, FlashPattern, generate_challenge, verify_flash_response,
 };
@@ -1004,6 +1006,37 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
             4,
             "expected full 4-model PAD ensemble when attention passes, got {:?}",
             att_ok_inf.pad_model_probs
+        );
+
+        // Verify consecutive attention-rejected frame with continuous bbox skips ArcFace + PAD,
+        // while a jumped bbox (IoU < 0.25) re-evaluates ArcFace + fast PAD.
+        let fast_skip = strict_att_engine
+            .infer_frame_for_scan_fast(
+                &sample_raw,
+                sw,
+                sh,
+                true,
+                None,
+                Some(att_rej_inf.detection.bbox_xyxy),
+            )
+            .unwrap();
+        assert!(
+            matches!(fast_skip, ScanFrameOutcome::AttentionRejectedFast { .. }),
+            "expected AttentionRejectedFast for continuous bbox, got {fast_skip:?}"
+        );
+        let jumped_eval = strict_att_engine
+            .infer_frame_for_scan_fast(
+                &sample_raw,
+                sw,
+                sh,
+                true,
+                None,
+                Some([0.0, 0.0, 20.0, 20.0]),
+            )
+            .unwrap();
+        assert!(
+            matches!(jumped_eval, ScanFrameOutcome::Evaluated(_)),
+            "expected full Evaluated when bbox jumps (IoU < 0.25), got {jumped_eval:?}"
         );
 
         // With require_attention=false override -> bypasses attention gate and unlocks

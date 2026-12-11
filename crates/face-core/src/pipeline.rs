@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use crate::attention::AttentionRejectReason;
 use crate::capture::{CameraSession, CaptureError, CapturedFrame};
 use crate::config::FaceConfig;
-use crate::inference::{FrameInference, InferenceEngine, InferenceError, cosine_similarity};
+use crate::inference::{
+    FrameInference, InferenceEngine, InferenceError, ScanFrameOutcome, cosine_similarity,
+};
 use crate::liveness_flash::{
     FlashChallenge, FlashObservation, FlashVerifyOutcome, extract_face_rois, generate_challenge,
     verify_flash_response,
@@ -234,6 +236,7 @@ pub fn run_verification_scan_timed(
     let mut last_inf: Option<FrameInference> = None;
     let mut last_frame: Option<CapturedFrame> = None;
     let mut fast_confirm_pad_score: Option<f32> = None;
+    let mut att_verified_bbox: Option<[f32; 4]> = None;
 
     let mut emit_progress = |prog: ScanProgress| {
         let Some(cb) = on_progress.as_deref_mut() else {
@@ -298,21 +301,49 @@ pub fn run_verification_scan_timed(
         if carry_pad.is_some() {
             timing.fast_confirm_used = true;
         }
-        let inf_opt = engine.infer_frame_for_scan(
+        let outcome = engine.infer_frame_for_scan_fast(
             &frame.rgb,
             frame.width,
             frame.height,
             require_attention,
             carry_pad,
+            att_verified_bbox,
         )?;
         timing.total_inf_ms = timing
             .total_inf_ms
             .saturating_add(t_inf.elapsed().as_millis() as u64);
 
-        let Some(inf) = inf_opt else {
-            consecutive_ok = 0;
-            fast_confirm_pad_score = None;
-            continue;
+        let inf = match outcome {
+            ScanFrameOutcome::NoFace => {
+                consecutive_ok = 0;
+                fast_confirm_pad_score = None;
+                continue;
+            }
+            ScanFrameOutcome::AttentionRejectedFast {
+                detection,
+                attention,
+                ..
+            } => {
+                // Continuous face already confirmed as enrolled user earlier in this scan;
+                // skip ArcFace + PAD (~9ms total) and keep polling for open eyes / frontal pose.
+                any_face_seen = true;
+                att_verified_bbox = Some(detection.bbox_xyxy);
+                consecutive_ok = 0;
+                fast_confirm_pad_score = None;
+                attention_blocked = true;
+                timing.att_short_circuits = timing.att_short_circuits.saturating_add(1);
+                let reason = attention.reason;
+                last_attention_reason = reason;
+                let prog = match reason {
+                    Some(AttentionRejectReason::EyesClosed) => ScanProgress::EyesClosed,
+                    Some(AttentionRejectReason::PoseAverted)
+                    | Some(AttentionRejectReason::DegenerateLandmarks)
+                    | None => ScanProgress::LookAtScreen,
+                };
+                emit_progress(prog);
+                continue;
+            }
+            ScanFrameOutcome::Evaluated(inf) => *inf,
         };
 
         any_face_seen = true;
@@ -360,6 +391,7 @@ pub fn run_verification_scan_timed(
         };
 
         if id_ok && pad_ok && att_ok {
+            att_verified_bbox = Some(inf.detection.bbox_xyxy);
             if consecutive_ok == 0 {
                 // Allow Frame-2 fast confirmation when Frame 1 cleared the full
                 // 4-model PAD ensemble + identity by a strong margin (spoofs sit
@@ -384,6 +416,7 @@ pub fn run_verification_scan_timed(
         } else if id_ok && pad_ok && !att_ok {
             // Blink tolerance: closed-eye or temporarily averted-pose frames keep scanning
             // without fast rejection, spoof flag, or lockout strike.
+            att_verified_bbox = Some(inf.detection.bbox_xyxy);
             timing.att_short_circuits = timing.att_short_circuits.saturating_add(1);
             consecutive_ok = 0;
             fast_confirm_pad_score = None;
@@ -398,6 +431,7 @@ pub fn run_verification_scan_timed(
             };
             emit_progress(prog);
         } else {
+            att_verified_bbox = None;
             consecutive_ok = 0;
             fast_confirm_pad_score = None;
         }

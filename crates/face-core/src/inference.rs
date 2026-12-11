@@ -107,6 +107,22 @@ pub struct FrameInference {
     pub total_ms: f64,
 }
 
+/// Outcome of a single live-scan frame evaluation.
+#[derive(Debug, Clone)]
+pub enum ScanFrameOutcome {
+    /// No usable face detected (or dark/flat shutter warmup frame).
+    NoFace,
+    /// Attention failed on a continuous face whose identity & fast-PAD were already
+    /// confirmed earlier in this scan, so ArcFace and all PAD models were skipped (~9ms).
+    AttentionRejectedFast {
+        detection: DetectedFace,
+        attention: AttentionOutcome,
+        det_ms: f64,
+    },
+    /// Full (or fast-PAD-only) frame evaluation completed.
+    Evaluated(Box<FrameInference>),
+}
+
 pub fn verify_model_sha256(path: &Path, expected_hex: &str) -> Result<(), InferenceError> {
     let expected = expected_hex.trim().to_ascii_lowercase();
     if expected.is_empty() {
@@ -544,6 +560,163 @@ pub fn silent_face_crop_rgb(
     resize_rgb_bilinear(&patch, cw, ch, out_w, out_h)
 }
 
+/// Fused single-pass crop + bilinear resize + channel-order/normalization directly into
+/// a contiguous `[1, 3, out_h, out_w]` NCHW `Array4<f32>` tensor. Eliminates intermediate
+/// crop and resized RGB heap allocations while matching `silent_face_crop_rgb` rounding.
+#[allow(clippy::too_many_arguments)]
+fn silent_face_crop_nchw(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    bbox_xywh: [f32; 4],
+    scale: f32,
+    out_w: usize,
+    out_h: usize,
+    channel_order: ChannelOrder,
+    norm: PadNorm,
+) -> Result<Array4<f32>, InferenceError> {
+    validate_rgb_buffer(src, src_w, src_h)?;
+    if out_w == 0 || out_h == 0 {
+        return Err(InferenceError::InvalidInput(format!(
+            "output crop dimensions must be positive, got {out_w}x{out_h}"
+        )));
+    }
+    let x = bbox_xywh[0] as f64;
+    let y = bbox_xywh[1] as f64;
+    let box_w = (bbox_xywh[2] as f64).max(1.0);
+    let box_h = (bbox_xywh[3] as f64).max(1.0);
+
+    let eff_scale = ((src_h - 1) as f64 / box_h)
+        .min((src_w - 1) as f64 / box_w)
+        .min(scale as f64);
+    let new_w = box_w * eff_scale;
+    let new_h = box_h * eff_scale;
+    let cx = box_w / 2.0 + x;
+    let cy = box_h / 2.0 + y;
+
+    let mut x1 = cx - new_w / 2.0;
+    let mut y1 = cy - new_h / 2.0;
+    let mut x2 = cx + new_w / 2.0;
+    let mut y2 = cy + new_h / 2.0;
+
+    if x1 < 0.0 {
+        x2 -= x1;
+        x1 = 0.0;
+    }
+    if y1 < 0.0 {
+        y2 -= y1;
+        y1 = 0.0;
+    }
+    if x2 > (src_w - 1) as f64 {
+        x1 -= x2 - (src_w - 1) as f64;
+        x2 = (src_w - 1) as f64;
+    }
+    if y2 > (src_h - 1) as f64 {
+        y1 -= y2 - (src_h - 1) as f64;
+        y2 = (src_h - 1) as f64;
+    }
+
+    let ix1_raw = (x1 as isize).max(0).min((src_w - 1) as isize) as usize;
+    let iy1_raw = (y1 as isize).max(0).min((src_h - 1) as isize) as usize;
+    let ix2_raw = (x2 as isize).max(0).min((src_w - 1) as isize) as usize;
+    let iy2_raw = (y2 as isize).max(0).min((src_h - 1) as isize) as usize;
+
+    let (ix1, iy1, cw, ch) = if ix2_raw < ix1_raw || iy2_raw < iy1_raw {
+        (0usize, 0usize, src_w, src_h)
+    } else {
+        (ix1_raw, iy1_raw, ix2_raw - ix1_raw + 1, iy2_raw - iy1_raw + 1)
+    };
+
+    let scale_x = cw as f64 / out_w as f64;
+    let scale_y = ch as f64 / out_h as f64;
+    let max_x = (cw - 1) as isize;
+    let max_y = (ch - 1) as isize;
+
+    let mut x_lut: Vec<(usize, usize, f32, f32)> = Vec::with_capacity(out_w);
+    for dx in 0..out_w {
+        let fx_raw = (dx as f64 + 0.5) * scale_x - 0.5;
+        let x0_i = fx_raw.floor() as isize;
+        let wx = (fx_raw - x0_i as f64).clamp(0.0, 1.0) as f32;
+        let x0 = (ix1 + x0_i.clamp(0, max_x) as usize) * 3;
+        let x1 = (ix1 + (x0_i + 1).clamp(0, max_x) as usize) * 3;
+        x_lut.push((x0, x1, 1.0 - wx, wx));
+    }
+
+    let (mean, std) = match norm {
+        PadNorm::Raw0255 | PadNorm::Raw0_255 => ([0.0f32; 3], [1.0f32; 3]),
+        PadNorm::Imagenet => ([0.485f32, 0.456, 0.406], [0.229f32, 0.224, 0.225]),
+        PadNorm::Half => ([0.5f32, 0.5, 0.5], [0.5f32, 0.5, 0.5]),
+    };
+    let is_raw = norm.is_raw_0_255();
+    let is_bgr = matches!(channel_order, ChannelOrder::BGR);
+    let inv_255_std = [
+        1.0 / (255.0 * std[0]),
+        1.0 / (255.0 * std[1]),
+        1.0 / (255.0 * std[2]),
+    ];
+    let bias = [-mean[0] / std[0], -mean[1] / std[1], -mean[2] / std[2]];
+
+    let plane_len = out_h * out_w;
+    let mut buf = vec![0.0f32; 3 * plane_len];
+    let (p0, rest) = buf.split_at_mut(plane_len);
+    let (p1, p2) = rest.split_at_mut(plane_len);
+
+    let row_stride = src_w * 3;
+    for dy in 0..out_h {
+        let fy_raw = (dy as f64 + 0.5) * scale_y - 0.5;
+        let y0_i = fy_raw.floor() as isize;
+        let wy = (fy_raw - y0_i as f64).clamp(0.0, 1.0) as f32;
+        let y0 = iy1 + y0_i.clamp(0, max_y) as usize;
+        let y1 = iy1 + (y0_i + 1).clamp(0, max_y) as usize;
+        let row0 = &src[y0 * row_stride..(y0 + 1) * row_stride];
+        let row1 = &src[y1 * row_stride..(y1 + 1) * row_stride];
+        let wy0 = 1.0 - wy;
+        let wy1 = wy;
+        let row_dst = dy * out_w;
+
+        for (dx, &(x0, x1, wx0, wx1)) in x_lut.iter().enumerate() {
+            let w00 = wx0 * wy0;
+            let w10 = wx1 * wy0;
+            let w01 = wx0 * wy1;
+            let w11 = wx1 * wy1;
+
+            let r = (row0[x0] as f32 * w00
+                + row0[x1] as f32 * w10
+                + row1[x0] as f32 * w01
+                + row1[x1] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0);
+            let g = (row0[x0 + 1] as f32 * w00
+                + row0[x1 + 1] as f32 * w10
+                + row1[x0 + 1] as f32 * w01
+                + row1[x1 + 1] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0);
+            let b = (row0[x0 + 2] as f32 * w00
+                + row0[x1 + 2] as f32 * w10
+                + row1[x0 + 2] as f32 * w01
+                + row1[x1 + 2] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0);
+
+            let (c0, c1, c2) = if is_bgr { (b, g, r) } else { (r, g, b) };
+            let out_idx = row_dst + dx;
+            if is_raw {
+                p0[out_idx] = c0;
+                p1[out_idx] = c1;
+                p2[out_idx] = c2;
+            } else {
+                p0[out_idx] = c0 * inv_255_std[0] + bias[0];
+                p1[out_idx] = c1 * inv_255_std[1] + bias[1];
+                p2[out_idx] = c2 * inv_255_std[2] + bias[2];
+            }
+        }
+    }
+
+    Array4::from_shape_vec((1, 3, out_h, out_w), buf)
+        .map_err(|e| InferenceError::InvalidInput(format!("nchw shape error: {e}")))
+}
+
 /// Solves 2D similarity transform mapping `src` -> `dst`, returning 2x3 matrix `[[a, c, tx], [b, d, ty]]`.
 pub fn solve_similarity_transform(src: &[[f32; 2]; 5], dst: &[[f32; 2]; 5]) -> Option<[[f64; 3]; 2]> {
     let n = 5.0f64;
@@ -854,24 +1027,73 @@ impl InferenceEngine {
             (nw, nh.max(1))
         };
         let det_scale = new_h as f32 / img_h as f32;
-        let resized = resize_rgb_bilinear(rgb, img_w, img_h, new_w, new_h)?;
-
-        let mut blob = Array4::<f32>::zeros((1, 3, det_h, det_w));
         let mean = 127.5f32;
         let inv_std = 1.0f32 / 128.0f32;
         // Zero-padded bottom/right regions still get normalized like `det_img = zeros` in `scrfd.py`:
         // `(0 - 127.5) / 128.0`.
         let zero_norm = -mean * inv_std;
-        blob.fill(zero_norm);
-
-        for y in 0..new_h {
-            for x in 0..new_w {
-                let si = (y * new_w + x) * 3;
-                blob[[0, 0, y, x]] = (resized[si] as f32 - mean) * inv_std;
-                blob[[0, 1, y, x]] = (resized[si + 1] as f32 - mean) * inv_std;
-                blob[[0, 2, y, x]] = (resized[si + 2] as f32 - mean) * inv_std;
+        let plane_len = det_h * det_w;
+        let mut buf = vec![zero_norm; 3 * plane_len];
+        {
+            let (p0, rest) = buf.split_at_mut(plane_len);
+            let (p1, p2) = rest.split_at_mut(plane_len);
+            let scale_x = img_w as f64 / new_w as f64;
+            let scale_y = img_h as f64 / new_h as f64;
+            let max_x = (img_w - 1) as isize;
+            let max_y = (img_h - 1) as isize;
+            let mut x_lut: Vec<(usize, usize, f32, f32)> = Vec::with_capacity(new_w);
+            for dx in 0..new_w {
+                let fx_raw = (dx as f64 + 0.5) * scale_x - 0.5;
+                let x0_i = fx_raw.floor() as isize;
+                let wx = (fx_raw - x0_i as f64).clamp(0.0, 1.0) as f32;
+                let x0 = x0_i.clamp(0, max_x) as usize * 3;
+                let x1 = (x0_i + 1).clamp(0, max_x) as usize * 3;
+                x_lut.push((x0, x1, 1.0 - wx, wx));
+            }
+            let row_stride = img_w * 3;
+            for dy in 0..new_h {
+                let fy_raw = (dy as f64 + 0.5) * scale_y - 0.5;
+                let y0_i = fy_raw.floor() as isize;
+                let wy = (fy_raw - y0_i as f64).clamp(0.0, 1.0) as f32;
+                let y0 = y0_i.clamp(0, max_y) as usize;
+                let y1 = (y0_i + 1).clamp(0, max_y) as usize;
+                let row0 = &rgb[y0 * row_stride..(y0 + 1) * row_stride];
+                let row1 = &rgb[y1 * row_stride..(y1 + 1) * row_stride];
+                let wy0 = 1.0 - wy;
+                let wy1 = wy;
+                let row_dst = dy * det_w;
+                for (dx, &(x0, x1, wx0, wx1)) in x_lut.iter().enumerate() {
+                    let w00 = wx0 * wy0;
+                    let w10 = wx1 * wy0;
+                    let w01 = wx0 * wy1;
+                    let w11 = wx1 * wy1;
+                    let r = (row0[x0] as f32 * w00
+                        + row0[x1] as f32 * w10
+                        + row1[x0] as f32 * w01
+                        + row1[x1] as f32 * w11)
+                        .round()
+                        .clamp(0.0, 255.0);
+                    let g = (row0[x0 + 1] as f32 * w00
+                        + row0[x1 + 1] as f32 * w10
+                        + row1[x0 + 1] as f32 * w01
+                        + row1[x1 + 1] as f32 * w11)
+                        .round()
+                        .clamp(0.0, 255.0);
+                    let b = (row0[x0 + 2] as f32 * w00
+                        + row0[x1 + 2] as f32 * w10
+                        + row1[x0 + 2] as f32 * w01
+                        + row1[x1 + 2] as f32 * w11)
+                        .round()
+                        .clamp(0.0, 255.0);
+                    let out_idx = row_dst + dx;
+                    p0[out_idx] = (r - mean) * inv_std;
+                    p1[out_idx] = (g - mean) * inv_std;
+                    p2[out_idx] = (b - mean) * inv_std;
+                }
             }
         }
+        let blob = Array4::from_shape_vec((1, 3, det_h, det_w), buf)
+            .map_err(|e| InferenceError::InvalidInput(format!("scrfd nchw shape error: {e}")))?;
 
         let mut det = self.detector.lock().expect("detector mutex poisoned");
         let outputs = det.run(ort::inputs![TensorRef::from_array_view(&blob)?])?;
@@ -1097,35 +1319,17 @@ impl InferenceEngine {
         bbox_xywh: [f32; 4],
     ) -> Result<f32, InferenceError> {
         let [pw, ph] = runner.spec.input_size;
-        let pw_u = pw as usize;
-        let ph_u = ph as usize;
-        let crop = silent_face_crop_rgb(rgb, w, h, bbox_xywh, runner.spec.scale, pw_u, ph_u)?;
-        let mut blob = Array4::<f32>::zeros((1, 3, ph_u, pw_u));
-
-        let (mean, std) = match runner.spec.norm {
-            PadNorm::Raw0255 | PadNorm::Raw0_255 => ([0.0f32; 3], [1.0f32; 3]),
-            PadNorm::Imagenet => ([0.485f32, 0.456, 0.406], [0.229f32, 0.224, 0.225]),
-            PadNorm::Half => ([0.5f32, 0.5, 0.5], [0.5f32, 0.5, 0.5]),
-        };
-
-        for y in 0..ph_u {
-            for x in 0..pw_u {
-                let idx = (y * pw_u + x) * 3;
-                let vals = match runner.spec.channel_order {
-                    ChannelOrder::RGB => [crop[idx], crop[idx + 1], crop[idx + 2]],
-                    ChannelOrder::BGR => [crop[idx + 2], crop[idx + 1], crop[idx]],
-                };
-                if runner.spec.norm.is_raw_0_255() {
-                    blob[[0, 0, y, x]] = vals[0] as f32;
-                    blob[[0, 1, y, x]] = vals[1] as f32;
-                    blob[[0, 2, y, x]] = vals[2] as f32;
-                } else {
-                    blob[[0, 0, y, x]] = (vals[0] as f32 / 255.0 - mean[0]) / std[0];
-                    blob[[0, 1, y, x]] = (vals[1] as f32 / 255.0 - mean[1]) / std[1];
-                    blob[[0, 2, y, x]] = (vals[2] as f32 / 255.0 - mean[2]) / std[2];
-                }
-            }
-        }
+        let blob = silent_face_crop_nchw(
+            rgb,
+            w,
+            h,
+            bbox_xywh,
+            runner.spec.scale,
+            pw as usize,
+            ph as usize,
+            runner.spec.channel_order,
+            runner.spec.norm,
+        )?;
 
         let mut sess = runner.session.lock().expect("pad mutex poisoned");
         let outputs = sess.run(ort::inputs![TensorRef::from_array_view(&blob)?])?;
@@ -1369,31 +1573,27 @@ impl InferenceEngine {
         self.infer_frame_internal(rgb, width, height, run_attention, Some(carry_pad_score))
     }
 
-    /// Live-scan optimized inference path:
-    /// 1. Runs SCRFD detection (~8ms).
-    /// 2. When `run_attention` is enabled, runs head-pose + OCEC-M eye check (~0.4ms) BEFORE
-    ///    launching heavy ViT/MobileViT PAD models. If attention fails (lid still tilting or
-    ///    user blinking), skips heavy PAD models completely (~30ms instead of ~120ms) while
-    ///    still running ArcFace + fast MiniFASNet PAD (never allowing unlock since `att_ok == false`).
-    /// 3. Otherwise runs ArcFace || PAD (with exact impossible-to-pass early exit and optional
-    ///    Frame-2 `carry_pad_score` fast confirmation).
-    pub fn infer_frame_for_scan(
+    /// Live-scan optimized inference path (with optional skip of ArcFace + PAD on
+    /// consecutive attention-failed frames whose bounding box stays continuous with
+    /// `verified_subject_bbox`, `IoU >= 0.25`).
+    pub fn infer_frame_for_scan_fast(
         &self,
         rgb: &[u8],
         width: u32,
         height: u32,
         run_attention: bool,
         carry_pad_score: Option<f32>,
-    ) -> Result<Option<FrameInference>, InferenceError> {
+        verified_subject_bbox: Option<[f32; 4]>,
+    ) -> Result<ScanFrameOutcome, InferenceError> {
         let t0 = std::time::Instant::now();
         let det_opt = self.detect_primary(rgb, width, height)?;
         let det_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let Some(det) = det_opt else {
-            return Ok(None);
+            return Ok(ScanFrameOutcome::NoFace);
         };
 
         if is_face_region_dark_or_flat(rgb, width as usize, height as usize, det.bbox_xyxy) {
-            return Ok(None);
+            return Ok(ScanFrameOutcome::NoFace);
         }
 
         let attention = if run_attention {
@@ -1402,6 +1602,18 @@ impl InferenceEngine {
             None
         };
         let attention_rejected = run_attention && attention.as_ref().is_some_and(|a| !a.passed);
+
+        if attention_rejected
+            && let Some(prev_bbox) = verified_subject_bbox
+            && crate::pipeline::bbox_iou(prev_bbox, det.bbox_xyxy) >= 0.25
+            && let Some(att) = attention
+        {
+            return Ok(ScanFrameOutcome::AttentionRejectedFast {
+                detection: det,
+                attention: att,
+                det_ms,
+            });
+        }
 
         let bbox_xywh = det.bbox_xywh();
         let (rec_res, pad_res) = rayon::join(
@@ -1427,7 +1639,7 @@ impl InferenceEngine {
         let (pad_score, pad_model_probs, pad_ms) = pad_res?;
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-        Ok(Some(FrameInference {
+        Ok(ScanFrameOutcome::Evaluated(Box::new(FrameInference {
             detection: det,
             embedding,
             pad_score,
@@ -1437,7 +1649,23 @@ impl InferenceEngine {
             rec_ms,
             pad_ms,
             total_ms,
-        }))
+        })))
+    }
+
+    /// Live-scan optimized inference path without cross-frame attention skip.
+    pub fn infer_frame_for_scan(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        run_attention: bool,
+        carry_pad_score: Option<f32>,
+    ) -> Result<Option<FrameInference>, InferenceError> {
+        match self.infer_frame_for_scan_fast(rgb, width, height, run_attention, carry_pad_score, None)?
+        {
+            ScanFrameOutcome::Evaluated(inf) => Ok(Some(*inf)),
+            ScanFrameOutcome::NoFace | ScanFrameOutcome::AttentionRejectedFast { .. } => Ok(None),
+        }
     }
 
     fn infer_frame_internal(
