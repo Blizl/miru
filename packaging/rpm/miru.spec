@@ -12,7 +12,7 @@
 %{!?_miru_enrolldir:%global _miru_enrolldir %{_miru_srcdir}/onboarding/build}
 
 Name:           miru
-Version:        0.1.0
+Version:        0.1.1
 Release:        1
 Summary:        Class-2 RGB face unlock for Linux with 4-model ViT-Base anti-spoofing and eyes-open attention gate
 License:        MIT

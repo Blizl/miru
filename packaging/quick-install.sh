@@ -21,7 +21,7 @@ usage() {
 Usage: install-miru.sh [OPTIONS]
 
 Options:
-  --version <TAG>        Install a specific release tag (e.g. v0.1.0) instead of latest
+  --version <TAG>        Install a specific release tag (e.g. v0.1.1) instead of latest
   --local-dist <DIR>     Install from a local dist directory (offline/container testing)
   --pam-service <NAME>   Pass --service <NAME> to `miru setup-pam`
   --no-pam               Skip automatic `miru setup-pam` lock-screen wiring
