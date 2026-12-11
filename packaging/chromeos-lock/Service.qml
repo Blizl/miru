@@ -86,7 +86,7 @@ Item {
   property bool facePasswordPrompt: false
   property bool faceUnlockPending: false
   property bool faceAutoStartArmed: false
-  readonly property int faceMinScanMs: faceDropStyle === "top" ? 200 : 150
+  readonly property int faceMinScanMs: faceDropStyle === "top" ? 160 : 100
   property double faceScanStartedAt: 0
   property double faceLastPrewarmAtMs: 0
   readonly property string faceUiSocketPath: Quickshell.env("MIRU_UI_SOCKET") || Quickshell.env("FACEUNLOCK_UI_SOCKET") || "/run/miru/ui.sock"
@@ -1042,7 +1042,7 @@ Item {
 
   Timer {
     id: faceUnlockTimer
-    interval: root.faceStyle === "top" ? 110 : 50
+    interval: root.faceStyle === "top" ? 90 : 10
     repeat: false
     onTriggered: {
       root.authenticatingPassword = false

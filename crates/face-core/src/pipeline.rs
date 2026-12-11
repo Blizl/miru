@@ -152,6 +152,7 @@ pub struct ScanTiming {
     pub fast_confirm_used: bool,
     pub stale_dropped: usize,
     pub att_short_circuits: usize,
+    pub pad_short_circuits: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -348,6 +349,9 @@ pub fn run_verification_scan_timed(
             spoof_seen = false;
         } else {
             spoof_seen = true;
+            if inf.pad_model_probs.len() < config.pad.models.len() {
+                timing.pad_short_circuits = timing.pad_short_circuits.saturating_add(1);
+            }
         }
         let att_ok = if !require_attention {
             true

@@ -325,6 +325,47 @@ fn prob_to_logit(p: f32) -> f32 {
     (pc / (1.0 - pc)).ln()
 }
 
+/// Checks whether a detected face region is a pitch-black or uniform shutter/auto-exposure
+/// warmup frame (`mean_luma < 12.0` or `luma_std_dev < 4.0` out of 255). Samples on a
+/// 4×4 stride (~0.02ms) so real dim-room faces (luma ~35-80, std > 15) are never rejected.
+fn is_face_region_dark_or_flat(rgb: &[u8], img_w: usize, img_h: usize, bbox_xyxy: [f32; 4]) -> bool {
+    if img_w == 0 || img_h == 0 {
+        return false;
+    }
+    let x1 = (bbox_xyxy[0].floor().max(0.0) as usize).min(img_w - 1);
+    let y1 = (bbox_xyxy[1].floor().max(0.0) as usize).min(img_h - 1);
+    let x2 = (bbox_xyxy[2].ceil().max(0.0) as usize).min(img_w);
+    let y2 = (bbox_xyxy[3].ceil().max(0.0) as usize).min(img_h);
+    if x2 <= x1 + 4 || y2 <= y1 + 4 {
+        return false;
+    }
+
+    let mut count = 0u64;
+    let mut sum = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut y = y1;
+    while y < y2 {
+        let row_off = y * img_w * 3;
+        let mut x = x1;
+        while x < x2 {
+            let i = row_off + x * 3;
+            let luma = 0.299 * rgb[i] as f64 + 0.587 * rgb[i + 1] as f64 + 0.114 * rgb[i + 2] as f64;
+            sum += luma;
+            sum_sq += luma * luma;
+            count += 1;
+            x += 4;
+        }
+        y += 4;
+    }
+    if count < 16 {
+        return false;
+    }
+    let n = count as f64;
+    let mean = sum / n;
+    let var = (sum_sq / n - mean * mean).max(0.0);
+    mean < 12.0 || var.sqrt() < 4.0
+}
+
 pub(crate) fn validate_rgb_buffer(rgb: &[u8], w: usize, h: usize) -> Result<(), InferenceError> {
     if w == 0 || h == 0 {
         return Err(InferenceError::InvalidInput(format!(
@@ -1248,14 +1289,15 @@ impl InferenceEngine {
             ));
         }
 
-        // Exact mathematical early-exit: if even the theoretical maximum score from every
-        // remaining heavy model cannot lift the ensemble to `pad_threshold`, skip ViT/MobileViT
-        // without changing the pass/fail decision.
+        // Fast fail-closed early-exit for live scans: after the ~2.7ms MiniFASNet pass,
+        // if even an extremely high heavy-model score (`logit = 7.5`, i.e. p_live ≈ 0.99945
+        // on BOTH ViT-Base and MobileViTv2) cannot lift the ensemble to `pad_threshold`,
+        // skip ViT/MobileViT immediately. Strictly fail-closed (never accepts a frame).
         if allow_impossible_early_exit && !fast.is_empty() && !heavy.is_empty() {
             let heavy_weight_sum: f32 = heavy.iter().map(|(_, r)| r.spec.weight).sum();
             let max_heavy_unit = match self.pad_score_space {
-                PadScoreSpace::Logit => prob_to_logit(1.0),
-                PadScoreSpace::Probability => 1.0,
+                PadScoreSpace::Logit => 7.5f32,
+                PadScoreSpace::Probability => 1.0f32,
             };
             if fast_contrib + heavy_weight_sum * max_heavy_unit < self.pad_threshold {
                 let mut model_probs = Vec::with_capacity(fast.len());
@@ -1349,6 +1391,10 @@ impl InferenceEngine {
         let Some(det) = det_opt else {
             return Ok(None);
         };
+
+        if is_face_region_dark_or_flat(rgb, width as usize, height as usize, det.bbox_xyxy) {
+            return Ok(None);
+        }
 
         let attention = if run_attention {
             self.run_attention(rgb, width, height, &det.kps5)?

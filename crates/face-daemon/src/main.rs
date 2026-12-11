@@ -943,6 +943,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
     let fast_confirm = timing.fast_confirm_used;
     let stale_dropped = timing.stale_dropped;
     let att_short_circuits = timing.att_short_circuits;
+    let pad_short_circuits = timing.pad_short_circuits;
 
     let resp_json = match scan_decision_res {
         Ok(Ok(decision)) => match decision {
@@ -973,6 +974,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     fast_confirm,
                     stale_dropped,
                     att_short_circuits,
+                    pad_short_circuits,
                     cam_open_ms,
                     f1_cap_ms,
                     inf_ms,
