@@ -347,7 +347,10 @@ pub fn run_verification_scan_timed(
 
         let id_ok = sim >= config.recognition.cosine_threshold;
         let pad_ok = inf.pad_score >= config.pad.threshold;
-        if !pad_ok {
+        if pad_ok {
+            // Clear stale spoof flag from an early dark/blurry warmup frame once live PAD passes.
+            spoof_seen = false;
+        } else {
             spoof_seen = true;
         }
         let att_ok = if !require_attention {

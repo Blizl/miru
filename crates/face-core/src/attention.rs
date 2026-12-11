@@ -141,8 +141,10 @@ pub fn extract_eye_crop_nchw_rgb(
 
     let ux = [dx / d, dy / d];
     let uy = [-ux[1], ux[0]];
-    let crop_w = 0.68 * d;
-    let crop_h = 0.408 * d;
+    // 0.85×d × 0.51×d (exact 40:24 aspect ratio) keeps full eyelid/socket context
+    // for OCEC-M even at ~55px inter-ocular laptop webcam distances with 1-2px landmark jitter.
+    let crop_w = 0.85 * d;
+    let crop_h = 0.51 * d;
     let center = kps5[eye_idx];
     if !center[0].is_finite() || !center[1].is_finite() {
         return Ok(None);
