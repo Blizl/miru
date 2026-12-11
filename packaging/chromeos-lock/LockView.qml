@@ -32,7 +32,7 @@ Item {
   property bool faceUnlockAvailable: false
   property bool facePasswordPrompt: false
   property string faceDropStyle: "subtle"
-  property string faceStyle: "top"
+  property string faceStyle: "avatar"
   property var flashChallenge: null
   property bool awaitingFrameAck: false
   property string failureMessage: ""

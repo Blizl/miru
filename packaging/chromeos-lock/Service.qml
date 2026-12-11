@@ -37,7 +37,7 @@ Item {
   property string faceDropStyleOverride: ""
   readonly property string faceDropStyle: faceDropStyleOverride.length > 0 ? faceDropStyleOverride : (pluginSettings.faceDropStyle === "top" ? "top" : "subtle")
   property string faceStyleOverride: ""
-  readonly property string faceStyle: faceStyleOverride.length > 0 ? faceStyleOverride : (pluginSettings.faceStyle === "avatar" ? "avatar" : "top")
+  readonly property string faceStyle: faceStyleOverride.length > 0 ? faceStyleOverride : (pluginSettings.faceStyle === "top" ? "top" : "avatar")
   readonly property var facePamModuleSetting: pluginSettings.facePamModule !== undefined ? pluginSettings.facePamModule : ""
   readonly property string detectedFaceEngine: passwordPamConfigured
     ? FaceUnlockModel.detectPamFaceModule(passwordPamText, facePamModuleSetting)
