@@ -325,7 +325,6 @@ pub fn run_verification_scan_timed(
             baseline_obs.clear();
             consecutive_ok = 0;
             fast_confirm_pad_score = None;
-            spoof_seen = false;
             attention_blocked = false;
             last_attention_reason = None;
         }

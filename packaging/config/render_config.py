@@ -127,7 +127,7 @@ def render_from_selection(selection: dict | None, models_dir: str) -> str:
         "",
         "[prewarm]",
         "enabled = true",
-        "ttl_ms = 2500",
+        "ttl_ms = 4500",
         "unlock_grace_ms = 500",
         "",
         "[recognition]",
@@ -195,6 +195,8 @@ def render_from_selection(selection: dict | None, models_dir: str) -> str:
                 lines.append(f"norm = {toml_str(str(m['norm']))}")
             if m.get("live_index") is not None:
                 lines.append(f"live_index = {int(m['live_index'])}")
+            if m.get("intra_threads") is not None:
+                lines.append(f"intra_threads = {int(m['intra_threads'])}")
 
     lines.extend([
         "",

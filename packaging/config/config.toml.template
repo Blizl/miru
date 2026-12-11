@@ -17,7 +17,7 @@ reject_v4l2loopback = true
 
 [prewarm]
 enabled = true
-ttl_ms = 2500
+ttl_ms = 4500
 unlock_grace_ms = 500
 
 [recognition]

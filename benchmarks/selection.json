@@ -53,6 +53,7 @@
         "channel_order": "RGB",
         "norm": "imagenet",
         "live_index": 0,
+        "intra_threads": 8,
         "weight": 0.35,
         "sha256": "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf"
       },
@@ -63,6 +64,7 @@
         "channel_order": "RGB",
         "norm": "imagenet",
         "live_index": 0,
+        "intra_threads": 4,
         "weight": 0.15,
         "sha256": "f0e5d06366c49e78a6117369f6703e53294798840ef77742811b1eedd8c8ed30"
       }
@@ -90,8 +92,8 @@
     "ort_dylib_sha256": "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
     "parallel_branches": {
       "detector_intra_threads": 8,
-      "recognizer_intra_threads": 5,
-      "pad_intra_threads": 3
+      "recognizer_intra_threads": 4,
+      "pad_intra_threads": 4
     },
     "per_frame_ms_p50": 62.29,
     "per_frame_ms_p95": 63.45
