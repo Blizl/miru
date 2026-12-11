@@ -1,6 +1,6 @@
 # Maintainer: BlizL <https://github.com/Blizl/miru>
 pkgname=miru-bin
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Class-2 RGB face unlock for Linux with 4-model ViT-Base anti-spoofing and eyes-open attention gate"
 arch=('x86_64')

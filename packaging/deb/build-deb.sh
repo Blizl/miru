@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Build Debian 12 (bookworm, glibc 2.36) .deb packages inside rootless podman.
 # Outputs:
-#   dist/miru_0.1.1-1_amd64.deb
-#   dist/miru-enroll_0.1.1-1_amd64.deb
+#   dist/miru_0.1.2-1_amd64.deb
+#   dist/miru-enroll_0.1.2-1_amd64.deb
 #   dist/*.sha256, dist/SHA256SUMS.txt, dist/install-miru.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
-PKG_VER="0.1.1"
+PKG_VER="0.1.2"
 PKG_REL="1"
 DEB_ARCH="amd64"
 BASE_IMAGE="${MIRU_DEB_IMAGE:-docker.io/library/debian:bookworm}"

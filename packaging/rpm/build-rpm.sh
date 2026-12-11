@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Build Fedora 42 .rpm packages (+ SELinux miru.pp) inside rootless podman.
 # Outputs:
-#   dist/miru-0.1.1-1.x86_64.rpm
-#   dist/miru-enroll-0.1.1-1.x86_64.rpm
+#   dist/miru-0.1.2-1.x86_64.rpm
+#   dist/miru-enroll-0.1.2-1.x86_64.rpm
 #   dist/*.sha256, dist/SHA256SUMS.txt, dist/install-miru.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
-PKG_VER="0.1.1"
+PKG_VER="0.1.2"
 PKG_REL="1"
 RPM_ARCH="x86_64"
 BASE_IMAGE="${MIRU_RPM_IMAGE:-quay.io/fedora/fedora:42}"
