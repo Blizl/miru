@@ -27,7 +27,10 @@
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
-    html { scroll-behavior: smooth; }
+    html {
+      scroll-behavior: smooth;
+      overflow-x: clip;
+    }
 
     body {
       font-family: var(--sans);
@@ -37,6 +40,13 @@
       color: var(--text);
       line-height: 1.6;
       -webkit-font-smoothing: antialiased;
+      overflow-x: clip;
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      overflow-wrap: anywhere;
     }
 
     a { color: var(--accent-bright); text-decoration: none; }
@@ -92,6 +102,42 @@
 
     .nav-links a { color: var(--text); }
     .nav-links a:hover { color: var(--bright); text-decoration: none; }
+
+    .nav-toggle {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--bright);
+      cursor: pointer;
+    }
+
+    .nav-toggle:hover { border-color: var(--accent); }
+
+    .mobile-menu {
+      display: none;
+      border-top: 1px solid rgba(25, 55, 68, 0.7);
+      background: rgba(7, 16, 20, 0.96);
+      padding: 10px 16px 16px;
+    }
+
+    .mobile-menu.open { display: block; }
+
+    .mobile-menu a {
+      display: block;
+      padding: 12px 10px;
+      color: var(--bright);
+      font-size: 0.98rem;
+      font-weight: 500;
+      border-bottom: 1px solid rgba(25, 55, 68, 0.45);
+    }
+
+    .mobile-menu a:last-child { border-bottom: none; }
+    .mobile-menu a:hover { color: var(--accent-bright); text-decoration: none; }
 
     /* Hero */
     .hero {
@@ -252,6 +298,7 @@
     section {
       padding: 72px 0;
       border-top: 1px solid rgba(25, 55, 68, 0.55);
+      scroll-margin-top: 72px;
     }
 
     .section-eyebrow {
@@ -347,12 +394,15 @@
     .bar-top {
       display: flex;
       justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 4px 10px;
       font-size: 0.86rem;
       margin-bottom: 5px;
     }
 
     .bar-top strong { color: var(--bright); }
-    .bar-top .val { font-family: var(--mono); }
+    .bar-top .val { font-family: var(--mono); white-space: nowrap; }
 
     .bar-track {
       height: 10px;
@@ -371,8 +421,17 @@
     .fill-glance { background: var(--danger); }
 
     /* Comparison Table */
+    .scroll-hint {
+      display: none;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--accent-bright);
+      margin-bottom: 10px;
+    }
+
     .table-wrap {
       overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
       border: 1px solid var(--border);
       border-radius: 14px;
       background: var(--surface);
@@ -561,12 +620,13 @@
       background: rgba(41, 162, 152, 0.06);
     }
 
-    .why-pill strong {
+    .why-pill strong:first-child {
       display: block;
       color: var(--bright);
-      margin-bottom: 3px;
+      margin-bottom: 4px;
     }
 
+    .why-pill strong { color: var(--bright); }
     .why-pill.good strong { color: var(--accent-bright); }
 
     /* Install Tabs */
@@ -656,12 +716,132 @@
       gap: 16px;
     }
 
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 20px;
+    }
+
+    .proof-item, .stat-card, .bar-card, .feat-card, .pipe-node, .why-pill, .mini-model {
+      min-width: 0;
+    }
+
     @media (max-width: 860px) {
       .stats-grid { grid-template-columns: repeat(2, 1fr); }
       .proof-grid, .bars-wrap, .features-grid, .pipe-subgrid, .pipe-why { grid-template-columns: 1fr; }
       .pipe-grid { grid-template-columns: 1fr; gap: 10px; }
       .pipe-arrow { transform: rotate(90deg); height: 22px; }
       .nav-links { gap: 14px; }
+      .scroll-hint { display: block; }
+
+      /* Pin Capability column on left while swiping comparison table */
+      th:first-child, td:first-child {
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        min-width: 132px;
+        max-width: 152px;
+        box-shadow: 2px 0 10px rgba(0, 0, 0, 0.35);
+      }
+      th:first-child { background: var(--surface-2); z-index: 3; }
+      td:first-child { background: var(--surface); }
+    }
+
+    @media (max-width: 760px) {
+      .nav-links { display: none; }
+      .nav-toggle { display: inline-flex; }
+    }
+
+    @media (max-width: 640px) {
+      .container { padding: 0 16px; }
+      .nav-inner { height: 58px; }
+      section { padding: 48px 0; scroll-margin-top: 64px; }
+
+      .hero { padding: 44px 0 40px; }
+      .pill {
+        font-size: 0.67rem;
+        gap: 6px;
+        padding: 6px 11px;
+        margin-bottom: 18px;
+        line-height: 1.35;
+        max-width: 100%;
+      }
+      h1 {
+        font-size: clamp(1.85rem, 8vw, 2.35rem);
+        margin-bottom: 14px;
+      }
+      .hero-sub {
+        font-size: 0.98rem;
+        margin-bottom: 24px;
+      }
+      .cta-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        margin-bottom: 32px;
+      }
+      .btn {
+        justify-content: center;
+        width: 100%;
+        min-height: 46px;
+        padding: 12px 18px;
+      }
+
+      .proof-box { padding: 16px; border-radius: 14px; }
+      .proof-header { font-size: 0.74rem; padding-bottom: 10px; margin-bottom: 12px; }
+      .proof-item { padding: 14px; }
+      .proof-callout { font-size: 0.85rem; padding: 11px 12px; }
+
+      .section-desc { font-size: 0.95rem; margin-bottom: 24px; }
+
+      .pipeline-wrap { padding: 16px; border-radius: 14px; }
+      .pipe-node { padding: 14px; }
+      .pipe-why { margin-top: 14px; padding-top: 14px; }
+
+      .stats-grid { gap: 10px; }
+      .stat-card { padding: 15px; border-radius: 12px; }
+      .stat-num { font-size: 1.48rem; }
+      .stat-title { font-size: 0.88rem; }
+      .stat-sub { font-size: 0.78rem; }
+
+      .bar-card { padding: 16px; }
+      .feat-card { padding: 16px; }
+
+      table { font-size: 0.84rem; min-width: 780px; }
+      th, td { padding: 11px 12px; }
+
+      .tabs {
+        display: flex;
+        width: 100%;
+      }
+      .tab-btn {
+        flex: 1;
+        min-height: 44px;
+        padding: 8px 10px;
+        font-size: 0.82rem;
+        line-height: 1.25;
+      }
+
+      .code-box {
+        padding: 46px 14px 16px;
+        -webkit-overflow-scrolling: touch;
+      }
+      .code-box pre {
+        font-size: 0.76rem;
+        line-height: 1.55;
+      }
+      .copy-btn {
+        top: 10px;
+        right: 10px;
+        padding: 6px 12px;
+      }
+
+      .honest-note { padding: 14px 16px; font-size: 0.86rem; }
+      footer { padding: 32px 0 44px; }
+    }
+
+    @media (max-width: 360px) {
+      .stats-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -684,6 +864,25 @@
         <a href="#install">Install</a>
         <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub</a>
       </div>
+      <button class="nav-toggle" id="nav-toggle" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-menu">
+        <svg id="nav-icon-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="7" x2="20" y2="7"/>
+          <line x1="4" y1="12" x2="20" y2="12"/>
+          <line x1="4" y1="17" x2="20" y2="17"/>
+        </svg>
+        <svg id="nav-icon-close" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display: none;">
+          <line x1="6" y1="6" x2="18" y2="18"/>
+          <line x1="18" y1="6" x2="6" y2="18"/>
+        </svg>
+      </button>
+    </div>
+    <div class="mobile-menu" id="mobile-menu">
+      <a href="#how-it-works">How It Works</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#compare">Compare</a>
+      <a href="#security">Security</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub &nearr;</a>
     </div>
   </nav>
 
@@ -933,6 +1132,7 @@
         Most Linux face unlock tools either assume an IR camera or rely on lightweight heuristics or tiny CNNs alone. Here is how Miru compares honestly against <a href="https://github.com/L0adn9/omaface" target="_blank" rel="noopener">omaFace</a>, Glance, Gaze, and Howdy.
       </p>
 
+      <div class="scroll-hint" aria-hidden="true">Swipe sideways to compare &rarr;</div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -1112,7 +1312,7 @@ omarchy bar put io.github.blizl.miru --section right</pre>
         <strong style="color: var(--bright);">Miru (見る)</strong> · MIT License ·
         <a href="https://github.com/Blizl/miru/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Model &amp; Third-Party Notices</a>
       </div>
-      <div style="display: flex; gap: 20px;">
+      <div class="footer-links">
         <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">Core Repo</a>
         <a href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy Plugin</a>
         <a href="https://github.com/Blizl/miru/releases/tag/models-v1" target="_blank" rel="noopener">Model Pack (v1)</a>
@@ -1122,6 +1322,34 @@ omarchy bar put io.github.blizl.miru --section right</pre>
   </footer>
 
   <script>
+    const navToggle = document.getElementById('nav-toggle');
+    const mobileMenu = document.getElementById('mobile-menu');
+    const iconOpen = document.getElementById('nav-icon-open');
+    const iconClose = document.getElementById('nav-icon-close');
+
+    function setMenuOpen(open) {
+      mobileMenu.classList.toggle('open', open);
+      navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      iconOpen.style.display = open ? 'none' : 'block';
+      iconClose.style.display = open ? 'block' : 'none';
+    }
+
+    navToggle.addEventListener('click', () => {
+      setMenuOpen(!mobileMenu.classList.contains('open'));
+    });
+
+    mobileMenu.querySelectorAll('a').forEach(link => {
+      link.addEventListener('click', () => setMenuOpen(false));
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    });
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 760) setMenuOpen(false);
+    });
+
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.tab-btn').forEach(b => {
