@@ -84,6 +84,7 @@ Item {
   property bool faceAutoStartArmed: false
   readonly property int faceMinScanMs: faceDropStyle === "top" ? 200 : 150
   property double faceScanStartedAt: 0
+  property double faceLastPrewarmAtMs: 0
   readonly property string faceUiSocketPath: Quickshell.env("MIRU_UI_SOCKET") || Quickshell.env("FACEUNLOCK_UI_SOCKET") || "/run/miru/ui.sock"
   property bool faceUiSubscribed: false
   property var faceUiLastLockState: null
@@ -508,7 +509,13 @@ Item {
     if (!wakeProcess.running) wakeProcess.running = true
     if (lockRequested) {
       armBlankTimer(delayMs)
-      if (faceUnlockAvailable) sendFaceUiCommand("prewarm", { reason: "lid_open" })
+      if (faceUnlockAvailable) {
+        var nowPrewarm = Date.now()
+        if (nowPrewarm - faceLastPrewarmAtMs >= 500) {
+          faceLastPrewarmAtMs = nowPrewarm
+          sendFaceUiCommand("prewarm", { reason: "lid_open" })
+        }
+      }
     }
     resumeFingerprint()
     nudgeFingerprint()
@@ -999,7 +1006,7 @@ Item {
 
   Timer {
     id: faceUnlockTimer
-    interval: 120
+    interval: 50
     repeat: false
     onTriggered: {
       root.authenticatingPassword = false
@@ -1039,7 +1046,7 @@ Item {
 
   Timer {
     id: faceAutoStartTimer
-    interval: 100
+    interval: 10
     repeat: false
     onTriggered: {
       if (!root.lockRequested || !root.faceUnlockAvailable || !root.faceAutoStart

@@ -714,10 +714,13 @@ impl InferenceEngine {
 
         let mut pad_runners = Vec::with_capacity(resolved_pads.len());
         for pad in resolved_pads {
+            let pad_threads = pad
+                .intra_threads
+                .unwrap_or(config.security.pad_intra_threads);
             let sess = build_session(
                 &env,
                 &pad.path,
-                config.security.pad_intra_threads,
+                pad_threads,
                 &config.security,
                 None,
             )?;
@@ -1130,6 +1133,22 @@ impl InferenceEngine {
         img_h: u32,
         bbox_xywh: [f32; 4],
     ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
+        self.run_pad_with_fast_confirm(rgb, img_w, img_h, bbox_xywh, None)
+    }
+
+    /// Runs the PAD ensemble. When `carry_pad_score` is `Some(prev_score)` (only used on
+    /// Frame 2 after Frame 1 already passed the full ensemble with strong margin), runs the
+    /// fast wide-context MiniFASNet models first; if every fast model confirms strongly live
+    /// (`>= 0.85`), skips the redundant heavy ViT/MobileViT pass and returns `prev_score`
+    /// (clamped conservatively). Otherwise falls back seamlessly to running the heavy models.
+    pub fn run_pad_with_fast_confirm(
+        &self,
+        rgb: &[u8],
+        img_w: u32,
+        img_h: u32,
+        bbox_xywh: [f32; 4],
+        carry_pad_score: Option<f32>,
+    ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
         let t0 = std::time::Instant::now();
         if self.pad_runners.is_empty() {
             return Ok((0.0, Vec::new(), 0.0));
@@ -1153,9 +1172,26 @@ impl InferenceEngine {
         }
 
         let mut probs_by_idx = vec![0.0f32; self.pad_runners.len()];
-        for (idx, runner) in fast {
-            probs_by_idx[idx] = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
+        let mut fast_all_strong = !fast.is_empty();
+        for (idx, runner) in &fast {
+            let p_live = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
+            probs_by_idx[*idx] = p_live;
+            if p_live < 0.85 {
+                fast_all_strong = false;
+            }
         }
+
+        if let Some(prev_score) = carry_pad_score
+            && fast_all_strong
+            && !heavy.is_empty()
+        {
+            let mut model_probs = Vec::with_capacity(fast.len());
+            for (idx, runner) in &fast {
+                model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
+            }
+            return Ok((prev_score, model_probs, t0.elapsed().as_secs_f64() * 1000.0));
+        }
+
         for (idx, p_live) in self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh)? {
             probs_by_idx[idx] = p_live;
         }
@@ -1196,6 +1232,31 @@ impl InferenceEngine {
         height: u32,
         run_attention: bool,
     ) -> Result<Option<FrameInference>, InferenceError> {
+        self.infer_frame_internal(rgb, width, height, run_attention, None)
+    }
+
+    /// Frame-2 fast confirmation path: runs full detection, ArcFace recognition, attention, and
+    /// fast wide-context MiniFASNet PAD; skips redundant heavy ViT/MobileViT pass when every fast
+    /// model confirms strongly live (`>= 0.85`), otherwise falls back to full heavy PAD.
+    pub fn infer_frame_fast_confirm(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        run_attention: bool,
+        carry_pad_score: f32,
+    ) -> Result<Option<FrameInference>, InferenceError> {
+        self.infer_frame_internal(rgb, width, height, run_attention, Some(carry_pad_score))
+    }
+
+    fn infer_frame_internal(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        run_attention: bool,
+        carry_pad_score: Option<f32>,
+    ) -> Result<Option<FrameInference>, InferenceError> {
         let t0 = std::time::Instant::now();
         let det_opt = self.detect_primary(rgb, width, height)?;
         let det_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1214,7 +1275,7 @@ impl InferenceEngine {
                 };
                 Ok((embedding, rec_ms, attention))
             },
-            || self.run_pad(rgb, width, height, bbox_xywh),
+            || self.run_pad_with_fast_confirm(rgb, width, height, bbox_xywh, carry_pad_score),
         );
 
         let (embedding, rec_ms, attention) = rec_att_res?;

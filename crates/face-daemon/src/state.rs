@@ -607,6 +607,46 @@ impl DaemonState {
         self.camera_notify.notify_waiters();
     }
 
+    /// Returns a still-open camera from a cancelled scan back to `CameraSlot::Prewarmed`
+    /// while the session remains locked and prewarm is enabled, preserving camera warmup
+    /// across transient resume/wake reconnects. Otherwise closes the camera synchronously.
+    pub fn return_prewarm_from_cancelled_scan(&self, camera: CameraSession) -> bool {
+        let env = self.env();
+        let ttl_ms = env.config.prewarm.ttl_ms;
+        let can_keep = env.config.prewarm.enabled && self.is_locked();
+        let cam_to_close = {
+            let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+            if can_keep && matches!(*slot, CameraSlot::Scanning) {
+                let now = Instant::now();
+                *slot = CameraSlot::Prewarmed {
+                    camera,
+                    opened_at: now,
+                    expires_at: now + Duration::from_millis(ttl_ms),
+                };
+                None
+            } else {
+                if matches!(*slot, CameraSlot::Scanning) {
+                    *slot = CameraSlot::Idle;
+                }
+                Some(camera)
+            }
+        };
+        if let Some(cam) = cam_to_close {
+            cam.close();
+            self.camera_notify.notify_waiters();
+            false
+        } else {
+            info!(ttl_ms, "kept prewarmed camera after cancelled scan while locked");
+            self.camera_notify.notify_waiters();
+            true
+        }
+    }
+
+    pub fn is_camera_idle(&self) -> bool {
+        let slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+        matches!(*slot, CameraSlot::Idle)
+    }
+
     pub fn cancel_active_auth(&self, user: &str) -> bool {
         let guard = self.active_scan.lock().expect("active_scan mutex poisoned");
         if let Some(active) = guard.as_ref()

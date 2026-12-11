@@ -144,6 +144,14 @@ impl FlashCoordinator for NoopFlashCoordinator {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScanTiming {
+    pub f1_cap_ms: u64,
+    pub total_cap_ms: u64,
+    pub total_inf_ms: u64,
+    pub fast_confirm_used: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
     #[error("camera capture failed: {0}")]
@@ -162,12 +170,45 @@ pub fn run_verification_scan(
     template: &StoredTemplatePayload,
     challenge_id: u64,
     flash_active: bool,
+    flash_coord: Option<&mut dyn FlashCoordinator>,
+    cancel_flag: Option<&AtomicBool>,
+    require_attention_override: Option<bool>,
+    on_progress: Option<&mut dyn FnMut(ScanProgress)>,
+) -> Result<ScanDecision, PipelineError> {
+    let mut timing = ScanTiming::default();
+    run_verification_scan_timed(
+        camera,
+        engine,
+        config,
+        template,
+        challenge_id,
+        flash_active,
+        flash_coord,
+        cancel_flag,
+        require_attention_override,
+        on_progress,
+        &mut timing,
+    )
+}
+
+/// Same as `run_verification_scan`, populating `timing` with per-stage capture/inference durations.
+#[allow(clippy::too_many_arguments)]
+pub fn run_verification_scan_timed(
+    camera: &mut CameraSession,
+    engine: &InferenceEngine,
+    config: &FaceConfig,
+    template: &StoredTemplatePayload,
+    challenge_id: u64,
+    flash_active: bool,
     mut flash_coord: Option<&mut dyn FlashCoordinator>,
     cancel_flag: Option<&AtomicBool>,
     require_attention_override: Option<bool>,
     mut on_progress: Option<&mut dyn FnMut(ScanProgress)>,
+    timing: &mut ScanTiming,
 ) -> Result<ScanDecision, PipelineError> {
+    let t_drain = Instant::now();
     let _ = camera.drain_stale()?;
+    let drain_ms = t_drain.elapsed().as_millis() as u64;
 
     let scan_start = Instant::now();
     let scan_timeout = Duration::from_millis(config.recognition.scan_timeout_ms);
@@ -189,6 +230,7 @@ pub fn run_verification_scan(
     let mut baseline_obs: Vec<FlashObservation> = Vec::new();
     let mut last_inf: Option<FrameInference> = None;
     let mut last_frame: Option<CapturedFrame> = None;
+    let mut fast_confirm_pad_score: Option<f32> = None;
 
     let mut emit_progress = |prog: ScanProgress| {
         let Some(cb) = on_progress.as_deref_mut() else {
@@ -219,9 +261,14 @@ pub fn run_verification_scan(
             });
         }
 
-        let frame = match camera.next_frame(1000) {
+        let poll_ms = if frames_seen == 0 { 1500 } else { 1000 };
+        let t_cap = Instant::now();
+        let frame = match camera.next_frame(poll_ms) {
             Ok(f) => f,
             Err(CaptureError::Timeout(_)) => {
+                timing.total_cap_ms = timing
+                    .total_cap_ms
+                    .saturating_add(t_cap.elapsed().as_millis() as u64);
                 if !any_face_seen && scan_start.elapsed() >= no_face_timeout {
                     return Ok(ScanDecision::NoFace {
                         frames: frames_seen,
@@ -232,16 +279,41 @@ pub fn run_verification_scan(
             Err(CaptureError::EndOfStream) => break,
             Err(e) => return Err(PipelineError::Capture(e)),
         };
+        let cap_ms = t_cap.elapsed().as_millis() as u64;
+        if frames_seen == 0 {
+            timing.f1_cap_ms = drain_ms.saturating_add(cap_ms);
+        }
+        timing.total_cap_ms = timing.total_cap_ms.saturating_add(cap_ms);
         frames_seen += 1;
 
-        let Some(inf) = engine.infer_frame_with_attention(
-            &frame.rgb,
-            frame.width,
-            frame.height,
-            require_attention,
-        )?
-        else {
+        let t_inf = Instant::now();
+        let use_fast_confirm = consecutive_ok >= 1
+            && consecutive_ok + 1 >= required_consecutive
+            && fast_confirm_pad_score.is_some();
+        let inf_opt = if let Some(carry_pad) = fast_confirm_pad_score.filter(|_| use_fast_confirm) {
+            timing.fast_confirm_used = true;
+            engine.infer_frame_fast_confirm(
+                &frame.rgb,
+                frame.width,
+                frame.height,
+                require_attention,
+                carry_pad,
+            )?
+        } else {
+            engine.infer_frame_with_attention(
+                &frame.rgb,
+                frame.width,
+                frame.height,
+                require_attention,
+            )?
+        };
+        timing.total_inf_ms = timing
+            .total_inf_ms
+            .saturating_add(t_inf.elapsed().as_millis() as u64);
+
+        let Some(inf) = inf_opt else {
             consecutive_ok = 0;
+            fast_confirm_pad_score = None;
             continue;
         };
 
@@ -252,6 +324,7 @@ pub fn run_verification_scan(
             tracker.observe(inf.detection.bbox_xyxy, &inf.embedding);
             baseline_obs.clear();
             consecutive_ok = 0;
+            fast_confirm_pad_score = None;
             spoof_seen = false;
             attention_blocked = false;
             last_attention_reason = None;
@@ -284,6 +357,17 @@ pub fn run_verification_scan(
         };
 
         if id_ok && pad_ok && att_ok {
+            if consecutive_ok == 0 {
+                // Only allow Frame-2 fast confirmation when Frame 1 cleared the full
+                // 4-model PAD ensemble + identity by a wide margin.
+                let strong_sim = sim >= (config.recognition.cosine_threshold + 0.18).max(0.60);
+                let strong_pad = inf.pad_score >= config.pad.threshold + 2.5;
+                fast_confirm_pad_score = if strong_sim && strong_pad {
+                    Some(inf.pad_score)
+                } else {
+                    None
+                };
+            }
             consecutive_ok += 1;
             last_inf = Some(inf);
             last_frame = Some(frame);
@@ -295,6 +379,7 @@ pub fn run_verification_scan(
             // Blink tolerance: closed-eye or temporarily averted-pose frames keep scanning
             // without fast rejection, spoof flag, or lockout strike.
             consecutive_ok = 0;
+            fast_confirm_pad_score = None;
             attention_blocked = true;
             let reason = inf.attention.as_ref().and_then(|a| a.reason);
             last_attention_reason = reason;
@@ -307,6 +392,7 @@ pub fn run_verification_scan(
             emit_progress(prog);
         } else {
             consecutive_ok = 0;
+            fast_confirm_pad_score = None;
         }
     }
 

@@ -92,6 +92,7 @@ model_sha256 = "{att_sha}"
             channel_order: None,
             norm: None,
             live_index: None,
+            intra_threads: None,
         });
     }
 

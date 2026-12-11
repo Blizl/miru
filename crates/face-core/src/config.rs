@@ -128,7 +128,7 @@ impl Default for PrewarmConfig {
 }
 
 fn default_prewarm_ttl_ms() -> u64 {
-    2500
+    4500
 }
 fn default_unlock_grace_ms() -> u64 {
     500
@@ -306,6 +306,8 @@ pub struct PadModelConfig {
     pub norm: Option<PadNorm>,
     #[serde(default)]
     pub live_index: Option<usize>,
+    #[serde(default)]
+    pub intra_threads: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -319,6 +321,7 @@ pub struct ResolvedPadModel {
     pub channel_order: ChannelOrder,
     pub norm: PadNorm,
     pub live_index: usize,
+    pub intra_threads: Option<usize>,
 }
 
 impl PadModelConfig {
@@ -360,6 +363,7 @@ impl PadModelConfig {
             channel_order: self.channel_order.unwrap_or(def_ch),
             norm: self.norm.unwrap_or(def_norm),
             live_index: self.live_index.unwrap_or(def_live),
+            intra_threads: self.intra_threads,
         }
     }
 }

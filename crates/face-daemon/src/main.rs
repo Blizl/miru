@@ -16,8 +16,8 @@ use clap::Parser;
 use face_core::config::{FaceConfig, FlashMode};
 use face_core::inference::InferenceEngine;
 use face_core::pipeline::{
-    FlashCoordinator, ScanDecision, ScanProgress, capture_enrollment_embeddings,
-    run_verification_scan,
+    FlashCoordinator, ScanDecision, ScanProgress, ScanTiming, capture_enrollment_embeddings,
+    run_verification_scan_timed,
 };
 use face_core::store::{
     StoreError, build_enrolled_template, delete_template, list_enrolled_users, load_master_key,
@@ -812,6 +812,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
     };
 
     // Acquire camera (from Prewarmed or fresh open)
+    let t_cam = Instant::now();
     let (mut camera, was_prewarmed) = match state.acquire_camera_for_scan(&env.config.camera).await {
         Ok(res) => res,
         Err(e) => {
@@ -829,6 +830,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             return;
         }
     };
+    let cam_open_ms = t_cam.elapsed().as_millis() as u64;
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
@@ -860,6 +862,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
     let env_clone = env.clone();
     let cancel_clone = cancel_flag.clone();
 
+    let state_finish = state.clone();
     let mut scan_handle = tokio::task::spawn_blocking(move || {
         let mut coord_opt = flash_conn_id.map(|conn_id| DaemonFlashCoordinator {
             state: state_clone,
@@ -879,7 +882,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 Some(detail),
             );
         };
-        let decision = run_verification_scan(
+        let mut timing = ScanTiming::default();
+        let decision = run_verification_scan_timed(
             &mut camera,
             &env_clone.engine,
             &env_clone.config,
@@ -890,10 +894,16 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             Some(cancel_clone.as_ref()),
             Some(effective_require_attention),
             Some(&mut progress_cb),
+            &mut timing,
         );
-        // LED-off invariant: synchronously execute VIDIOC_STREAMOFF + close(fd) BEFORE returning.
-        camera.close();
-        decision
+        // Preserve already-warmed camera across transient cancelled wake probes while locked;
+        // for all other outcomes, synchronously execute VIDIOC_STREAMOFF + close(fd) (LED off).
+        if matches!(decision, Ok(ScanDecision::Cancelled { .. })) {
+            let _ = state_finish.return_prewarm_from_cancelled_scan(camera);
+        } else {
+            camera.close();
+        }
+        (decision, timing)
     });
 
     let scan_res = tokio::select! {
@@ -908,7 +918,15 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
     let latency_ms = t_start.elapsed().as_millis() as u64;
     drop(_cleanup);
 
-    let resp_json = match scan_res {
+    let (scan_decision_res, timing) = match scan_res {
+        Ok((dec, t)) => (Ok(dec), t),
+        Err(e) => (Err(e), ScanTiming::default()),
+    };
+    let f1_cap_ms = timing.f1_cap_ms;
+    let inf_ms = timing.total_inf_ms;
+    let fast_confirm = timing.fast_confirm_used;
+
+    let resp_json = match scan_decision_res {
         Ok(Ok(decision)) => match decision {
             ScanDecision::Unlocked {
                 similarity,
@@ -932,6 +950,10 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     flash_verified,
                     frames,
                     was_prewarmed,
+                    fast_confirm,
+                    cam_open_ms,
+                    f1_cap_ms,
+                    inf_ms,
                     latency_ms,
                     "authentication unlocked"
                 );
@@ -955,6 +977,10 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     best_similarity,
                     pad_score,
                     frames,
+                    was_prewarmed,
+                    cam_open_ms,
+                    f1_cap_ms,
+                    inf_ms,
                     latency_ms,
                     "authentication no_match"
                 );
@@ -1425,7 +1451,9 @@ async fn handle_ui_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "prewarm" => {
                 let payload: PrewarmPayload = serde_json::from_value(req.payload)
                     .unwrap_or(PrewarmPayload { reason: None });
-                info!(reason = ?payload.reason, "ui.sock prewarm requested");
+                if state.is_camera_idle() {
+                    info!(reason = ?payload.reason, "ui.sock prewarm requested");
+                }
                 match state.try_prewarm().await {
                     Ok(ttl_ms) => {
                         let _ = tx.send(ok_json(serde_json::json!({
