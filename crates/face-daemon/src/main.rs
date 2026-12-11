@@ -3,9 +3,12 @@ mod peercred;
 mod protocol;
 mod state;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,6 +65,44 @@ fn bind_unix_socket_atomic(path: &Path, mode: u32) -> Result<UnixListener> {
         .set_nonblocking(true)
         .with_context(|| format!("failed to set nonblocking on {}", path.display()))?;
     Ok(UnixListener::from_std(std_listener)?)
+}
+
+fn sd_notify_socket(socket_spec: &OsStr, state: &str) -> std::io::Result<()> {
+    let raw = socket_spec.as_bytes();
+    if raw.is_empty() {
+        return Ok(());
+    }
+    let sock = UnixDatagram::unbound()?;
+    if raw[0] == b'@' {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::linux::net::SocketAddrExt;
+            let addr = SocketAddr::from_abstract_name(&raw[1..])?;
+            sock.send_to_addr(state.as_bytes(), &addr)?;
+            return Ok(());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "abstract unix sockets are only supported on Linux",
+            ));
+        }
+    }
+    sock.send_to(state.as_bytes(), Path::new(socket_spec))?;
+    Ok(())
+}
+
+fn sd_notify(state: &str) {
+    let Some(socket_spec) = std::env::var_os("NOTIFY_SOCKET") else {
+        return;
+    };
+    if socket_spec.is_empty() {
+        return;
+    }
+    if let Err(e) = sd_notify_socket(&socket_spec, state) {
+        warn!(error = %e, state, "sd_notify failed");
+    }
 }
 
 fn daemon_euid() -> u32 {
@@ -1755,6 +1796,9 @@ async fn main() -> Result<()> {
         }
     });
 
+    // Notify systemd (Type=notify) only after all three sockets are bound and accepting.
+    sd_notify("READY=1");
+
     // Wait for SIGINT / SIGTERM
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -1767,6 +1811,7 @@ async fn main() -> Result<()> {
         }
     }
 
+    sd_notify("STOPPING=1");
     state.teardown_prewarm();
     let _ = fs::remove_file(&auth_path);
     let _ = fs::remove_file(&ctl_path);
@@ -1929,5 +1974,27 @@ mod tests {
         let st_wired = detect_pam_status_in(&pam_dir, &authsel_dir, &[&mod_s]);
         assert_eq!(st_wired["service"], "authselect");
         assert_eq!(st_wired["wired"], true);
+    }
+
+    #[test]
+    fn sd_notify_socket_sends_ready_and_stopping_datagrams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("notify.sock");
+        let receiver = UnixDatagram::bind(&sock_path).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+
+        sd_notify_socket(sock_path.as_os_str(), "READY=1").unwrap();
+        let mut buf = [0u8; 64];
+        let n = receiver.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
+
+        sd_notify_socket(sock_path.as_os_str(), "STOPPING=1").unwrap();
+        let n = receiver.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"STOPPING=1");
+
+        // Empty NOTIFY_SOCKET is a clean no-op
+        sd_notify_socket(OsStr::new(""), "READY=1").unwrap();
     }
 }

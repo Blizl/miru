@@ -204,6 +204,15 @@ optional_policy(`
 	allow init_t mirud_t:unix_stream_socket connectto;
 	allow init_t miru_etc_t:dir list_dir_perms;
 	allow init_t miru_etc_t:file read_file_perms;
+	allow mirud_t init_t:unix_dgram_socket sendto;
+')
+
+optional_policy(`
+	gen_require(`
+		type init_var_run_t;
+	')
+	allow mirud_t init_var_run_t:dir search_dir_perms;
+	allow mirud_t init_var_run_t:sock_file write_sock_file_perms;
 ')
 
 optional_policy(`

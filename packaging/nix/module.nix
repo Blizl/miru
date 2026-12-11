@@ -157,7 +157,8 @@ in
       };
 
       serviceConfig = {
-        Type = "simple";
+        Type = "notify";
+        NotifyAccess = "main";
         Slice = "miru.slice";
         User = "root";
         Group = "root";

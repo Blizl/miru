@@ -5,7 +5,8 @@ After=systemd-udev-settle.service local-fs.target
 Wants=systemd-udev-settle.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 # Run in a dedicated top-level slice so low-power daemons (e.g. intel_lpmd) that pin
 # system.slice to L3-less LP-E cores during idle do not throttle face-unlock bursts.
 # mirud consumes 0 CPU ticks/sec while idle (allow_spinning = false).
