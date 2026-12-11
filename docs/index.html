@@ -378,8 +378,8 @@
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 0.92rem;
-      min-width: 720px;
+      font-size: 0.9rem;
+      min-width: 880px;
     }
 
     th, td {
@@ -927,7 +927,7 @@
       <div class="section-eyebrow">How Miru Stacks Up</div>
       <h2>Compared Against Other Linux Face Unlock Tools</h2>
       <p class="section-desc">
-        Most Linux face unlock tools either require an IR camera or rely on lightweight heuristics that a smartphone screen can bypass. Here is how Miru compares honestly against Glance, Gaze, and Howdy.
+        Most Linux face unlock tools either assume an IR camera or rely on lightweight heuristics or tiny CNNs alone. Here is how Miru compares honestly against <a href="https://github.com/L0adn9/omaface" target="_blank" rel="noopener">omaFace</a>, Glance, Gaze, and Howdy.
       </p>
 
       <div class="table-wrap">
@@ -936,6 +936,7 @@
             <tr>
               <th>Capability</th>
               <th class="col-miru">Miru (見る)</th>
+              <th>omaFace</th>
               <th>Glance</th>
               <th>Gaze</th>
               <th>Howdy</th>
@@ -945,6 +946,7 @@
             <tr>
               <td><strong>Blocks phone photos &amp; videos (RGB)</strong></td>
               <td class="col-miru"><span class="tag-yes">Yes — blocked live</span><span class="cell-sub">4-model ViT-Base ensemble (&lt;20% APCER on all classes)</span></td>
+              <td><span class="tag-warn">Partial (RGB)</span><span class="cell-sub">MiniFASNetV2 + V1SE only; no ViT; strong when using IR</span></td>
               <td><span class="tag-no">No — unlocked on both</span><span class="cell-sub">96.7–98.7% still spoof pass rate in benchmarks</span></td>
               <td><span class="tag-warn">Partial</span><span class="cell-sub">MiniFASNetV2 alone (30.5% video replay pass on LCC)</span></td>
               <td><span class="tag-no">No</span><span class="cell-sub">No RGB anti-spoofing; relies on IR hardware</span></td>
@@ -952,6 +954,7 @@
             <tr>
               <td><strong>Wrong-person limit (&le; 1 in 50,000)</strong></td>
               <td class="col-miru"><span class="tag-yes">Verified on 3 datasets</span><span class="cell-sub">ArcFace w600k_r50 + multi-angle centroid (500k pairs)</span></td>
+              <td><span class="tag-warn">Lightweight SFace</span><span class="cell-sub">YuNet + SFace (~38 MB); LFW sanity check only</span></td>
               <td><span class="tag-no">Fails on LFW &amp; AgeDB</span><span class="cell-sub">w600k_mbf single-template @ 0.36</span></td>
               <td><span class="tag-yes">Strong (ArcFace)</span><span class="cell-sub">No published 500k-pair FAR benchmark</span></td>
               <td><span class="tag-no">Legacy dlib</span><span class="cell-sub">Higher false-accept &amp; lighting variance</span></td>
@@ -959,6 +962,7 @@
             <tr>
               <td><strong>No IR camera required</strong></td>
               <td class="col-miru"><span class="tag-yes">Built for RGB webcams</span><span class="cell-sub">Framework, ThinkPad, Ultrabooks</span></td>
+              <td><span class="tag-warn">IR-first, RGB fallback</span><span class="cell-sub">Great IR + eyes-open/gaze attention</span></td>
               <td><span class="tag-yes">RGB webcams</span></td>
               <td><span class="tag-warn">Best with IR</span><span class="cell-sub">RGB relies on single MiniFASNetV2</span></td>
               <td><span class="tag-no">IR strongly required</span></td>
@@ -966,6 +970,7 @@
             <tr>
               <td><strong>Ready right after reboot</strong></td>
               <td class="col-miru"><span class="tag-yes">Yes (zero arming)</span><span class="cell-sub">Root 0400 ChaCha20-Poly1305 key</span></td>
+              <td><span class="tag-yes">Yes</span><span class="cell-sub">Root-owned templates; ask-first for sudo/polkit</span></td>
               <td><span class="tag-no">Requires passphrase arm</span><span class="cell-sub">Or plaintext passphrase on disk</span></td>
               <td><span class="tag-yes">Yes (TPM-sealed)</span></td>
               <td><span class="tag-yes">Yes</span></td>
@@ -973,13 +978,23 @@
             <tr>
               <td><strong>Virtual webcam protection</strong></td>
               <td class="col-miru"><span class="tag-yes">USB sysfs pinned</span><span class="cell-sub">Explicitly rejects v4l2loopback</span></td>
+              <td><span class="tag-warn">Device path config</span><span class="cell-sub">Auto-picks IR/webcam; not USB-serial pinned</span></td>
               <td><span class="tag-no">Not pinned</span></td>
               <td><span class="tag-warn">Not documented</span></td>
               <td><span class="tag-no">Not pinned</span></td>
             </tr>
             <tr>
+              <td><strong>Distro &amp; lock screen support</strong></td>
+              <td class="col-miru"><span class="tag-yes">Any Linux PAM</span><span class="cell-sub">Omarchy, Hyprland, Sway, GDM, SDDM, KDE — never patches lock UI</span></td>
+              <td><span class="tag-warn">Omarchy 4 only</span><span class="cell-sub">Patches omarchy.lock &amp; polkit; includes SDDM &amp; sudo</span></td>
+              <td><span class="tag-yes">Linux PAM</span><span class="cell-sub">+ optional Omarchy bar plugin</span></td>
+              <td><span class="tag-yes">Linux PAM</span></td>
+              <td><span class="tag-yes">Linux PAM</span></td>
+            </tr>
+            <tr>
               <td><strong>Runtime &amp; footprint</strong></td>
-              <td class="col-miru"><span class="tag-yes">Rust daemon + Qt 6 GUI</span><span class="cell-sub">Zero Python runtime at unlock</span></td>
+              <td class="col-miru"><span class="tag-yes">Rust daemon + Qt 6 GUI</span><span class="cell-sub">Warm ONNX Runtime (~0 W idle)</span></td>
+              <td>C++ + OpenCV DNN<span class="cell-sub">Socket-activated (0 MB idle RAM)</span></td>
               <td>Python + PySide6 venv</td>
               <td>Rust + GTK4</td>
               <td>Python + OpenCV + dlib</td>
@@ -987,6 +1002,7 @@
             <tr>
               <td><strong>Published reproducible benchmarks</strong></td>
               <td class="col-miru"><span class="tag-yes">Full suite in repo</span><span class="cell-sub">500k FAR + ISO 30107-3 + 50 red-team probes</span></td>
+              <td><span class="tag-no">None</span><span class="cell-sub">Self-reported single-room notes</span></td>
               <td><span class="tag-no">None</span></td>
               <td><span class="tag-no">None</span></td>
               <td><span class="tag-no">None</span></td>
