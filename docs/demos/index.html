@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Miru (見る) — Live Lock-Screen Face Unlock Demos Across 7 Linux Distros</title>
+  <meta name="description" content="Watch Miru unlock real graphical lock screens end-to-end across Ubuntu 24.04, Debian 12, Linux Mint 22, Pop!_OS 24.04 COSMIC, CachyOS KDE Plasma 6, Fedora 43 (SELinux Enforcing), and NixOS." />
+  <meta name="theme-color" content="#FBFBFD" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Miru — Live Lock-Screen Face Unlock Across 7 Linux Distros" />
+  <meta property="og:description" content="Real QEMU/KVM desktop lock screens unlocking via pam_miru.so → mirud straight into the distro homescreen with zero password typed." />
+  <meta property="og:image" content="https://blizl.github.io/miru/demos/posters/ubuntu.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="icon" type="image/png" sizes="64x64" href="../favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #FBFBFD;
+      --surface: #FFFFFF;
+      --surface-soft: #F3F5F8;
+      --ink: #111318;
+      --body: #4B5262;
+      --muted: #7C8496;
+      --border: rgba(17, 19, 24, 0.08);
+      --accent: #2563EB;
+      --accent-soft: #EFF6FF;
+      --green: #0E9F6E;
+      --green-soft: #ECFDF5;
+      --sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--body);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    code { font-family: var(--mono); font-size: 0.86em; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px 80px; }
+
+    /* Nav */
+    .nav-wrap {
+      position: sticky; top: 16px; z-index: 40;
+      display: flex; justify-content: center; padding: 0 16px;
+    }
+    nav {
+      width: 100%; max-width: 960px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 10px 14px 10px 20px;
+      background: rgba(255, 255, 255, 0.86);
+      backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      box-shadow: 0 8px 30px rgba(17, 19, 24, 0.05);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.02rem; color: var(--ink); letter-spacing: -0.02em; white-space: nowrap; }
+    .brand-icon {
+      width: 30px; height: 30px; border-radius: 50%;
+      background: var(--ink); color: #fff;
+      display: grid; place-items: center;
+    }
+    .brand-jp { color: var(--muted); font-weight: 500; font-size: 0.9rem; }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 0.88rem; font-weight: 500; color: var(--body); }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-cta {
+      padding: 8px 18px; border-radius: 999px; background: var(--ink); color: #fff !important;
+      font-size: 0.85rem; font-weight: 600; transition: transform 0.15s, background 0.15s; white-space: nowrap;
+    }
+    .nav-cta:hover { background: var(--accent); transform: translateY(-1px); }
+
+    /* Header */
+    .hero { padding: 56px 0 32px; text-align: center; }
+    .hero-badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border);
+      box-shadow: 0 2px 10px rgba(17, 19, 24, 0.04);
+      font-size: 0.82rem; font-weight: 600; color: var(--body);
+      margin-bottom: 18px;
+    }
+    .badge-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+    h1 {
+      font-size: clamp(1.9rem, 4.4vw, 3rem);
+      font-weight: 800; letter-spacing: -0.035em; line-height: 1.1;
+      color: var(--ink); max-width: 780px; margin: 0 auto 14px;
+    }
+    .hero-sub {
+      font-size: 1rem; color: var(--body); max-width: 660px; margin: 0 auto 28px;
+    }
+
+    /* Pill switcher */
+    .pill-bar {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+      margin-bottom: 24px;
+    }
+    .pill {
+      padding: 8px 15px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border);
+      font-family: var(--sans); font-size: 0.86rem; font-weight: 600;
+      color: var(--body); cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .pill:hover { border-color: rgba(17,19,24,0.22); color: var(--ink); transform: translateY(-1px); }
+    .pill.active {
+      background: var(--ink); color: #fff; border-color: var(--ink);
+      box-shadow: 0 6px 18px rgba(17, 19, 24, 0.15);
+    }
+
+    /* Main stage */
+    .stage-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 24px; padding: 20px;
+      box-shadow: 0 20px 60px rgba(17, 19, 24, 0.06);
+      margin-bottom: 40px;
+    }
+    .video-wrap {
+      position: relative; width: 100%; aspect-ratio: 16 / 9;
+      background: #0D1017; border-radius: 16px; overflow: hidden;
+      border: 1px solid rgba(17,19,24,0.08);
+    }
+    video {
+      width: 100%; height: 100%; display: block; object-fit: contain; background: #0D1017;
+    }
+    .stage-meta {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 18px 6px 4px;
+    }
+    .stage-title { font-size: 1.25rem; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+    .stage-desc { font-size: 0.9rem; color: var(--body); margin-top: 3px; }
+    .meta-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .tag {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+      background: var(--surface-soft); color: var(--ink);
+    }
+    .tag.green { background: var(--green-soft); color: var(--green); }
+    .stage-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 10px 16px; border-radius: 999px; font-family: var(--sans);
+      font-size: 0.86rem; font-weight: 600; cursor: pointer;
+      transition: all 0.15s ease; border: 1px solid var(--border);
+      background: var(--surface); color: var(--ink);
+    }
+    .btn:hover { border-color: rgba(17,19,24,0.24); transform: translateY(-1px); }
+    .btn-primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .btn-primary:hover { background: var(--accent); border-color: var(--accent); }
+
+    /* Gallery grid */
+    .sec-head {
+      display: flex; align-items: baseline; justify-content: space-between;
+      margin-bottom: 16px; flex-wrap: wrap; gap: 8px;
+    }
+    .sec-head h2 { font-size: 1.3rem; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+    .sec-head span { font-size: 0.86rem; color: var(--muted); }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 18px; overflow: hidden; cursor: pointer;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+      display: flex; flex-direction: column;
+    }
+    .card:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 14px 36px rgba(17, 19, 24, 0.08);
+      border-color: rgba(37, 99, 235, 0.28);
+    }
+    .card.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,0.16); }
+    .thumb {
+      position: relative; aspect-ratio: 16 / 9; background: #111318; overflow: hidden;
+    }
+    .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .play-pill {
+      position: absolute; bottom: 10px; right: 10px;
+      background: rgba(17, 19, 24, 0.82); color: #fff;
+      padding: 4px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;
+      backdrop-filter: blur(8px);
+    }
+    .card-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 4px; }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card-name { font-weight: 700; font-size: 0.96rem; color: var(--ink); }
+    .card-lat { font-size: 0.76rem; font-weight: 700; color: var(--green); background: var(--green-soft); padding: 2px 8px; border-radius: 999px; }
+    .card-sub { font-size: 0.82rem; color: var(--muted); }
+
+    footer {
+      text-align: center; padding-top: 40px; border-top: 1px solid var(--border);
+      font-size: 0.86rem; color: var(--muted); margin-top: 48px;
+    }
+    footer a { color: var(--ink); font-weight: 600; }
+    footer a:hover { color: var(--accent); }
+
+    @media (max-width: 640px) {
+      .nav-links a:not(.nav-cta) { display: none; }
+      .stage-card { padding: 12px; border-radius: 18px; }
+      .stage-meta { padding: 14px 4px 4px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="nav-wrap">
+    <nav>
+      <a class="brand" href="../">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </span>
+        Miru <span class="brand-jp">見る</span>
+      </a>
+      <div class="nav-links">
+        <a href="../">← Overview</a>
+        <a href="https://github.com/Blizl/miru/releases/tag/v0.1.2" target="_blank" rel="noopener">v0.1.2 Release</a>
+        <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub</a>
+        <a class="nav-cta" href="../#install">Install Miru</a>
+      </div>
+    </nav>
+  </div>
+
+  <main class="container">
+    <header class="hero">
+      <div class="hero-badge"><span class="badge-dot"></span> Real KVM desktop sessions · Zero password typed · Stream inline in browser</div>
+      <h1>Live Lock-Screen Face Unlock<br/>Across 7 Linux Distros</h1>
+      <p class="hero-sub">
+        Every clip shows the real graphical lock screen waking, verifying through <code>pam_miru.so</code> → <code>mirud</code>, opening into the distro homescreen, and ending with live <code>miru status</code> and <code>journalctl</code> authentication logs.
+      </p>
+    </header>
+
+    <div class="pill-bar" id="pill-bar" role="tablist" aria-label="Select Linux distribution demo"></div>
+
+    <section class="stage-card" aria-live="polite">
+      <div class="video-wrap">
+        <video id="player" controls playsinline preload="metadata"></video>
+      </div>
+      <div class="stage-meta">
+        <div>
+          <div class="stage-title" id="stage-title"></div>
+          <div class="stage-desc" id="stage-desc"></div>
+          <div class="meta-tags" id="stage-tags"></div>
+        </div>
+        <div class="stage-actions">
+          <button class="btn btn-primary" id="copy-link" type="button">Copy share link</button>
+          <a class="btn" id="direct-mp4" target="_blank" rel="noopener">Open direct .mp4 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="sec-head">
+      <h2>All Recorded Distributions</h2>
+      <span>Click any card to play · Arch / Omarchy also live-verified on bare metal</span>
+    </div>
+    <div class="grid" id="grid"></div>
+
+    <footer>
+      Built with <a href="../">Miru v0.1.2</a> · <a href="https://github.com/Blizl/miru">GitHub Repository</a> · <a href="https://github.com/Blizl/miru/releases/tag/v0.1.2">Release Downloads</a>
+    </footer>
+  </main>
+
+  <script>
+    const DEMOS = [
+      {
+        id: 'all',
+        pill: 'All 7 Distros (78s)',
+        title: 'All 7 Linux Distros — Combined Showcase Reel',
+        desktop: 'Ubuntu · Debian · Linux Mint · Pop!_OS · CachyOS · Fedora · NixOS',
+        pam: 'gdm-password · cinnamon-screensaver · cosmic-greeter · sddm/kde · authselect · services.miru',
+        latency: '256–528 ms',
+        duration: '78s',
+        extra: 'Full 7-distro reel',
+        src: 'all-7-distros.mp4',
+        poster: 'posters/all.jpg',
+        desc: 'Back-to-back real graphical lock-screen face unlocks across all 7 non-Arch Linux distributions verified end-to-end in KVM.'
+      },
+      {
+        id: 'ubuntu',
+        pill: 'Ubuntu 24.04',
+        title: 'Ubuntu 24.04 LTS — GNOME (GDM3)',
+        desktop: 'GNOME Shell / GDM3',
+        pam: '/etc/pam.d/gdm-password',
+        latency: '256 ms',
+        duration: '9.5s',
+        extra: 'Noble Numbat',
+        src: 'ubuntu-24.04-gnome.mp4',
+        poster: 'posters/ubuntu.jpg',
+        desc: 'GDM lock screen wakes with "Miru: look at the camera", unlocks straight into the Ubuntu 24.04 Noble Numbat desktop, then shows mirud auth logs.'
+      },
+      {
+        id: 'debian',
+        pill: 'Debian 12',
+        title: 'Debian 12 (Bookworm) — GNOME (GDM3)',
+        desktop: 'GNOME Shell / GDM3',
+        pam: '/etc/pam.d/gdm-password',
+        latency: '373 ms',
+        duration: '9.5s',
+        extra: 'Bookworm .deb',
+        src: 'debian-12-gnome.mp4',
+        poster: 'posters/debian.jpg',
+        desc: 'Debian 12 GNOME lock screen verifies via pam_miru.so and opens cleanly into the Emerald desktop followed by live mirud journal output.'
+      },
+      {
+        id: 'mint',
+        pill: 'Linux Mint 22',
+        title: 'Linux Mint 22 (Wilma) — Cinnamon',
+        desktop: 'Cinnamon / cinnamon-screensaver',
+        pam: '/etc/pam.d/cinnamon-screensaver',
+        latency: '282 ms',
+        duration: '9.6s',
+        extra: 'Zero password typed',
+        src: 'linux-mint-22-cinnamon.mp4',
+        poster: 'posters/mint.jpg',
+        desc: 'Cinnamon screensaver unlocks immediately on wake straight into the Linux Mint 22 desktop and prints miru status + mirud authentication logs.'
+      },
+      {
+        id: 'popos',
+        pill: 'Pop!_OS 24.04',
+        title: 'Pop!_OS 24.04 — COSMIC Desktop',
+        desktop: 'COSMIC / cosmic-greeter',
+        pam: '/etc/pam.d/cosmic-greeter',
+        latency: '421 ms',
+        duration: '13.8s',
+        extra: 'Wayland COSMIC',
+        src: 'pop-os-24.04-cosmic.mp4',
+        poster: 'posters/popos.jpg',
+        desc: 'COSMIC Greeter displays "Miru: look at the camera", unlocks directly into the COSMIC desktop and dock, then opens COSMIC Terminal with auth logs.'
+      },
+      {
+        id: 'cachyos',
+        pill: 'CachyOS KDE',
+        title: 'CachyOS — KDE Plasma 6',
+        desktop: 'KDE Plasma 6 / sddm + kscreenlocker',
+        pam: '/etc/pam.d/sddm + /etc/pam.d/kde',
+        latency: '528 ms',
+        duration: '13.9s',
+        extra: 'Arch / CachyOS pkg',
+        src: 'cachyos-kde-plasma.mp4',
+        poster: 'posters/cachyos.jpg',
+        desc: 'KDE Plasma 6 kscreenlocker unlocks via pam_miru.so into the Plasma desktop and floating Breeze taskbar, followed by Konsole auth proof logs.'
+      },
+      {
+        id: 'fedora',
+        pill: 'Fedora 43 (SELinux)',
+        title: 'Fedora 43 Workstation — GNOME + SELinux Enforcing',
+        desktop: 'GNOME 49 Wayland / authselect',
+        pam: 'authselect custom/miru',
+        latency: '315 ms',
+        duration: '10.0s',
+        extra: 'SELinux Enforcing · mirud_t · 0 AVCs',
+        src: 'fedora-43-gnome-selinux.mp4',
+        poster: 'posters/fedora.jpg',
+        desc: 'GNOME 49 Wayland unlocks under full SELinux Enforcing mode with mirud confined in mirud_t and zero AVC denials, verified in Ptyxis.'
+      },
+      {
+        id: 'nixos',
+        pill: 'NixOS Flake',
+        title: 'NixOS 27.05 — GNOME 50 + services.miru Flake',
+        desktop: 'GNOME 50 Wayland / GDM',
+        pam: 'Declarative services.miru (order 10050)',
+        latency: '294 ms',
+        duration: '12.0s',
+        extra: 'Pure NixOS Flake',
+        src: 'nixos-gnome-flake.mp4',
+        poster: 'posters/nixos.jpg',
+        desc: 'Declarative NixOS system built from flake.nix unlocks GNOME 50 via services.miru.enable = true into the NixOS desktop and Console logs.'
+      }
+    ];
+
+    const player = document.getElementById('player');
+    const titleEl = document.getElementById('stage-title');
+    const descEl = document.getElementById('stage-desc');
+    const tagsEl = document.getElementById('stage-tags');
+    const directEl = document.getElementById('direct-mp4');
+    const copyBtn = document.getElementById('copy-link');
+    const pillBar = document.getElementById('pill-bar');
+    const grid = document.getElementById('grid');
+
+    let currentId = 'all';
+
+    function renderControls() {
+      pillBar.innerHTML = DEMOS.map(d =>
+        `<button class="pill" data-id="${d.id}" role="tab" aria-selected="false">${d.pill}</button>`
+      ).join('');
+      grid.innerHTML = DEMOS.filter(d => d.id !== 'all').map(d => `
+        <article class="card" data-id="${d.id}" tabindex="0">
+          <div class="thumb">
+            <img src="${d.poster}" alt="${d.title}" loading="lazy" />
+            <span class="play-pill">▶ ${d.duration}</span>
+          </div>
+          <div class="card-body">
+            <div class="card-top">
+              <span class="card-name">${d.pill}</span>
+              <span class="card-lat">${d.latency}</span>
+            </div>
+            <div class="card-sub">${d.desktop}</div>
+            <div class="card-sub"><code>${d.pam}</code></div>
+          </div>
+        </article>
+      `).join('');
+
+      pillBar.querySelectorAll('.pill').forEach(btn => {
+        btn.addEventListener('click', () => selectDemo(btn.dataset.id, true, false));
+      });
+      grid.querySelectorAll('.card').forEach(card => {
+        card.addEventListener('click', () => {
+          selectDemo(card.dataset.id, true, true);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+        card.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            card.click();
+          }
+        });
+      });
+    }
+
+    function selectDemo(id, updateHash, autoplay) {
+      const demo = DEMOS.find(d => d.id === id) || DEMOS[0];
+      currentId = demo.id;
+      if (updateHash) {
+        history.replaceState(null, '', '#' + demo.id);
+      }
+
+      player.pause();
+      player.poster = demo.poster;
+      player.src = demo.src;
+      player.load();
+      if (autoplay) {
+        player.play().catch(() => {});
+      }
+
+      titleEl.textContent = demo.title;
+      descEl.textContent = demo.desc;
+      tagsEl.innerHTML = `
+        <span class="tag green">✓ ${demo.latency}</span>
+        <span class="tag">${demo.desktop}</span>
+        <span class="tag"><code>${demo.pam}</code></span>
+        <span class="tag">${demo.extra}</span>
+      `;
+      directEl.href = demo.src;
+
+      pillBar.querySelectorAll('.pill').forEach(b => {
+        const active = b.dataset.id === demo.id;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      grid.querySelectorAll('.card').forEach(c => {
+        c.classList.toggle('active', c.dataset.id === demo.id);
+      });
+    }
+
+    copyBtn.addEventListener('click', async () => {
+      const url = `${window.location.origin}${window.location.pathname}#${currentId}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = orig; }, 1600);
+      } catch {
+        window.prompt('Copy share link:', url);
+      }
+    });
+
+    window.addEventListener('hashchange', () => {
+      const h = window.location.hash.replace('#', '');
+      if (h && h !== currentId) selectDemo(h, false, false);
+    });
+
+    renderControls();
+    const initial = window.location.hash.replace('#', '') || 'all';
+    selectDemo(initial, false, false);
+  </script>
+</body>
+</html>
