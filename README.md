@@ -1,5 +1,7 @@
 # Miru (見る)
 
+**[Website & Benchmarks](https://blizl.github.io/miru/)** · **[Model Pack (`models-v1`)](https://github.com/Blizl/miru/releases/tag/models-v1)** · **[Omarchy Bar Plugin (`omarchy-miru`)](https://github.com/Blizl/omarchy-miru)**
+
 Fast, hardened, fully offline **RGB face unlock for Linux**, engineered and benchmarked to **Android Biometric Class 2 (Weak)** standards for laptops without infrared (IR) cameras.
 
 Works standalone on any Linux desktop via standard PAM (**Omarchy**, **Hyprlock**, **Swaylock**, **GDM**, **SDDM**, **KDE**) with an optional companion Omarchy bar widget (**`omarchy-miru`**).
