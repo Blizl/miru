@@ -34,6 +34,7 @@ Item {
   property bool faceAutoStartOverrideSet: false
   property bool faceAutoStartOverride: true
   readonly property bool faceAutoStart: faceAutoStartOverrideSet ? faceAutoStartOverride : (pluginSettings.faceAutoStart !== false)
+  readonly property bool faceAutoStartOnLidOpen: pluginSettings.faceAutoStartOnLidOpen !== false
   property string faceDropStyleOverride: ""
   readonly property string faceDropStyle: faceDropStyleOverride.length > 0 ? faceDropStyleOverride : (pluginSettings.faceDropStyle === "top" ? "top" : "subtle")
   property string faceStyleOverride: ""
@@ -405,6 +406,7 @@ Item {
     faceUnlockTimer.stop()
     faceSuccessTimer.stop()
     faceAutoStartTimer.stop()
+    faceLidAutoStartTimer.stop()
   }
 
   function abortPendingPasswordPrompt() {
@@ -513,6 +515,17 @@ Item {
     idleBlankTimer.interval = targetMs
     idleBlankTimer.armedAt = now
     idleBlankTimer.restart()
+  }
+
+  function triggerLidOpenFaceScan() {
+    if (!lockRequested || !faceUnlockAvailable || !faceAutoStartOnLidOpen) return
+    if (enteredPassword.length > 0 || authenticatingPassword || faceUnlockPending || faceInFailureCooldown()) return
+    var nowPrewarm = Date.now()
+    if (nowPrewarm - faceLastPrewarmAtMs >= 500) {
+      faceLastPrewarmAtMs = nowPrewarm
+      sendFaceUiCommand("prewarm", { reason: "lid_open" })
+    }
+    faceLidAutoStartTimer.restart()
   }
 
   function runWake(delayMs) {
@@ -728,6 +741,7 @@ Item {
     if (passwordPam.active && passwordPam.responseRequired) abortPendingPasswordPrompt()
 
     faceAutoStartTimer.stop()
+    faceLidAutoStartTimer.stop()
     failureMessage = ""
     pendingPassword = ""
     passwordAttemptHadPassword = false
@@ -1089,6 +1103,18 @@ Item {
     }
   }
 
+  Timer {
+    id: faceLidAutoStartTimer
+    interval: 400
+    repeat: false
+    onTriggered: {
+      if (!root.lockRequested || !root.faceUnlockAvailable || !root.faceAutoStartOnLidOpen
+          || root.enteredPassword.length > 0 || root.authenticatingPassword
+          || root.faceUnlockPending || root.faceInFailureCooldown()) return
+      root.startFaceScan()
+    }
+  }
+
   Socket {
     id: faceUiSocket
     path: root.faceUiSocketPath
@@ -1207,6 +1233,7 @@ Item {
         // A panel blanked before the sleep stays dark through the resume, and
         // opening the lid is no input that would light it.
         root.runWake(idleBlankTimer.resumeMs)
+        root.triggerLidOpenFaceScan()
       } else if (slept || !root.fingerprintPaused || --ticksLeft <= 0) {
         stop()
       }
@@ -1446,6 +1473,7 @@ Item {
     function wake(): string {
       if (!root.currentlyLocked()) return "unlocked"
       root.runWake()
+      root.triggerLidOpenFaceScan()
       return "ok"
     }
 
