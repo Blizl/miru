@@ -185,26 +185,27 @@ def snap_tree(root_str: str, skip_git: bool = False) -> list[dict]:
     walk(root)
     return entries
 
-git_homelab = ""
-git_homelab_head = ""
-if pathlib.Path("/home/vliang/macmini-homelab/.git").exists():
+protected_dir = os.environ.get("MIRU_E2E_PROTECTED_DIR", "").strip()
+protected_git_status = ""
+protected_git_head = ""
+if protected_dir and pathlib.Path(protected_dir, ".git").exists():
     try:
         p = subprocess.run(
-            ["git", "-C", "/home/vliang/macmini-homelab", "status", "--porcelain"],
+            ["git", "-C", protected_dir, "status", "--porcelain"],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        git_homelab = p.stdout
+        protected_git_status = p.stdout
         p2 = subprocess.run(
-            ["git", "-C", "/home/vliang/macmini-homelab", "rev-parse", "HEAD"],
+            ["git", "-C", protected_dir, "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        git_homelab_head = p2.stdout.strip()
+        protected_git_head = p2.stdout.strip()
     except Exception as exc:
-        git_homelab = f"err:{exc}"
+        protected_git_status = f"err:{exc}"
 
 snap = {
     "mirud_service": service_state("mirud.service"),
@@ -212,9 +213,9 @@ snap = {
     "etc_miru": snap_tree("/etc/miru"),
     "var_lib_miru": snap_tree("/var/lib/miru"),
     "etc_pam_d": snap_tree("/etc/pam.d"),
-    "macmini_homelab_git_status": git_homelab,
-    "macmini_homelab_git_head": git_homelab_head,
-    "macmini_homelab": snap_tree("/home/vliang/macmini-homelab", skip_git=True),
+    "protected_dir_git_status": protected_git_status,
+    "protected_dir_git_head": protected_git_head,
+    "protected_dir": snap_tree(protected_dir, skip_git=True) if protected_dir else None,
 }
 out_path.write_text(json.dumps(snap, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
@@ -236,9 +237,9 @@ for key in (
     "etc_miru",
     "var_lib_miru",
     "etc_pam_d",
-    "macmini_homelab_git_status",
-    "macmini_homelab_git_head",
-    "macmini_homelab",
+    "protected_dir_git_status",
+    "protected_dir_git_head",
+    "protected_dir",
 ):
     if before.get(key) != after.get(key):
         diffs.append(key)
@@ -249,7 +250,7 @@ if after.get("nix_store_exists"):
 if diffs:
     print(f"HOST INTEGRITY MISMATCH in: {', '.join(diffs)}", file=sys.stderr)
     sys.exit(1)
-print("Host integrity check PASSED (protected paths, mirud.service, macmini-homelab unchanged; no /nix/store)")
+print("Host integrity check PASSED (protected paths and mirud.service unchanged; no /nix/store)")
 PY
 }
 

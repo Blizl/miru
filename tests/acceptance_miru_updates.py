@@ -500,7 +500,7 @@ models_dir = "/var/lib/miru/models"
 device = "/dev/video0"
 vendor_id = "046d"
 product_id = "085c"
-serial = "EDCE002F"
+serial = "TEST-CAM-SERIAL-001"
 
 [recognition]
 model_path = "/var/lib/miru/models/w600k_r50.onnx"
@@ -549,7 +549,7 @@ weight = 0.35
         "device": "/dev/video0",
         "vendor_id": "046d",
         "product_id": "085c",
-        "serial": "EDCE002F",
+        "serial": "TEST-CAM-SERIAL-001",
     }, parsed_p1["camera"]
     assert len(parsed_p1["pad"]["models"]) == 2, parsed_p1["pad"]
     assert parsed_p1["pad"]["models"][0]["name"] == "2.7_80x80_MiniFASNetV2.onnx"

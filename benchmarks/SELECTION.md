@@ -105,7 +105,7 @@ Geometric 5-landmark head-pose sanity suite (`frontal`, `roll_20deg_ok`, `yaw_av
 
 Executed `live_pai_harness.py --smoke --camera-profile logitech --device /dev/video0` locally against a **Logitech C922 Pro Stream Webcam**:
 
-- **Hardware Pin:** `vendor_id = 046d`, `product_id = 085c`, `product = "C922 Pro Stream Webcam"`, `driver = uvcvideo`, `serial = "EDCE002F"` (`pinned_ok: true`).
+- **Hardware Pin:** `vendor_id = 046d`, `product_id = 085c`, `product = "C922 Pro Stream Webcam"`, `driver = uvcvideo`, `serial = "<redacted>"` (`pinned_ok: true`).
 - **Non-Contention:** `pre_open_contention.uncontended = true` and `post_close_contention.uncontended = true` (`holders: []`).
 - **Capture Timing (`640x480@30 MJPG`, 12 frames):** `open_ms = 268.91ms`, `cold_f1_ms = 297.55ms`, steady-state `f2..f12` capture `p50 = 32.04ms` / `p95 = 36.02ms`.
 - **Full 7-Model Parallel Pipeline (`det + [rec + att || pad]`):**
