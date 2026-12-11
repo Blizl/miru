@@ -4,9 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use face_core::attention::{
+    AttentionRejectReason, check_head_pose, extract_eye_crop_nchw_rgb, parse_eye_open_prob,
+};
 use face_core::camera_pin::{PinError, device_holders, verify_device_pin, verify_sysfs_pin};
 use face_core::capture::CameraSession;
-use face_core::config::{FaceConfig, PadModelConfig};
+use face_core::config::{AttentionConfig, FaceConfig, PadModelConfig};
 use face_core::inference::{
     InferenceEngine, InferenceError, cosine_similarity, silent_face_crop_rgb,
     verify_ort_dylib_sha256,
@@ -18,7 +21,8 @@ use face_core::liveness_flash::{
 use face_core::liveness_flash::FlashChallenge;
 #[cfg(feature = "test-camera")]
 use face_core::pipeline::{
-    FlashCoordinator, ScanDecision, capture_enrollment_embeddings, run_verification_scan,
+    FlashCoordinator, ScanDecision, ScanProgress, capture_enrollment_embeddings,
+    run_verification_scan,
 };
 use face_core::store::{
     StoreError, build_enrolled_template, delete_template, list_enrolled_users, load_master_key,
@@ -47,6 +51,33 @@ fn load_config_from_selection(models_dir: &Path) -> FaceConfig {
     let rec_sha = sel_json["recognizer"]["sha256"].as_str().unwrap();
     let cos_thresh = sel_json["recognizer"]["cosine_threshold"].as_f64().unwrap() as f32;
     let pad_thresh = sel_json["pad"]["threshold"].as_f64().unwrap() as f32;
+    let att_obj = sel_json.get("attention").and_then(|v| v.as_object());
+    let att_sha = att_obj
+        .and_then(|o| o.get("sha256"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let att_model_name = att_obj
+        .and_then(|o| o.get("model"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("ocec_m");
+    let require_attention = !att_sha.is_empty()
+        && att_obj
+            .and_then(|o| o.get("require_attention_default"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+    let att_section = if !att_sha.is_empty() {
+        format!(
+            r#"
+[attention]
+model_path = "{models_dir}/{att_model_name}.onnx"
+model_sha256 = "{att_sha}"
+"#,
+            models_dir = models_dir.display(),
+        )
+    } else {
+        String::new()
+    };
 
     let mut pad_models = Vec::new();
     for m in sel_json["pad"]["models"].as_array().unwrap() {
@@ -89,7 +120,8 @@ cosine_threshold = {cos_thresh}
 min_consecutive_frames = 2
 scan_timeout_ms = 5000
 no_face_timeout_ms = 2500
-
+require_attention = {require_attention}
+{att_section}
 [pad]
 threshold = {pad_thresh}
 "#,
@@ -144,10 +176,63 @@ fn config_parses_render_config_and_template() {
     let tmpl_cfg = FaceConfig::load(&root.join("packaging/config/config.toml.template"))
         .expect("parse config.toml.template");
     assert_eq!(tmpl_cfg.camera.width, 640);
+    assert!(tmpl_cfg.recognition.require_attention);
+    assert_eq!(
+        tmpl_cfg.attention.model_sha256,
+        "810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e"
+    );
+    assert!((tmpl_cfg.attention.eye_open_threshold - 0.50).abs() < 1e-6);
+    assert!((tmpl_cfg.attention.max_yaw_ratio - 0.30).abs() < 1e-6);
+    assert!((tmpl_cfg.attention.min_pitch_ratio - 0.22).abs() < 1e-6);
+    assert!((tmpl_cfg.attention.max_pitch_ratio - 0.78).abs() < 1e-6);
+    assert!((tmpl_cfg.attention.max_roll_deg - 25.0).abs() < 1e-6);
+    assert_eq!(tmpl_cfg.security.attention_intra_threads, 2);
     assert_eq!(
         cfg.security.ort_dylib_sha256,
         "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f"
     );
+}
+
+#[test]
+fn attention_config_validation_and_pose_invariants() {
+    let root = repo_root();
+    let mut cfg = FaceConfig::load(&root.join("packaging/config/config.toml.template"))
+        .expect("load template");
+    cfg.attention.eye_open_threshold = 1.5;
+    assert!(cfg.validate().is_err());
+
+    cfg.attention = AttentionConfig::default();
+    cfg.attention.min_pitch_ratio = 0.80;
+    cfg.attention.max_pitch_ratio = 0.50;
+    assert!(cfg.validate().is_err());
+
+    let att_cfg = AttentionConfig::default();
+    let frontal = [
+        [100.0, 100.0],
+        [160.0, 100.0],
+        [130.0, 130.0],
+        [110.0, 160.0],
+        [150.0, 160.0],
+    ];
+    let pose = check_head_pose(&frontal, &att_cfg).expect("valid frontal pose");
+    assert!(pose.facing_screen);
+
+    let mut averted = frontal;
+    averted[2][0] += 25.0;
+    assert!(!check_head_pose(&averted, &att_cfg).unwrap().facing_screen);
+
+    let degenerate = [[1.0, 1.0], [2.0, 1.0], [1.5, 2.0], [1.0, 3.0], [2.0, 3.0]];
+    assert_eq!(
+        check_head_pose(&degenerate, &att_cfg).unwrap_err(),
+        AttentionRejectReason::DegenerateLandmarks
+    );
+
+    let rgb = vec![128u8; 320 * 240 * 3];
+    let crop = extract_eye_crop_nchw_rgb(&rgb, 320, 240, &frontal, 0)
+        .unwrap()
+        .expect("eye crop");
+    assert_eq!(crop.shape(), &[1, 3, 24, 40]);
+    assert!((parse_eye_open_prob(&[1, 1], &[0.73]).unwrap() - 0.73).abs() < 1e-6);
 }
 
 #[test]
@@ -679,7 +764,10 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
     fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_ok.path().join("002.jpg")).unwrap();
     cfg.camera.test_sequence_dir = Some(tmp_ok.path().to_path_buf());
     let mut cam = CameraSession::open(&cfg.camera).unwrap();
-    let dec = run_verification_scan(&mut cam, &engine, &cfg, &tmpl, 1, false, None, None).unwrap();
+    let dec = run_verification_scan(
+        &mut cam, &engine, &cfg, &tmpl, 1, false, None, None, None, None,
+    )
+    .unwrap();
     cam.close();
     assert!(
         matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.42 && pad_score >= 3.2653),
@@ -693,8 +781,19 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
     fs::copy(&imp_src, tmp_imp.path().join("002.jpg")).unwrap();
     cfg.camera.test_sequence_dir = Some(tmp_imp.path().to_path_buf());
     let mut cam_imp = CameraSession::open(&cfg.camera).unwrap();
-    let dec_imp =
-        run_verification_scan(&mut cam_imp, &engine, &cfg, &tmpl, 2, false, None, None).unwrap();
+    let dec_imp = run_verification_scan(
+        &mut cam_imp,
+        &engine,
+        &cfg,
+        &tmpl,
+        2,
+        false,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     cam_imp.close();
     assert!(
         matches!(dec_imp, ScanDecision::NoMatch { .. }),
@@ -798,6 +897,8 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
         true,
         Some(&mut coord),
         None,
+        None,
+        None,
     )
     .unwrap();
     cam_flash.close();
@@ -836,4 +937,62 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
     let embs_accepted = capture_enrollment_embeddings(&mut cam_enroll_ok, &engine, 2, 2000).unwrap();
     cam_enroll_ok.close();
     assert_eq!(embs_accepted.len(), 2);
+
+    // 6. Attention gate: closed-eye timeout -> AttentionFailed, blink keep-scanning, and require_attention=false bypass
+    if engine.has_attention_model() {
+        let mut impossible_eye_cfg = cfg.clone();
+        impossible_eye_cfg.recognition.require_attention = true;
+        impossible_eye_cfg.attention.eye_open_threshold = 1.0;
+        let strict_att_engine = InferenceEngine::from_config(&impossible_eye_cfg).unwrap();
+
+        let tmp_att = tempfile::tempdir().unwrap();
+        fs::copy(lfw_dir.join("Abdullah_Gul_0006.jpg"), tmp_att.path().join("001.jpg")).unwrap();
+        fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_att.path().join("002.jpg")).unwrap();
+        impossible_eye_cfg.camera.test_sequence_dir = Some(tmp_att.path().to_path_buf());
+
+        // With require_attention=true and impossible eye threshold -> AttentionFailed (and EyesClosed progress)
+        let mut cam_att_fail = CameraSession::open(&impossible_eye_cfg.camera).unwrap();
+        let mut seen_progress = Vec::new();
+        let mut cb = |p: ScanProgress| seen_progress.push(p);
+        let dec_att_fail = run_verification_scan(
+            &mut cam_att_fail,
+            &strict_att_engine,
+            &impossible_eye_cfg,
+            &tmpl,
+            101,
+            false,
+            None,
+            None,
+            Some(true),
+            Some(&mut cb),
+        )
+        .unwrap();
+        cam_att_fail.close();
+        assert!(
+            matches!(dec_att_fail, ScanDecision::AttentionFailed { ref reason, frames: 2 } if reason == "eyes_closed"),
+            "expected AttentionFailed(eyes_closed), got {dec_att_fail:?}"
+        );
+        assert!(seen_progress.contains(&ScanProgress::EyesClosed));
+
+        // With require_attention=false override -> bypasses attention gate and unlocks
+        let mut cam_att_bypass = CameraSession::open(&impossible_eye_cfg.camera).unwrap();
+        let dec_att_bypass = run_verification_scan(
+            &mut cam_att_bypass,
+            &strict_att_engine,
+            &impossible_eye_cfg,
+            &tmpl,
+            102,
+            false,
+            None,
+            None,
+            Some(false),
+            None,
+        )
+        .unwrap();
+        cam_att_bypass.close();
+        assert!(
+            matches!(dec_att_bypass, ScanDecision::Unlocked { .. }),
+            "expected Unlocked when require_attention=false bypasses gate, got {dec_att_bypass:?}"
+        );
+    }
 }

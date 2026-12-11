@@ -28,6 +28,8 @@ pub struct FaceConfig {
     pub prewarm: PrewarmConfig,
     pub recognition: RecognitionConfig,
     #[serde(default)]
+    pub attention: AttentionConfig,
+    #[serde(default)]
     pub pad: PadConfig,
     #[serde(default)]
     pub flash: FlashConfig,
@@ -183,6 +185,8 @@ pub struct RecognitionConfig {
     pub channel_order: ChannelOrder,
     #[serde(default)]
     pub norm: RecNorm,
+    #[serde(default = "default_true")]
+    pub require_attention: bool,
 }
 
 fn default_cosine_threshold() -> f32 {
@@ -202,6 +206,63 @@ fn default_detector_input_size() -> [u32; 2] {
 }
 fn default_det_thresh() -> f32 {
     0.5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttentionConfig {
+    #[serde(default)]
+    pub model_path: Option<PathBuf>,
+    #[serde(default)]
+    pub model_sha256: String,
+    #[serde(default = "default_eye_open_threshold")]
+    pub eye_open_threshold: f32,
+    #[serde(default = "default_max_yaw_ratio")]
+    pub max_yaw_ratio: f32,
+    #[serde(default = "default_min_pitch_ratio")]
+    pub min_pitch_ratio: f32,
+    #[serde(default = "default_max_pitch_ratio")]
+    pub max_pitch_ratio: f32,
+    #[serde(default = "default_max_roll_deg")]
+    pub max_roll_deg: f32,
+}
+
+impl Default for AttentionConfig {
+    fn default() -> Self {
+        Self {
+            model_path: None,
+            model_sha256: String::new(),
+            eye_open_threshold: default_eye_open_threshold(),
+            max_yaw_ratio: default_max_yaw_ratio(),
+            min_pitch_ratio: default_min_pitch_ratio(),
+            max_pitch_ratio: default_max_pitch_ratio(),
+            max_roll_deg: default_max_roll_deg(),
+        }
+    }
+}
+
+impl AttentionConfig {
+    pub fn resolved_model_path(&self, models_dir: &Path) -> PathBuf {
+        match &self.model_path {
+            Some(p) => p.clone(),
+            None => models_dir.join("ocec_m.onnx"),
+        }
+    }
+}
+
+fn default_eye_open_threshold() -> f32 {
+    0.50
+}
+fn default_max_yaw_ratio() -> f32 {
+    0.30
+}
+fn default_min_pitch_ratio() -> f32 {
+    0.22
+}
+fn default_max_pitch_ratio() -> f32 {
+    0.78
+}
+fn default_max_roll_deg() -> f32 {
+    25.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -416,6 +477,8 @@ pub struct SecurityConfig {
     pub recognizer_intra_threads: usize,
     #[serde(default = "default_pad_threads")]
     pub pad_intra_threads: usize,
+    #[serde(default = "default_attention_threads")]
+    pub attention_intra_threads: usize,
     #[serde(default)]
     pub ort_dylib_path: Option<PathBuf>,
     #[serde(default = "default_ort_dylib_sha256")]
@@ -436,6 +499,7 @@ impl Default for SecurityConfig {
             detector_intra_threads: default_detector_threads(),
             recognizer_intra_threads: default_recognizer_threads(),
             pad_intra_threads: default_pad_threads(),
+            attention_intra_threads: default_attention_threads(),
             ort_dylib_path: None,
             ort_dylib_sha256: default_ort_dylib_sha256(),
             allow_spinning: false,
@@ -495,6 +559,9 @@ fn default_recognizer_threads() -> usize {
 fn default_pad_threads() -> usize {
     3
 }
+fn default_attention_threads() -> usize {
+    2
+}
 
 impl FaceConfig {
     pub fn default_path() -> &'static Path {
@@ -541,6 +608,31 @@ impl FaceConfig {
         if !(0.0..=1.0).contains(&self.flash.opacity) {
             return Err(ConfigError::Validation(
                 "flash.opacity must be within [0.0, 1.0]".to_string(),
+            ));
+        }
+        if !self.attention.eye_open_threshold.is_finite()
+            || !(0.0..=1.0).contains(&self.attention.eye_open_threshold)
+        {
+            return Err(ConfigError::Validation(
+                "attention.eye_open_threshold must be within [0.0, 1.0]".to_string(),
+            ));
+        }
+        if !self.attention.max_yaw_ratio.is_finite() || self.attention.max_yaw_ratio <= 0.0 {
+            return Err(ConfigError::Validation(
+                "attention.max_yaw_ratio must be > 0".to_string(),
+            ));
+        }
+        if !self.attention.min_pitch_ratio.is_finite()
+            || !self.attention.max_pitch_ratio.is_finite()
+            || self.attention.min_pitch_ratio >= self.attention.max_pitch_ratio
+        {
+            return Err(ConfigError::Validation(
+                "attention.min_pitch_ratio must be < attention.max_pitch_ratio".to_string(),
+            ));
+        }
+        if !self.attention.max_roll_deg.is_finite() || self.attention.max_roll_deg <= 0.0 {
+            return Err(ConfigError::Validation(
+                "attention.max_roll_deg must be > 0".to_string(),
             ));
         }
         Ok(())

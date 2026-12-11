@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QML_PATH="$SCRIPT_DIR/miru-indicator.qml"
+if [[ ! -f "$QML_PATH" && -f "/usr/share/miru/indicator/miru-indicator.qml" ]]; then
+  QML_PATH="/usr/share/miru/indicator/miru-indicator.qml"
+fi
+
+if [[ ! -f "$QML_PATH" ]]; then
+  echo "Error: miru-indicator.qml not found" >&2
+  exit 1
+fi
+
+MIRU_BIN="${MIRU_BIN:-$(command -v miru || true)}"
+if [[ -z "$MIRU_BIN" && -x "/usr/bin/miru" ]]; then
+  MIRU_BIN="/usr/bin/miru"
+fi
+if [[ -z "$MIRU_BIN" ]]; then
+  echo "Error: miru CLI binary not found" >&2
+  exit 1
+fi
+
+QML_BIN="${QML_BIN:-$(command -v qml6 || command -v qml || true)}"
+if [[ -z "$QML_BIN" ]]; then
+  echo "Error: qml6 runtime not found (install qt6-declarative)" >&2
+  exit 1
+fi
+
+SOCK_ARG=()
+USER_ARG=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --socket)
+      SOCK_ARG=(--socket "$2")
+      shift 2
+      ;;
+    --user)
+      USER_ARG=(--user "$2")
+      shift 2
+      ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: miru-indicator [--socket <UI_SOCK>] [--user <USER>]
+
+Lightweight Qt 6 / QML scan indicator driven by `miru watch-ui` over /run/miru/ui.sock.
+EOF
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+RUNTIME_TMP="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/miru-indicator.XXXXXX")"
+STATE_FILE="$RUNTIME_TMP/state.json"
+printf '{"event":"state","state":"idle"}\n' > "$STATE_FILE"
+
+WATCH_PID=""
+cleanup() {
+  if [[ -n "$WATCH_PID" ]] && kill -0 "$WATCH_PID" 2>/dev/null; then
+    kill "$WATCH_PID" 2>/dev/null || true
+    wait "$WATCH_PID" 2>/dev/null || true
+  fi
+  rm -rf "$RUNTIME_TMP"
+}
+trap cleanup EXIT INT TERM
+
+(
+  while true; do
+    "$MIRU_BIN" watch-ui "${SOCK_ARG[@]}" "${USER_ARG[@]}" 2>/dev/null | while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      printf '%s\n' "$line" > "${STATE_FILE}.tmp"
+      mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
+    done || true
+    printf '{"event":"state","state":"idle"}\n' > "${STATE_FILE}.tmp"
+    mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
+    sleep 1.5
+  done
+) &
+WATCH_PID=$!
+
+export QML_XHR_ALLOW_FILE_READ=1
+"$QML_BIN" --transparent "$QML_PATH" -- "file://$STATE_FILE"

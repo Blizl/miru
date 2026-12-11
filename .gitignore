@@ -1,5 +1,7 @@
 # Build artifacts
 /target/
+/dist/
+*.pkg.tar.zst
 /onboarding/build/
 /crates/face-pam/c_harness/pam_harness
 

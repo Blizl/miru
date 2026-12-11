@@ -1,0 +1,133 @@
+# Maintainer: BlizL <https://github.com/Blizl/miru>
+pkgname=miru-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Class-2 RGB face unlock for Linux with 4-model ViT-Base anti-spoofing and eyes-open attention gate"
+arch=('x86_64')
+url="https://github.com/Blizl/miru"
+license=('MIT')
+depends=('libjpeg-turbo' 'pam' 'qt6-declarative' 'python' 'curl')
+provides=('miru')
+conflicts=('miru')
+options=('!strip' '!debug')
+install=miru-bin.install
+source=()
+sha256sums=()
+
+_repo_root() {
+  cd "$startdir/../.." && pwd
+}
+
+_find_ort_dir() {
+  local root="$1"
+  local d
+  for d in \
+    "$root/.cache/ort" \
+    "$root/target/release" \
+    "$root"/benchmarks/.venv/lib/python*/site-packages/onnxruntime/capi; do
+    if [[ -d "$d" ]] && find "$d" -maxdepth 1 \( -type f -o -type l \) -name 'libonnxruntime.so*' | grep -q .; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+package() {
+  local root
+  root="$(_repo_root)"
+  local build_dir="$root/target/release"
+  local sel_path="$root/benchmarks/selection.json"
+
+  for req in "$build_dir/mirud" "$build_dir/miru" "$build_dir/libpam_miru.so" "$root/onboarding/build/miru-enroll" "$sel_path"; do
+    if [[ ! -f "$req" ]]; then
+      echo "Error: required build artifact missing: $req (run packaging/arch/build-pkg.sh)" >&2
+      return 1
+    fi
+  done
+
+  # Binaries
+  install -Dm0755 "$build_dir/mirud" "$pkgdir/usr/bin/mirud"
+  install -Dm0755 "$build_dir/miru" "$pkgdir/usr/bin/miru"
+  install -Dm0755 "$root/onboarding/build/miru-enroll" "$pkgdir/usr/bin/miru-enroll"
+
+  # PAM module
+  install -Dm0755 "$build_dir/libpam_miru.so" "$pkgdir/usr/lib/security/pam_miru.so"
+
+  # Pinned ONNX Runtime shared libraries (unstripped so ort_dylib_sha256 matches)
+  local ort_dir
+  ort_dir="$(_find_ort_dir "$root")" || {
+    echo "Error: libonnxruntime.so* not found in target/release, .cache/ort, or benchmarks/.venv" >&2
+    return 1
+  }
+  local expected_ort_sha
+  expected_ort_sha="$(python3 - "$sel_path" <<'PY'
+import json, pathlib, sys
+data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(data.get("execution_provider", {}).get("ort_dylib_sha256", "").strip().lower())
+PY
+)"
+  if [[ -z "$expected_ort_sha" ]]; then
+    echo "Error: ort_dylib_sha256 missing in $sel_path" >&2
+    return 1
+  fi
+
+  install -d -m0755 "$pkgdir/usr/lib/miru"
+  local has_unversioned=0
+  local matched_sha=0
+  local libfile lib_base actual_sha
+  while IFS= read -r -d '' libfile; do
+    lib_base="$(basename "$libfile")"
+    install -Dm0755 "$libfile" "$pkgdir/usr/lib/miru/$lib_base"
+    if [[ "$lib_base" == "libonnxruntime.so" ]]; then
+      has_unversioned=1
+    fi
+    if [[ "$lib_base" == libonnxruntime.so* ]]; then
+      actual_sha="$(sha256sum "$pkgdir/usr/lib/miru/$lib_base" | awk '{print $1}')"
+      if [[ "$actual_sha" == "$expected_ort_sha" ]]; then
+        matched_sha=1
+      fi
+    fi
+  done < <(find "$ort_dir" -maxdepth 1 \( -type f -o -type l \) -name 'libonnxruntime*.so*' -print0)
+
+  if [[ "$matched_sha" -ne 1 ]]; then
+    echo "Error: no staged libonnxruntime.so* matched ort_dylib_sha256=$expected_ort_sha" >&2
+    return 1
+  fi
+
+  if [[ "$has_unversioned" -eq 0 ]]; then
+    local ort_ver
+    ort_ver="$(find "$pkgdir/usr/lib/miru" -maxdepth 1 -name 'libonnxruntime.so.*' ! -name '*.so' | sort -V | tail -n1 || true)"
+    if [[ -z "$ort_ver" ]]; then
+      echo "Error: could not resolve versioned libonnxruntime.so.* for symlink" >&2
+      return 1
+    fi
+    ln -sf "$(basename "$ort_ver")" "$pkgdir/usr/lib/miru/libonnxruntime.so"
+  fi
+
+  # Systemd unit & sleep prewarm hook
+  install -Dm0644 "$root/packaging/systemd/mirud.service" "$pkgdir/usr/lib/systemd/system/mirud.service"
+  install -Dm0755 "$root/packaging/systemd/miru-resume.sh" "$pkgdir/usr/lib/systemd/system-sleep/miru-prewarm"
+
+  # Shared templates, scripts, lock-screen integration, and scan indicator
+  install -Dm0644 "$sel_path" "$pkgdir/usr/share/miru/selection.json"
+  install -Dm0644 "$root/packaging/config/config.toml.template" "$pkgdir/usr/share/miru/config.toml.template"
+  install -Dm0755 "$root/packaging/config/render_config.py" "$pkgdir/usr/share/miru/render_config.py"
+  install -Dm0755 "$root/packaging/fetch-models.sh" "$pkgdir/usr/share/miru/fetch-models.sh"
+  install -Dm0755 "$root/packaging/switch-engine.sh" "$pkgdir/usr/share/miru/switch-engine.sh"
+  install -Dm0644 "$root/packaging/hypr/miru-lid.conf" "$pkgdir/usr/share/miru/miru-lid.conf"
+  install -Dm0644 "$root/packaging/pam/omarchy-lock-password" "$pkgdir/usr/share/miru/pam/omarchy-lock-password"
+
+  local fname
+  for fname in FaceUnlockModel.js LockView.qml Service.qml; do
+    install -Dm0644 "$root/packaging/chromeos-lock/$fname" "$pkgdir/usr/share/miru/chromeos-lock/$fname"
+  done
+
+  install -Dm0644 "$root/packaging/indicator/miru-indicator.qml" "$pkgdir/usr/share/miru/indicator/miru-indicator.qml"
+  install -Dm0755 "$root/packaging/indicator/miru-indicator" "$pkgdir/usr/share/miru/indicator/miru-indicator"
+  ln -sf /usr/share/miru/indicator/miru-indicator "$pkgdir/usr/bin/miru-indicator"
+
+  # Licenses & third-party notices
+  install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/miru-bin/LICENSE"
+  install -Dm0644 "$root/THIRD_PARTY_NOTICES.md" "$pkgdir/usr/share/licenses/miru-bin/THIRD_PARTY_NOTICES.md"
+}

@@ -1,3 +1,4 @@
+pub mod attention;
 pub mod camera_pin;
 pub mod capture;
 pub mod config;

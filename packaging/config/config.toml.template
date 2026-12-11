@@ -21,18 +21,28 @@ ttl_ms = 2500
 unlock_grace_ms = 500
 
 [recognition]
-model_path = "/var/lib/faceunlock/models/backbone.onnx"
+model_path = "/var/lib/miru/models/w600k_r50.onnx"
 model_sha256 = ""
-detector_path = "/var/lib/faceunlock/models/scrfd.onnx"
+detector_path = "/var/lib/miru/models/scrfd_2.5g_bnkps.onnx"
 detector_sha256 = ""
 detector_input_size = [480, 480]
 channel_order = "RGB"
 norm = "arcface"
 match_strategy = "centroid"
-cosine_threshold = 0.50
+cosine_threshold = 0.42
 min_consecutive_frames = 2
 scan_timeout_ms = 5000
 no_face_timeout_ms = 2500
+require_attention = true
+
+[attention]
+model_path = "/var/lib/miru/models/ocec_m.onnx"
+model_sha256 = "810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e"
+eye_open_threshold = 0.50
+max_yaw_ratio = 0.30
+min_pitch_ratio = 0.22
+max_pitch_ratio = 0.78
+max_roll_deg = 25.0
 
 [pad]
 models = []
@@ -55,4 +65,5 @@ allowed_user_services = ["omarchy-lock-password", "hyprlock", "swaylock", "gdm-p
 allowed_root_services = ["sudo", "su", "login", "polkit-1", "omarchy-lock-password", "hyprlock", "swaylock", "gdm-password", "sddm", "kde", "miru-test", "faceunlock-test"]
 execution_provider = "onnxruntime"
 device = "CPU"
+attention_intra_threads = 2
 ort_dylib_sha256 = ""

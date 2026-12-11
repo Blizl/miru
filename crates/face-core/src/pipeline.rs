@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::attention::AttentionRejectReason;
 use crate::capture::{CameraSession, CaptureError, CapturedFrame};
 use crate::config::FaceConfig;
 use crate::inference::{FrameInference, InferenceEngine, InferenceError, cosine_similarity};
@@ -70,6 +71,23 @@ impl SubjectTracker {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanProgress {
+    Verifying,
+    EyesClosed,
+    LookAtScreen,
+}
+
+impl ScanProgress {
+    pub fn detail_str(self) -> &'static str {
+        match self {
+            Self::Verifying => "verifying",
+            Self::EyesClosed => "eyes_closed",
+            Self::LookAtScreen => "look_at_screen",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ScanDecision {
     Unlocked {
@@ -85,6 +103,10 @@ pub enum ScanDecision {
     },
     SpoofDenied {
         pad_score: f32,
+        frames: usize,
+    },
+    AttentionFailed {
+        reason: String,
         frames: usize,
     },
     FlashFailed {
@@ -132,6 +154,7 @@ pub enum PipelineError {
 
 /// Evaluates a live/replay camera scan against `template`, passive PAD, subject binding,
 /// and optional active screen-flash liveness.
+#[allow(clippy::too_many_arguments)]
 pub fn run_verification_scan(
     camera: &mut CameraSession,
     engine: &InferenceEngine,
@@ -141,6 +164,8 @@ pub fn run_verification_scan(
     flash_active: bool,
     mut flash_coord: Option<&mut dyn FlashCoordinator>,
     cancel_flag: Option<&AtomicBool>,
+    require_attention_override: Option<bool>,
+    mut on_progress: Option<&mut dyn FnMut(ScanProgress)>,
 ) -> Result<ScanDecision, PipelineError> {
     let _ = camera.drain_stale()?;
 
@@ -148,6 +173,8 @@ pub fn run_verification_scan(
     let scan_timeout = Duration::from_millis(config.recognition.scan_timeout_ms);
     let no_face_timeout = Duration::from_millis(config.recognition.no_face_timeout_ms);
     let required_consecutive = config.recognition.min_consecutive_frames.max(1);
+    let require_attention =
+        require_attention_override.unwrap_or(config.recognition.require_attention);
 
     let mut tracker = SubjectTracker::new();
     let mut consecutive_ok = 0usize;
@@ -156,9 +183,29 @@ pub fn run_verification_scan(
     let mut best_sim = f32::NEG_INFINITY;
     let mut last_pad_score = 0.0f32;
     let mut spoof_seen = false;
+    let mut attention_blocked = false;
+    let mut last_attention_reason: Option<AttentionRejectReason> = None;
+    let mut last_progress: Option<(ScanProgress, Instant)> = None;
     let mut baseline_obs: Vec<FlashObservation> = Vec::new();
     let mut last_inf: Option<FrameInference> = None;
     let mut last_frame: Option<CapturedFrame> = None;
+
+    let mut emit_progress = |prog: ScanProgress| {
+        let Some(cb) = on_progress.as_deref_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let should_emit = match last_progress {
+            None => true,
+            Some((prev_prog, prev_at)) => {
+                prev_prog != prog || now.duration_since(prev_at) >= Duration::from_millis(250)
+            }
+        };
+        if should_emit {
+            cb(prog);
+            last_progress = Some((prog, now));
+        }
+    };
 
     while scan_start.elapsed() < scan_timeout {
         if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
@@ -187,7 +234,13 @@ pub fn run_verification_scan(
         };
         frames_seen += 1;
 
-        let Some(inf) = engine.infer_frame(&frame.rgb, frame.width, frame.height)? else {
+        let Some(inf) = engine.infer_frame_with_attention(
+            &frame.rgb,
+            frame.width,
+            frame.height,
+            require_attention,
+        )?
+        else {
             consecutive_ok = 0;
             continue;
         };
@@ -200,6 +253,8 @@ pub fn run_verification_scan(
             baseline_obs.clear();
             consecutive_ok = 0;
             spoof_seen = false;
+            attention_blocked = false;
+            last_attention_reason = None;
         }
 
         let sim = template.score_probe(&inf.embedding, config.recognition.match_strategy);
@@ -222,14 +277,34 @@ pub fn run_verification_scan(
         if !pad_ok {
             spoof_seen = true;
         }
+        let att_ok = if !require_attention {
+            true
+        } else {
+            inf.attention.as_ref().is_some_and(|a| a.passed)
+        };
 
-        if id_ok && pad_ok {
+        if id_ok && pad_ok && att_ok {
             consecutive_ok += 1;
             last_inf = Some(inf);
             last_frame = Some(frame);
+            emit_progress(ScanProgress::Verifying);
             if consecutive_ok >= required_consecutive {
                 break;
             }
+        } else if id_ok && pad_ok && !att_ok {
+            // Blink tolerance: closed-eye or temporarily averted-pose frames keep scanning
+            // without fast rejection, spoof flag, or lockout strike.
+            consecutive_ok = 0;
+            attention_blocked = true;
+            let reason = inf.attention.as_ref().and_then(|a| a.reason);
+            last_attention_reason = reason;
+            let prog = match reason {
+                Some(AttentionRejectReason::EyesClosed) => ScanProgress::EyesClosed,
+                Some(AttentionRejectReason::PoseAverted)
+                | Some(AttentionRejectReason::DegenerateLandmarks)
+                | None => ScanProgress::LookAtScreen,
+            };
+            emit_progress(prog);
         } else {
             consecutive_ok = 0;
         }
@@ -247,21 +322,23 @@ pub fn run_verification_scan(
                 frames: frames_seen,
             });
         }
-        if scan_start.elapsed() >= scan_timeout {
-            if best_sim < config.recognition.cosine_threshold {
-                return Ok(ScanDecision::NoMatch {
-                    best_similarity: best_sim,
-                    pad_score: last_pad_score,
-                    frames: frames_seen,
-                });
-            }
-            return Ok(ScanDecision::TimedOut {
+        if best_sim < config.recognition.cosine_threshold {
+            return Ok(ScanDecision::NoMatch {
+                best_similarity: best_sim,
+                pad_score: last_pad_score,
                 frames: frames_seen,
             });
         }
-        return Ok(ScanDecision::NoMatch {
-            best_similarity: best_sim,
-            pad_score: last_pad_score,
+        if attention_blocked {
+            let reason = last_attention_reason
+                .map(|r| r.as_str().to_string())
+                .unwrap_or_else(|| "attention_failed".to_string());
+            return Ok(ScanDecision::AttentionFailed {
+                reason,
+                frames: frames_seen,
+            });
+        }
+        return Ok(ScanDecision::TimedOut {
             frames: frames_seen,
         });
     }
@@ -437,7 +514,8 @@ pub fn capture_enrollment_embeddings(
     while embeddings.len() < captures && Instant::now() < deadline {
         match camera.next_frame(1000) {
             Ok(frame) => {
-                if let Some(inf) = engine.infer_frame(&frame.rgb, frame.width, frame.height)?
+                if let Some(inf) =
+                    engine.infer_frame_with_attention(&frame.rgb, frame.width, frame.height, false)?
                     && inf.pad_score >= engine.pad_threshold()
                 {
                     embeddings.push(inf.embedding);

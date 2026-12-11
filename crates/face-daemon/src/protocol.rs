@@ -44,6 +44,12 @@ pub struct UserPayload {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SetAttentionPayload {
+    pub user: String,
+    pub require_attention: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct LockStatePayload {
     pub locked: bool,
 }
@@ -140,12 +146,26 @@ pub fn ok_json<T: Serialize>(payload: T) -> String {
         .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialization_error\"}".to_string())
 }
 
-pub fn ui_state_event(state: &str) -> String {
-    serde_json::json!({
-        "event": "state",
-        "state": state,
+#[derive(Debug, Serialize)]
+struct UiStateEvent<'a> {
+    event: &'static str,
+    state: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a str>,
+}
+
+pub fn ui_state_event_detail(state: &str, detail: Option<&str>) -> String {
+    serde_json::to_string(&UiStateEvent {
+        event: "state",
+        state,
+        detail,
     })
-    .to_string()
+    .unwrap_or_else(|_| "{\"event\":\"state\",\"state\":\"idle\"}".to_string())
+}
+
+#[allow(dead_code)]
+pub fn ui_state_event(state: &str) -> String {
+    ui_state_event_detail(state, None)
 }
 
 pub fn ui_flash_challenge_event(challenge: &face_core::liveness_flash::FlashChallenge) -> String {
@@ -155,4 +175,24 @@ pub fn ui_flash_challenge_event(challenge: &face_core::liveness_flash::FlashChal
         "steps": challenge.steps,
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_state_event_omits_detail_when_none_and_includes_when_some() {
+        let plain = ui_state_event("idle");
+        let v_plain: Value = serde_json::from_str(&plain).unwrap();
+        assert_eq!(v_plain["event"], "state");
+        assert_eq!(v_plain["state"], "idle");
+        assert!(v_plain.get("detail").is_none());
+
+        let detailed = ui_state_event_detail("scanning", Some("eyes_closed"));
+        let v_det: Value = serde_json::from_str(&detailed).unwrap();
+        assert_eq!(v_det["event"], "state");
+        assert_eq!(v_det["state"], "scanning");
+        assert_eq!(v_det["detail"], "eyes_closed");
+    }
 }

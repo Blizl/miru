@@ -4,1322 +4,742 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Miru (見る) — Face Unlock for Linux That Photos &amp; Videos Can't Fool</title>
+  <meta name="description" content="Fast, offline RGB face unlock for Linux engineered to Android Class 2 standards. Built in Rust with 4-model ViT anti-spoofing, blink-tolerant eyes-open attention gate, prebuilt miru-bin Arch package, and an optional Omarchy bar plugin." />
+  <meta name="theme-color" content="#FBFBFD" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" type="image/png" sizes="64x64" href="favicon.png" />
-  <meta name="theme-color" content="#071014" />
-  <meta name="description" content="Fast, offline RGB face unlock for Linux engineered to Android Class 2 standards. Built in Rust with 4-model ViT anti-spoofing, 500k-pair benchmarks, and an optional Omarchy bar plugin." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #071014;
-      --surface: #0c1a21;
-      --surface-2: #10232c;
-      --border: #193744;
-      --text: #b7c6ca;
-      --bright: #f4f1e6;
-      --muted: #6f8892;
-      --accent: #29a298;
-      --accent-bright: #34d1c4;
-      --danger: #e8524f;
-      --warn: #e0a938;
-      --mono: ui-monospace, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
-      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --bg: #FBFBFD;
+      --surface: #FFFFFF;
+      --surface-soft: #F3F5F8;
+      --ink: #111318;
+      --body: #4B5262;
+      --muted: #7C8496;
+      --border: rgba(17, 19, 24, 0.08);
+      --accent: #2563EB;
+      --accent-soft: #EFF6FF;
+      --green: #0E9F6E;
+      --green-soft: #ECFDF5;
+      --red: #D94848;
+      --red-soft: #FEF2F2;
+      --amber: #C27803;
+      --sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
-
     * { box-sizing: border-box; margin: 0; padding: 0; }
-
-    html {
-      scroll-behavior: smooth;
-      overflow-x: clip;
-    }
-
+    html { scroll-behavior: smooth; }
     body {
       font-family: var(--sans);
-      background:
-        radial-gradient(900px 500px at 50% -10%, rgba(41, 162, 152, 0.14), transparent 70%),
-        var(--bg);
-      color: var(--text);
-      line-height: 1.6;
+      background: var(--bg);
+      color: var(--body);
+      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
-      overflow-x: clip;
     }
+    a { color: inherit; text-decoration: none; }
+    code { font-family: var(--mono); font-size: 0.86em; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
 
-    code {
-      font-family: var(--mono);
-      font-size: 0.88em;
-      overflow-wrap: anywhere;
+    /* Floating Pill Nav */
+    .nav-wrap {
+      position: sticky; top: 16px; z-index: 40;
+      display: flex; flex-direction: column; align-items: center; padding: 0 16px;
     }
-
-    a { color: var(--accent-bright); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-
-    .container {
-      max-width: 1080px;
-      margin: 0 auto;
-      padding: 0 24px;
-    }
-
-    /* Nav */
     nav {
-      position: sticky;
-      top: 0;
-      z-index: 40;
-      backdrop-filter: blur(12px);
-      background: rgba(7, 16, 20, 0.82);
-      border-bottom: 1px solid rgba(25, 55, 68, 0.7);
-    }
-
-    .nav-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: 64px;
-    }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      color: var(--bright);
-      font-weight: 700;
-      font-size: 1.08rem;
-      letter-spacing: -0.01em;
-    }
-
-    .brand:hover { text-decoration: none; }
-
-    .brand-jp {
-      color: var(--muted);
-      font-weight: 500;
-      font-size: 0.9rem;
-    }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 24px;
-      font-size: 0.92rem;
-    }
-
-    .nav-links a { color: var(--text); }
-    .nav-links a:hover { color: var(--bright); text-decoration: none; }
-
-    .nav-toggle {
-      display: none;
-      align-items: center;
-      justify-content: center;
-      width: 42px;
-      height: 42px;
-      border-radius: 10px;
-      background: var(--surface);
+      width: 100%; max-width: 960px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 10px 14px 10px 20px;
+      background: rgba(255, 255, 255, 0.86);
+      backdrop-filter: blur(18px);
       border: 1px solid var(--border);
-      color: var(--bright);
-      cursor: pointer;
+      border-radius: 999px;
+      box-shadow: 0 8px 30px rgba(17, 19, 24, 0.05);
     }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.02rem; color: var(--ink); letter-spacing: -0.02em; white-space: nowrap; }
+    .brand-icon {
+      width: 30px; height: 30px; border-radius: 50%;
+      background: var(--ink); color: #fff;
+      display: grid; place-items: center;
+    }
+    .brand-jp { color: var(--muted); font-weight: 500; font-size: 0.9rem; }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 0.88rem; font-weight: 500; color: var(--body); }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-cta {
+      padding: 8px 18px; border-radius: 999px; background: var(--ink); color: #fff !important;
+      font-size: 0.85rem; font-weight: 600; transition: transform 0.15s, background 0.15s; white-space: nowrap;
+    }
+    .nav-cta:hover { background: var(--accent); transform: translateY(-1px); }
 
-    .nav-toggle:hover { border-color: var(--accent); }
-
+    .nav-mobile-actions { display: none; align-items: center; gap: 8px; }
+    .nav-toggle {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 38px; height: 38px; border-radius: 999px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      color: var(--ink); cursor: pointer;
+    }
     .mobile-menu {
       display: none;
-      border-top: 1px solid rgba(25, 55, 68, 0.7);
-      background: rgba(7, 16, 20, 0.96);
-      padding: 10px 16px 16px;
+      width: 100%; max-width: 960px; margin-top: 8px;
+      background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(18px);
+      border: 1px solid var(--border); border-radius: 22px; padding: 10px 14px;
+      box-shadow: 0 16px 36px rgba(17, 19, 24, 0.08);
     }
-
-    .mobile-menu.open { display: block; }
-
+    .mobile-menu.open { display: flex; flex-direction: column; }
     .mobile-menu a {
-      display: block;
-      padding: 12px 10px;
-      color: var(--bright);
-      font-size: 0.98rem;
-      font-weight: 500;
-      border-bottom: 1px solid rgba(25, 55, 68, 0.45);
+      padding: 11px 10px; font-size: 0.94rem; font-weight: 600; color: var(--ink);
+      border-bottom: 1px solid var(--border);
     }
-
     .mobile-menu a:last-child { border-bottom: none; }
-    .mobile-menu a:hover { color: var(--accent-bright); text-decoration: none; }
 
     /* Hero */
-    .hero {
-      padding: 84px 0 64px;
-      text-align: center;
+    .hero { padding: 84px 0 64px; text-align: center; }
+    .hero-badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border);
+      box-shadow: 0 2px 10px rgba(17, 19, 24, 0.04);
+      font-size: 0.82rem; font-weight: 600; color: var(--body);
+      margin-bottom: 28px;
     }
-
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      color: var(--accent-bright);
-      background: rgba(41, 162, 152, 0.12);
-      border: 1px solid rgba(41, 162, 152, 0.32);
-      margin-bottom: 24px;
-    }
-
-    .pill-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--accent-bright);
-    }
-
+    .badge-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
     h1 {
-      font-size: clamp(2.2rem, 5vw, 3.6rem);
-      line-height: 1.1;
-      letter-spacing: -0.03em;
-      color: var(--bright);
-      max-width: 820px;
-      margin: 0 auto 20px;
+      font-size: clamp(2.5rem, 6vw, 4.35rem);
+      font-weight: 800; letter-spacing: -0.04em; line-height: 1.05;
+      color: var(--ink); max-width: 780px; margin: 0 auto 22px;
     }
-
     .hero-sub {
-      font-size: clamp(1.02rem, 2vw, 1.18rem);
-      max-width: 680px;
-      margin: 0 auto 34px;
-      color: var(--text);
+      font-size: clamp(1.05rem, 2vw, 1.22rem);
+      color: var(--body); max-width: 630px; margin: 0 auto 36px; line-height: 1.6;
     }
-
-    .cta-row {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 12px;
-      margin-bottom: 48px;
-    }
-
+    .cta-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 56px; }
     .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 12px 22px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 0.95rem;
-      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 13px 26px; border-radius: 999px; font-weight: 600; font-size: 0.95rem;
+      transition: all 0.18s ease;
     }
+    .btn-primary { background: var(--ink); color: #fff; box-shadow: 0 8px 20px rgba(17,19,24,0.14); }
+    .btn-primary:hover { background: var(--accent); transform: translateY(-2px); }
+    .btn-secondary { background: var(--surface); color: var(--ink); border: 1px solid var(--border); }
+    .btn-secondary:hover { border-color: rgba(17,19,24,0.22); transform: translateY(-1px); }
 
-    .btn:hover { text-decoration: none; transform: translateY(-1px); }
-
-    .btn-primary {
-      background: var(--accent);
-      color: #041014;
-      border: 1px solid var(--accent-bright);
-    }
-
-    .btn-primary:hover { background: var(--accent-bright); }
-
-    .btn-secondary {
-      background: var(--surface);
-      color: var(--bright);
-      border: 1px solid var(--border);
-    }
-
-    .btn-secondary:hover { border-color: var(--accent); }
-
-    /* Live Proof Banner */
-    .proof-box {
-      max-width: 860px;
-      margin: 0 auto;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 24px;
+    /* Consumer Hero Showcase Card */
+    .showcase {
+      max-width: 900px; margin: 0 auto;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 28px; padding: 36px;
+      box-shadow: 0 24px 70px rgba(17, 19, 24, 0.06);
+      display: grid; grid-template-columns: 0.95fr 1.05fr; gap: 36px; align-items: center;
       text-align: left;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
     }
-
-    .proof-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding-bottom: 14px;
-      margin-bottom: 16px;
-      border-bottom: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 0.8rem;
-      color: var(--muted);
+    .ring-stage {
+      background: linear-gradient(145deg, #F5F7FA 0%, #EBEEF4 100%);
+      border-radius: 20px; padding: 36px 24px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; gap: 18px;
     }
-
-    .proof-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 14px;
+    .hatch-ring {
+      width: 132px; height: 132px; border-radius: 50%;
+      display: grid; place-items: center; position: relative;
+      background: conic-gradient(from 0deg, var(--green) 0deg 300deg, rgba(14,159,110,0.16) 300deg 360deg);
+      padding: 6px;
     }
-
-    .proof-item {
-      background: rgba(7, 16, 20, 0.65);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
+    .hatch-ring-inner {
+      width: 100%; height: 100%; border-radius: 50%; background: #fff;
+      display: grid; place-items: center;
+      box-shadow: inset 0 2px 8px rgba(17,19,24,0.06);
     }
+    .ring-status { font-weight: 700; font-size: 1.05rem; color: var(--ink); }
+    .ring-sub { font-size: 0.85rem; color: var(--muted); }
 
-    .proof-item.ok { border-color: rgba(41, 162, 152, 0.45); }
-    .proof-item.block { border-color: rgba(232, 82, 79, 0.4); }
-
-    .proof-label {
-      font-size: 0.82rem;
-      color: var(--muted);
-      margin-bottom: 6px;
+    .proof-stack { display: flex; flex-direction: column; gap: 12px; }
+    .proof-pill {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 15px 18px; border-radius: 16px; background: var(--surface-soft);
+      border: 1px solid transparent;
     }
-
-    .proof-verdict {
-      font-weight: 700;
-      font-size: 1.05rem;
-      margin-bottom: 6px;
+    .proof-pill.ok { background: var(--green-soft); border-color: rgba(14, 159, 110, 0.16); }
+    .proof-pill.block { background: var(--red-soft); border-color: rgba(217, 72, 72, 0.14); }
+    .proof-pill-title { font-weight: 600; font-size: 0.94rem; color: var(--ink); }
+    .proof-pill-sub { font-size: 0.8rem; color: var(--body); margin-top: 2px; }
+    .pill-tag {
+      padding: 5px 11px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; white-space: nowrap;
     }
-
-    .proof-item.ok .proof-verdict { color: var(--accent-bright); }
-    .proof-item.block .proof-verdict { color: var(--danger); }
-
-    .proof-meta {
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      color: var(--text);
-    }
-
-    .proof-callout {
-      margin-top: 16px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      background: rgba(232, 82, 79, 0.08);
-      border: 1px solid rgba(232, 82, 79, 0.25);
-      font-size: 0.9rem;
-      color: var(--bright);
-    }
-
-    .proof-callout strong { color: var(--danger); }
+    .proof-pill.ok .pill-tag { background: #fff; color: var(--green); }
+    .proof-pill.block .pill-tag { background: #fff; color: var(--red); }
+    .proof-foot { font-size: 0.84rem; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+    .proof-foot strong { color: var(--ink); }
 
     /* Sections */
-    section {
-      padding: 72px 0;
-      border-top: 1px solid rgba(25, 55, 68, 0.55);
-      scroll-margin-top: 72px;
-    }
+    section { padding: 84px 0; scroll-margin-top: 76px; }
+    .sec-center { text-align: center; max-width: 650px; margin: 0 auto 48px; }
+    .kicker { font-size: 0.8rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); margin-bottom: 10px; }
+    h2 { font-size: clamp(1.9rem, 3.6vw, 2.75rem); font-weight: 800; letter-spacing: -0.035em; line-height: 1.12; color: var(--ink); margin-bottom: 14px; }
+    .sec-sub { font-size: 1.02rem; color: var(--body); }
 
-    .section-eyebrow {
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--accent-bright);
-      margin-bottom: 10px;
+    /* Simple 3-step cards */
+    .steps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 22px; padding: 28px;
+      box-shadow: 0 6px 24px rgba(17, 19, 24, 0.03);
     }
-
-    h2 {
-      font-size: clamp(1.65rem, 3.2vw, 2.3rem);
-      color: var(--bright);
-      letter-spacing: -0.025em;
-      margin-bottom: 12px;
+    .step-num {
+      width: 36px; height: 36px; border-radius: 12px;
+      background: var(--accent-soft); color: var(--accent);
+      font-weight: 800; font-size: 0.9rem; display: grid; place-items: center;
+      margin-bottom: 18px;
     }
+    .card h3 { font-size: 1.12rem; font-weight: 700; color: var(--ink); margin-bottom: 8px; letter-spacing: -0.015em; }
+    .card p { font-size: 0.93rem; color: var(--body); }
 
-    .section-desc {
-      max-width: 680px;
-      color: var(--text);
-      margin-bottom: 34px;
-      font-size: 1.02rem;
+    /* Progressive technical drawer */
+    details.tech-drawer {
+      margin-top: 24px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 18px; padding: 18px 24px;
     }
-
-    /* Stat Cards */
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 16px;
+    details.tech-drawer summary {
+      cursor: pointer; font-weight: 600; font-size: 0.94rem; color: var(--ink);
+      list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 12px;
     }
+    details.tech-drawer summary::-webkit-details-marker { display: none; }
+    details.tech-drawer summary::after { content: "+"; font-size: 1.2rem; color: var(--muted); flex-shrink: 0; }
+    details.tech-drawer[open] summary::after { content: "−"; }
+    .drawer-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 18px; }
+    .drawer-chip { background: var(--surface-soft); border-radius: 12px; padding: 14px; font-size: 0.83rem; }
+    .drawer-chip strong { display: block; color: var(--ink); margin-bottom: 4px; }
 
-    .stat-card {
+    /* Stats & Bars */
+    .stats-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 24px; }
+    .stat-val { font-size: 2.15rem; font-weight: 800; letter-spacing: -0.04em; color: var(--ink); line-height: 1.05; }
+    .stat-val span { color: var(--green); }
+    .stat-lbl { font-weight: 600; font-size: 0.92rem; color: var(--ink); margin-top: 8px; }
+    .stat-note { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+
+    .bars-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .bar-row { margin-top: 14px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 0.86rem; margin-bottom: 6px; gap: 8px; }
+    .bar-head strong { color: var(--ink); }
+    .track { height: 10px; background: var(--surface-soft); border-radius: 999px; overflow: hidden; }
+    .fill { height: 100%; border-radius: 999px; }
+    .f-miru { background: var(--green); }
+    .f-other { background: #94A3B8; }
+    .f-bad { background: var(--red); }
+
+    .live-bench-strip {
+      margin-top: 20px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px;
-    }
-
-    .stat-num {
-      font-size: 2rem;
-      font-weight: 800;
-      letter-spacing: -0.03em;
-      color: var(--bright);
-      line-height: 1.1;
-      margin-bottom: 6px;
-    }
-
-    .stat-num span { color: var(--accent-bright); }
-
-    .stat-title {
-      font-weight: 600;
-      color: var(--bright);
-      font-size: 0.95rem;
-      margin-bottom: 6px;
-    }
-
-    .stat-sub {
-      font-size: 0.85rem;
-      color: var(--muted);
-    }
-
-    /* Visual Bar Charts */
-    .bars-wrap {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 20px;
-      margin-top: 28px;
-    }
-
-    .bar-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px;
-    }
-
-    .bar-card h3 {
-      font-size: 1rem;
-      color: var(--bright);
-      margin-bottom: 4px;
-    }
-
-    .bar-card .bar-note {
-      font-size: 0.82rem;
-      color: var(--muted);
-      margin-bottom: 16px;
-    }
-
-    .bar-row { margin-bottom: 12px; }
-    .bar-row:last-child { margin-bottom: 0; }
-
-    .bar-top {
+      border-radius: 18px;
+      padding: 18px 22px;
       display: flex;
-      justify-content: space-between;
-      align-items: baseline;
       flex-wrap: wrap;
-      gap: 4px 10px;
-      font-size: 0.86rem;
-      margin-bottom: 5px;
-    }
-
-    .bar-top strong { color: var(--bright); }
-    .bar-top .val { font-family: var(--mono); white-space: nowrap; }
-
-    .bar-track {
-      height: 10px;
-      border-radius: 999px;
-      background: rgba(183, 198, 202, 0.1);
-      overflow: hidden;
-    }
-
-    .bar-fill {
-      height: 100%;
-      border-radius: 999px;
-    }
-
-    .fill-miru { background: linear-gradient(90deg, var(--accent), var(--accent-bright)); }
-    .fill-gaze { background: #4a7896; }
-    .fill-glance { background: var(--danger); }
-
-    /* Comparison Table */
-    .scroll-hint {
-      display: none;
-      font-family: var(--mono);
-      font-size: 0.76rem;
-      color: var(--accent-bright);
-      margin-bottom: 10px;
-    }
-
-    .table-wrap {
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      background: var(--surface);
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.9rem;
-      min-width: 880px;
-    }
-
-    th, td {
-      padding: 14px 16px;
-      text-align: left;
-      border-bottom: 1px solid rgba(25, 55, 68, 0.7);
-      vertical-align: top;
-    }
-
-    tr:last-child td { border-bottom: none; }
-
-    th {
-      background: var(--surface-2);
-      color: var(--bright);
-      font-weight: 700;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 24px;
       font-size: 0.88rem;
     }
-
-    th.col-miru, td.col-miru {
-      background: rgba(41, 162, 152, 0.08);
-    }
-
-    th.col-miru { color: var(--accent-bright); }
-
-    .tag-yes { color: var(--accent-bright); font-weight: 600; }
-    .tag-no { color: var(--danger); font-weight: 600; }
-    .tag-warn { color: var(--warn); font-weight: 600; }
-    .cell-sub { display: block; font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
-
-    /* Feature Grid */
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-    }
-
-    .feat-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px;
-    }
-
-    .feat-card h3 {
-      color: var(--bright);
-      font-size: 1.02rem;
-      margin-bottom: 8px;
-    }
-
-    .feat-card p {
-      font-size: 0.9rem;
-      color: var(--text);
-    }
-
-    /* Pipeline Diagram */
-    .pipeline-wrap {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 28px;
-    }
-
-    .pipe-grid {
-      display: grid;
-      grid-template-columns: 220px 28px 1fr 28px 185px;
-      align-items: center;
-      gap: 0;
-    }
-
-    .pipe-node {
-      background: rgba(7, 16, 20, 0.72);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-    }
-
-    .pipe-node.accent-node {
-      border-color: rgba(41, 162, 152, 0.55);
-      background: rgba(41, 162, 152, 0.08);
-    }
-
-    .pipe-step {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--accent-bright);
-      margin-bottom: 6px;
-    }
-
-    .pipe-title {
-      color: var(--bright);
-      font-weight: 700;
-      font-size: 0.98rem;
-      margin-bottom: 4px;
-    }
-
-    .pipe-sub {
-      font-size: 0.82rem;
-      color: var(--muted);
-      line-height: 1.45;
-    }
-
-    .pipe-arrow {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--accent-bright);
-      font-size: 1.2rem;
-      font-weight: 700;
-    }
-
-    .pipe-parallel {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    .pipe-subgrid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 8px;
-      margin-top: 10px;
-    }
-
-    .mini-model {
-      background: var(--surface-2);
-      border: 1px solid rgba(25, 55, 68, 0.9);
-      border-radius: 8px;
-      padding: 9px 10px;
-    }
-
-    .mini-model .mm-name {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 6px;
+    .live-bench-strip strong { color: var(--ink); }
+    .live-bench-meta { display: flex; flex-wrap: wrap; gap: 8px; }
+    .bench-chip {
+      background: var(--surface-soft);
+      border-radius: 999px;
+      padding: 5px 12px;
       font-size: 0.8rem;
-      font-weight: 700;
-      color: var(--bright);
-      margin-bottom: 3px;
-    }
-
-    .mini-model .mm-crop {
-      font-family: var(--mono);
-      font-size: 0.7rem;
-      color: var(--accent-bright);
-      white-space: nowrap;
-    }
-
-    .mini-model .mm-role {
-      font-size: 0.76rem;
-      color: var(--muted);
-      line-height: 1.35;
-    }
-
-    .pipe-why {
-      margin-top: 20px;
-      padding-top: 18px;
-      border-top: 1px solid var(--border);
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 12px;
-    }
-
-    .why-pill {
-      background: rgba(7, 16, 20, 0.6);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
-      font-size: 0.85rem;
-    }
-
-    .why-pill.good {
-      border-color: rgba(41, 162, 152, 0.45);
-      background: rgba(41, 162, 152, 0.06);
-    }
-
-    .why-pill strong:first-child {
-      display: block;
-      color: var(--bright);
-      margin-bottom: 4px;
-    }
-
-    .why-pill strong { color: var(--bright); }
-    .why-pill.good strong { color: var(--accent-bright); }
-
-    /* Install Tabs */
-    .tabs {
-      display: inline-flex;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 4px;
-      margin-bottom: 16px;
-    }
-
-    .tab-btn {
-      background: transparent;
-      border: none;
-      color: var(--text);
-      font-family: var(--sans);
       font-weight: 600;
-      font-size: 0.9rem;
-      padding: 8px 16px;
-      border-radius: 7px;
-      cursor: pointer;
+      color: var(--ink);
     }
 
-    .tab-btn.active {
-      background: var(--accent);
-      color: #041014;
-    }
-
-    .code-box {
-      position: relative;
-      background: #050c0f;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 20px;
+    /* Comparison table */
+    .cmp-controls { display: flex; justify-content: center; margin-bottom: 20px; }
+    .table-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 22px; overflow: hidden; box-shadow: 0 6px 24px rgba(17, 19, 24, 0.03);
       overflow-x: auto;
     }
+    table { width: 100%; border-collapse: collapse; min-width: 780px; font-size: 0.9rem; }
+    th, td { padding: 16px 20px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    th { font-size: 0.84rem; font-weight: 700; color: var(--muted); background: var(--surface-soft); }
+    th.hi, td.hi { background: #F5FBF8; }
+    th.hi { color: var(--green); }
+    .yes { color: var(--green); font-weight: 700; }
+    .no { color: var(--red); font-weight: 600; }
+    .mid { color: var(--amber); font-weight: 600; }
+    .sub { display: block; font-size: 0.78rem; color: var(--muted); margin-top: 2px; font-weight: 400; }
 
-    .code-box pre {
-      font-family: var(--mono);
-      font-size: 0.86rem;
-      color: var(--bright);
-      line-height: 1.65;
+    /* Install */
+    .install-card {
+      max-width: 820px; margin: 0 auto;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 24px; padding: 32px; box-shadow: 0 12px 40px rgba(17,19,24,0.05);
     }
-
-    .code-comment { color: var(--muted); }
-
-    .copy-btn {
-      position: absolute;
-      top: 12px;
-      right: 12px;
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 5px 11px;
-      font-family: var(--mono);
-      font-size: 0.76rem;
-      cursor: pointer;
+    .tabs { display: inline-flex; flex-wrap: wrap; gap: 4px; background: var(--surface-soft); padding: 4px; border-radius: 999px; margin-bottom: 18px; }
+    .tab { border: none; background: transparent; padding: 8px 18px; border-radius: 999px; font-family: var(--sans); font-size: 0.86rem; font-weight: 600; color: var(--body); cursor: pointer; }
+    .tab.active { background: #fff; color: var(--ink); box-shadow: 0 2px 8px rgba(17,19,24,0.08); }
+    .code {
+      position: relative; background: #14171F; color: #E5E9F0;
+      border-radius: 16px; padding: 20px; overflow-x: auto;
+      font-family: var(--mono); font-size: 0.84rem; line-height: 1.7;
     }
-
-    .copy-btn:hover { border-color: var(--accent); color: var(--bright); }
-
-    .honest-note {
-      margin-top: 24px;
-      padding: 18px 20px;
-      border-radius: 12px;
-      background: var(--surface);
-      border-left: 3px solid var(--accent);
-      font-size: 0.9rem;
-      color: var(--text);
+    .code .c { color: #7C879C; }
+    .copy {
+      position: absolute; top: 12px; right: 12px;
+      background: rgba(255,255,255,0.1); color: #fff; border: none;
+      padding: 6px 12px; border-radius: 8px; font-size: 0.78rem; cursor: pointer;
     }
-
-    .honest-note strong { color: var(--bright); }
-
-    footer {
-      padding: 40px 0 56px;
-      border-top: 1px solid rgba(25, 55, 68, 0.55);
-      font-size: 0.86rem;
-      color: var(--muted);
+    .copy:hover { background: rgba(255,255,255,0.2); }
+    .honest {
+      margin-top: 20px; padding: 16px 18px; border-radius: 14px;
+      background: var(--surface-soft); font-size: 0.88rem; color: var(--body);
     }
+    .honest strong { color: var(--ink); }
 
-    .footer-inner {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 16px;
-    }
-
-    .footer-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px 20px;
-    }
-
-    .proof-item, .stat-card, .bar-card, .feat-card, .pipe-node, .why-pill, .mini-model {
-      min-width: 0;
-    }
+    footer { text-align: center; padding: 32px 0 48px; font-size: 0.86rem; color: var(--muted); }
+    footer a { color: var(--ink); font-weight: 500; margin: 0 10px; }
+    footer a:hover { color: var(--accent); }
 
     @media (max-width: 860px) {
-      .stats-grid { grid-template-columns: repeat(2, 1fr); }
-      .proof-grid, .bars-wrap, .features-grid, .pipe-subgrid, .pipe-why { grid-template-columns: 1fr; }
-      .pipe-grid { grid-template-columns: 1fr; gap: 10px; }
-      .pipe-arrow { transform: rotate(90deg); height: 22px; }
-      .nav-links { gap: 14px; }
-      .scroll-hint { display: block; }
-
-      /* Pin Capability column on left while swiping comparison table */
-      th:first-child, td:first-child {
-        position: sticky;
-        left: 0;
-        z-index: 2;
-        min-width: 132px;
-        max-width: 152px;
-        box-shadow: 2px 0 10px rgba(0, 0, 0, 0.35);
-      }
-      th:first-child { background: var(--surface-2); z-index: 3; }
-      td:first-child { background: var(--surface); }
-    }
-
-    @media (max-width: 760px) {
+      .showcase, .steps-grid, .stats-row, .bars-grid, .drawer-grid { grid-template-columns: 1fr; }
       .nav-links { display: none; }
-      .nav-toggle { display: inline-flex; }
-    }
-
-    @media (max-width: 640px) {
-      .container { padding: 0 16px; }
-      .nav-inner { height: 58px; }
-      section { padding: 48px 0; scroll-margin-top: 64px; }
-
-      .hero { padding: 44px 0 40px; }
-      .pill {
-        font-size: 0.67rem;
-        gap: 6px;
-        padding: 6px 11px;
-        margin-bottom: 18px;
-        line-height: 1.35;
-        max-width: 100%;
-      }
-      h1 {
-        font-size: clamp(1.85rem, 8vw, 2.35rem);
-        margin-bottom: 14px;
-      }
-      .hero-sub {
-        font-size: 0.98rem;
-        margin-bottom: 24px;
-      }
-      .cta-row {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 10px;
-        margin-bottom: 32px;
-      }
-      .btn {
-        justify-content: center;
-        width: 100%;
-        min-height: 46px;
-        padding: 12px 18px;
-      }
-
-      .proof-box { padding: 16px; border-radius: 14px; }
-      .proof-header { font-size: 0.74rem; padding-bottom: 10px; margin-bottom: 12px; }
-      .proof-item { padding: 14px; }
-      .proof-callout { font-size: 0.85rem; padding: 11px 12px; }
-
-      .section-desc { font-size: 0.95rem; margin-bottom: 24px; }
-
-      .pipeline-wrap { padding: 16px; border-radius: 14px; }
-      .pipe-node { padding: 14px; }
-      .pipe-why { margin-top: 14px; padding-top: 14px; }
-
-      .stats-grid { gap: 10px; }
-      .stat-card { padding: 15px; border-radius: 12px; }
-      .stat-num { font-size: 1.48rem; }
-      .stat-title { font-size: 0.88rem; }
-      .stat-sub { font-size: 0.78rem; }
-
-      .bar-card { padding: 16px; }
-      .feat-card { padding: 16px; }
-
-      table { font-size: 0.84rem; min-width: 780px; }
-      th, td { padding: 11px 12px; }
-
-      .tabs {
-        display: flex;
-        width: 100%;
-      }
-      .tab-btn {
-        flex: 1;
-        min-height: 44px;
-        padding: 8px 10px;
-        font-size: 0.82rem;
-        line-height: 1.25;
-      }
-
-      .code-box {
-        padding: 46px 14px 16px;
-        -webkit-overflow-scrolling: touch;
-      }
-      .code-box pre {
-        font-size: 0.76rem;
-        line-height: 1.55;
-      }
-      .copy-btn {
-        top: 10px;
-        right: 10px;
-        padding: 6px 12px;
-      }
-
-      .honest-note { padding: 14px 16px; font-size: 0.86rem; }
-      footer { padding: 32px 0 44px; }
-    }
-
-    @media (max-width: 360px) {
-      .stats-grid { grid-template-columns: 1fr; }
+      .nav-mobile-actions { display: flex; }
+      .install-card { padding: 22px; }
+      .tabs { border-radius: 16px; width: 100%; }
+      .tab { flex: 1; text-align: center; padding: 8px 12px; }
     }
   </style>
 </head>
 <body>
-  <nav>
-    <div class="container nav-inner">
+  <div class="nav-wrap">
+    <nav>
       <a href="#" class="brand">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#34d1c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/>
-          <circle cx="12" cy="12" r="3" fill="#34d1c4"/>
-        </svg>
-        <span>Miru</span>
-        <span class="brand-jp">見る</span>
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+        </span>
+        Miru <span class="brand-jp">見る</span>
       </a>
       <div class="nav-links">
-        <a href="#how-it-works">How It Works</a>
-        <a href="#benchmarks">Benchmarks</a>
+        <a href="#how">How it works</a>
+        <a href="#proof">Benchmarks</a>
         <a href="#compare">Compare</a>
-        <a href="#security">Security</a>
-        <a href="#install">Install</a>
         <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub</a>
+        <a class="nav-cta" href="#install">Get Miru</a>
       </div>
-      <button class="nav-toggle" id="nav-toggle" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-menu">
-        <svg id="nav-icon-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="7" x2="20" y2="7"/>
-          <line x1="4" y1="12" x2="20" y2="12"/>
-          <line x1="4" y1="17" x2="20" y2="17"/>
-        </svg>
-        <svg id="nav-icon-close" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display: none;">
-          <line x1="6" y1="6" x2="18" y2="18"/>
-          <line x1="18" y1="6" x2="6" y2="18"/>
-        </svg>
-      </button>
-    </div>
+      <div class="nav-mobile-actions">
+        <a class="nav-cta" href="#install">Get Miru</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-menu">
+          <svg id="nav-icon-open" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+          <svg id="nav-icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" style="display:none;"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        </button>
+      </div>
+    </nav>
     <div class="mobile-menu" id="mobile-menu">
-      <a href="#how-it-works">How It Works</a>
-      <a href="#benchmarks">Benchmarks</a>
+      <a href="#how">How it works</a>
+      <a href="#proof">Benchmarks</a>
       <a href="#compare">Compare</a>
-      <a href="#security">Security</a>
-      <a href="#install">Install</a>
-      <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub &nearr;</a>
+      <a href="#install">Install Miru</a>
+      <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy Widget ↗</a>
     </div>
-  </nav>
+  </div>
 
-  <header class="hero">
-    <div class="container">
-      <div class="pill">
-        <span class="pill-dot"></span>
-        MIT Open Source · 100% Offline · Written in Rust
-      </div>
-      <h1>Face unlock for Linux that photos and videos can't fool.</h1>
+  <main class="container">
+    <header class="hero">
+      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · 7-model ONNX · Prebuilt Arch package</div>
+      <h1>Look at your laptop.<br/>You’re in.</h1>
       <p class="hero-sub">
-        Fast, local RGB face unlock engineered to <strong>Android Class 2</strong> biometric standards for laptops without IR cameras.
-        Works on any Linux lock screen via PAM, with an optional native <a href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy bar plugin</a>.
+        Fast, private face unlock for Linux that works on ordinary RGB webcams—with eyes-open attention gating, 4-model ViT anti-spoofing, and a 1-line Arch install.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#install">Install Miru</a>
-        <a class="btn btn-secondary" href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub · miru</a>
-        <a class="btn btn-secondary" href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy Plugin</a>
+        <a class="btn btn-secondary" href="https://github.com/Blizl/miru" target="_blank" rel="noopener">View on GitHub ↗</a>
+        <a class="btn btn-secondary" href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy Widget ↗</a>
       </div>
 
-      <div class="proof-box">
-        <div class="proof-header">
-          <span>LIVE WEBCAM RED-TEAM · FRAMEWORK LAPTOP 13 (STANDARD RGB CAMERA)</span>
-          <span>THRESHOLD: PAD &ge; 3.50 · MATCH &ge; 0.42</span>
-        </div>
-        <div class="proof-grid">
-          <div class="proof-item ok">
-            <div class="proof-label">Real person looking at laptop</div>
-            <div class="proof-verdict">Unlocked in 2 frames</div>
-            <div class="proof-meta">match 0.87–0.93 · liveness +5.92 to +6.97</div>
-          </div>
-          <div class="proof-item block">
-            <div class="proof-label">High-res photo on phone screen</div>
-            <div class="proof-verdict">Blocked (spoof_denied)</div>
-            <div class="proof-meta">liveness +0.12 · ~6-point gap below live</div>
-          </div>
-          <div class="proof-item block">
-            <div class="proof-label">Looping selfie video on phone</div>
-            <div class="proof-verdict">Blocked (spoof_denied)</div>
-            <div class="proof-meta">liveness -0.75 to +0.54 · rejected every run</div>
-          </div>
-        </div>
-        <div class="proof-callout">
-          <strong>Tested side-by-side against Glance on the exact same laptop:</strong>
-          holding up a phone photo or looping video <strong>unlocked Glance immediately</strong>—while Miru blocked every single photo and video attempt.
-        </div>
-      </div>
-    </div>
-  </header>
-
-  <section id="how-it-works">
-    <div class="container">
-      <div class="section-eyebrow">Under The Hood</div>
-      <h2>How Miru Verifies You in 3 Parallel Steps</h2>
-      <p class="section-desc">
-        One neural network isn't enough on a standard RGB webcam: identity models don't detect spoofs, and a tight face-only anti-spoof crop can't see a phone bezel or paper edge. Miru splits the job across <strong>6 specialized ONNX models</strong> running locally in parallel.
-      </p>
-
-      <div class="pipeline-wrap">
-        <div class="pipe-grid">
-          <!-- Step 1 -->
-          <div class="pipe-node">
-            <div class="pipe-step">Step 1 · Detect</div>
-            <div class="pipe-title">Find &amp; Align Face</div>
-            <div class="pipe-sub">
-              <strong>SCRFD-2.5G</strong> (3.2 MB)<br/>
-              Reads a frame from your USB-pinned webcam (blocking virtual cameras), finds your face box &amp; 5 keypoints, and straightens it.
+      <div class="showcase">
+        <div class="ring-stage">
+          <div class="hatch-ring">
+            <div class="hatch-ring-inner">
+              <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#0E9F6E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
             </div>
           </div>
-
-          <div class="pipe-arrow" aria-hidden="true">&rarr;</div>
-
-          <!-- Step 2 & 3 Parallel -->
-          <div class="pipe-parallel">
-            <div class="pipe-node">
-              <div class="pipe-step">Step 2 · Identity ("Is this you?")</div>
-              <div class="pipe-title">ArcFace w600k_r50 <span style="font-weight: 500; color: var(--muted); font-size: 0.84rem;">(167 MB)</span></div>
-              <div class="pipe-sub">
-                Converts your face into a 512-number vector and compares it against your encrypted multi-angle centroid (<code>&ge; 0.42</code> — verified &le; 1 in 50,000 wrong-person rate).
-              </div>
-            </div>
-
-            <div class="pipe-node">
-              <div class="pipe-step">Step 3 · Anti-Spoofing ("Is this a real live person?")</div>
-              <div class="pipe-title">4-Model Logit Fusion Ensemble <span style="font-weight: 500; color: var(--muted); font-size: 0.84rem;">(runs in parallel with Step 2)</span></div>
-              <div class="pipe-subgrid">
-                <div class="mini-model">
-                  <div class="mm-name"><span>ViT-Base</span><span class="mm-crop">1.2&times; crop</span></div>
-                  <div class="mm-role">Vision Transformer (<a href="https://arxiv.org/abs/2010.11929" target="_blank" rel="noopener">arXiv</a>): global skin texture &amp; 3D masks (99.6% blocked).</div>
-                </div>
-                <div class="mini-model">
-                  <div class="mm-name"><span>MobileViTv2</span><span class="mm-crop">1.2&times; crop</span></div>
-                  <div class="mm-role">Hybrid CNN+ViT (19 MB): strongest specialist at spotting phone &amp; tablet screen replays.</div>
-                </div>
-                <div class="mini-model">
-                  <div class="mm-name"><span>MiniFASNetV2</span><span class="mm-crop">2.7&times; wide</span></div>
-                  <div class="mm-role">Fast CNN (1.7 MB, 1.3 ms): zooms out to catch phone bezels &amp; printed photo edges.</div>
-                </div>
-                <div class="mini-model">
-                  <div class="mm-name"><span>MiniFASNetV1SE</span><span class="mm-crop">4.0&times; full</span></div>
-                  <div class="mm-role">Fast CNN (1.7 MB, 1.3 ms): sees hands holding a screen, paper borders &amp; flat lighting.</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="pipe-arrow" aria-hidden="true">&rarr;</div>
-
-          <!-- Decision -->
-          <div class="pipe-node accent-node">
-            <div class="pipe-step">Decision</div>
-            <div class="pipe-title">2-Frame Quorum</div>
-            <div class="pipe-sub">
-              Both <strong>Identity</strong> and <strong>4-Model Liveness</strong> must pass on 2 consecutive frames to unlock.<br/><br/>
-              Camera closes &amp; LED turns off in <strong>~130 ms</strong>.
-            </div>
+          <div>
+            <div class="ring-status">Unlocked in ~0.46 seconds</div>
+            <div class="ring-sub">Eyes open + looking at screen · Camera off ~130 ms later</div>
           </div>
         </div>
 
-        <div class="pipe-why">
-          <div class="why-pill">
-            <strong>Why not ViT-Base alone?</strong>
-            On laptop webcams (LCC-FASD), ViT-Base's tight <code>1.2&times;</code> crop alone let <strong>24.4%</strong> of video replays slip through and falsely rejected <strong>22.9%</strong> of real users.
+        <div class="proof-stack">
+          <div class="proof-pill ok">
+            <div>
+              <div class="proof-pill-title">You looking at your screen, eyes open</div>
+              <div class="proof-pill-sub">Blink-tolerant 2-frame quorum + optional lock-screen scan indicator</div>
+            </div>
+            <span class="pill-tag">Unlocked</span>
           </div>
-          <div class="why-pill good">
-            <strong>With the 3 tiny wide-context helpers (+22 MB total):</strong>
-            Video replays drop to <strong>17.0%</strong> (passing Class 2 &lt;20%), false rejects drop nearly in half to <strong>12.4%</strong>, and 3D masks stay at <strong>0.4%</strong>—with negligible extra latency.
+          <div class="proof-pill block">
+            <div>
+              <div class="proof-pill-title">A high-res photo or video on a phone</div>
+              <div class="proof-pill-sub">Caught by 4-model ViT-Base anti-spoofing (~6-point logit gap)</div>
+            </div>
+            <span class="pill-tag">Blocked</span>
           </div>
+          <div class="proof-pill block">
+            <div>
+              <div class="proof-pill-title">Eyes closed or looking away</div>
+              <div class="proof-pill-sub">Waits gently without strike penalties—never unlocks while asleep</div>
+            </div>
+            <span class="pill-tag">Held</span>
+          </div>
+          <p class="proof-foot">
+            <strong>Verified on Framework Laptop 13 &amp; Logitech C922 (<code>046d:085c</code>):</strong> photos and videos unlocked heuristic unlockers immediately, while Miru blocked every spoof and passed 12/12 live attention checks.
+          </p>
         </div>
       </div>
-    </div>
-  </section>
+    </header>
 
-  <section id="benchmarks">
-    <div class="container">
-      <div class="section-eyebrow">Verified Numbers, Not Vibes</div>
-      <h2>Plain-English Security Benchmarks</h2>
-      <p class="section-desc">
-        Every model and threshold in Miru is locked against reproducible public benchmarks
-        (<a href="https://github.com/Blizl/miru/blob/main/benchmarks/SELECTION.md" target="_blank" rel="noopener">full report in repo</a>):
-        <strong>500,000 impostor pairs per dataset</strong> for identity accuracy, and <strong>ISO/IEC 30107-3</strong> anti-spoofing evaluations on CelebA-Spoof and LCC-FASD laptop webcams.
-      </p>
+    <section id="how">
+      <div class="sec-center">
+        <div class="kicker">Simple on the outside</div>
+        <h2>Effortless unlock. Quietly obsessive safety.</h2>
+        <p class="sec-sub">Open your lid and Miru wakes up with your camera—ready right after a reboot, with blink-tolerant eyes-open checking and zero blinding screen flashes.</p>
+      </div>
 
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-num">1 in <span>50,000+</span></div>
-          <div class="stat-title">Wrong-person limit met</div>
-          <div class="stat-sub">0 false accepts out of 500,000 pairs on LFW; passes Android Class 2 (&le;1/50k) across LFW, AgeDB-30, and CFP-FP.</div>
+      <div class="steps-grid">
+        <div class="card">
+          <div class="step-num">1</div>
+          <h3>Finds your real camera</h3>
+          <p>Miru pins your physical webcam by USB vendor/product/serial—so virtual cameras can never feed recorded video into your lock screen.</p>
         </div>
-        <div class="stat-card">
-          <div class="stat-num"><span>99.6%</span></div>
-          <div class="stat-title">3D masks blocked</div>
-          <div class="stat-sub">Only 0.4% mask acceptance on CelebA-Spoof (vs. 98.3% slipping past Glance's still heuristics).</div>
+        <div class="card">
+          <div class="step-num">2</div>
+          <h3>Knows it’s you &amp; awake</h3>
+          <p>Matches your encrypted multi-angle ArcFace template (≤1 in 50,000 wrong-person rate) while verifying you’re facing the screen with eyes open.</p>
         </div>
-        <div class="stat-card">
-          <div class="stat-num"><span>94.8%</span></div>
-          <div class="stat-title">Printed photos blocked</div>
-          <div class="stat-sub">94.8% blocked on CelebA-Spoof and 94.5% on LCC-FASD laptop webcams (vs. 1.3%–4.4% for Glance).</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-num"><span>~400</span> ms</div>
-          <div class="stat-title">Warm wake unlock</div>
-          <div class="stat-sub">Lid-open and resume pre-warming hides webcam cold-start; camera LED turns off within ~130 ms of unlock.</div>
+        <div class="card">
+          <div class="step-num">3</div>
+          <h3>Knows you’re really there</h3>
+          <p>Four local anti-spoofing models inspect skin texture, lighting, and screen edges in parallel to stop printed photos, phone replays, and masks.</p>
         </div>
       </div>
 
-      <div class="bars-wrap">
-        <div class="bar-card">
-          <h3>Printed Photo Attacks Blocked</h3>
-          <div class="bar-note">CelebA-Spoof subject-disjoint test split · higher is safer</div>
+      <details class="tech-drawer">
+        <summary>For engineers: see the 7-model local ONNX pipeline, attention gate &amp; Rust security sandbox</summary>
+        <div class="drawer-grid">
+          <div class="drawer-chip"><strong>SCRFD-2.5G + ArcFace r50</strong>5-keypoint alignment + K=5 multi-angle centroid (τ = 0.42), 0/500k FA on LFW.</div>
+          <div class="drawer-chip"><strong>4-Model ViT-Base PAD</strong><code>0.25 V2 + 0.25 V1SE + 0.35 ViT-Base + 0.15 MobileViTv2 @ 3.5</code> blocking 99.6% of masks &amp; 83% of replays.</div>
+          <div class="drawer-chip"><strong>OCEC-M + Head Pose Gate</strong>1.7 MB <code>ocec_m.onnx</code> (1–2 threads, 1.34 ms) + 5-landmark yaw/pitch/roll. Blink-tolerant keep-scanning; toggleable via <code>miru attention</code>.</div>
+          <div class="drawer-chip"><strong>Hardened Rust + ui.sock</strong>AF_UNIX-only daemon, SHA-256 weights, ChaCha20-Poly1305 templates, plus live <code>/run/miru/ui.sock</code> scan indicator.</div>
+        </div>
+      </details>
+    </section>
+
+    <section id="proof">
+      <div class="sec-center">
+        <div class="kicker">Measured, not guessed</div>
+        <h2>Real numbers on public benchmarks</h2>
+        <p class="sec-sub">Every threshold is locked against reproducible public datasets—500,000 impostor pairs, ISO/IEC 30107-3 spoof tests, and live C922 &amp; Framework hardware runs.</p>
+      </div>
+
+      <div class="stats-row">
+        <div class="stat">
+          <div class="stat-val">1 in <span>50k+</span></div>
+          <div class="stat-lbl">Wrong-person limit</div>
+          <div class="stat-note">Passes Android Class 2 across LFW, AgeDB-30 &amp; CFP-FP</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val"><span>99.6%</span></div>
+          <div class="stat-lbl">3D masks blocked</div>
+          <div class="stat-note">CelebA-Spoof test split (0.4% accepted)</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val"><span>94.8%</span></div>
+          <div class="stat-lbl">Printed photos blocked</div>
+          <div class="stat-note">94.8% on CelebA-Spoof · 94.5% on laptop webcams</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val"><span>1.3</span> ms</div>
+          <div class="stat-lbl">Eyes-open gate cost</div>
+          <div class="stat-note"><code>ocec_m.onnx</code> (1.69 MB) · 458.7 ms pre-warmed 3-frame unlock</div>
+        </div>
+      </div>
+
+      <div class="bars-grid">
+        <div class="card">
+          <h3>Laptop Video Replays Blocked</h3>
+          <p style="font-size:0.84rem; color:var(--muted);">LCC-FASD laptop webcam replays · higher is safer</p>
           <div class="bar-row">
-            <div class="bar-top"><strong>Miru (4-model ViT-Base)</strong><span class="val">94.8% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-miru" style="width: 94.8%"></div></div>
+            <div class="bar-head"><strong>Miru (4-model ViT-Base @ 3.5)</strong><strong>83.0%</strong></div>
+            <div class="track"><div class="fill f-miru" style="width:83%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-top"><span>MiniFASNetV2 alone (used by Gaze)</span><span class="val">96.1% blocked*</span></div>
-            <div class="bar-track"><div class="bar-fill fill-gaze" style="width: 96.1%"></div></div>
+            <div class="bar-head"><span>Single CNN (MiniFASNetV2 alone)</span><span>69.5%</span></div>
+            <div class="track"><div class="fill f-other" style="width:69.5%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-top"><span>Glance (LIGHT 5-cue heuristics)</span><span class="val">1.3% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-glance" style="width: 2.5%"></div></div>
+            <div class="bar-head"><span>Glance (still heuristics)</span><span>1.8%</span></div>
+            <div class="track"><div class="fill f-bad" style="width:2.5%"></div></div>
           </div>
         </div>
 
-        <div class="bar-card">
-          <h3>Laptop Webcam Video Replays Blocked</h3>
-          <div class="bar-note">LCC-FASD laptop webcam replay attacks · higher is safer</div>
+        <div class="card">
+          <h3>Real User Pass Rate (Smooth Daily Use)</h3>
+          <p style="font-size:0.84rem; color:var(--muted);">Genuine live faces accepted on CelebA-Spoof · higher is smoother</p>
           <div class="bar-row">
-            <div class="bar-top"><strong>Miru (4-model ViT-Base)</strong><span class="val">83.0% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-miru" style="width: 83.0%"></div></div>
+            <div class="bar-head"><strong>Miru (4-model ViT-Base @ 3.5)</strong><strong>95.6%</strong></div>
+            <div class="track"><div class="fill f-miru" style="width:95.6%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-top"><span>MiniFASNetV2 alone (used by Gaze)</span><span class="val">69.5% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-gaze" style="width: 69.5%"></div></div>
+            <div class="bar-head"><span>Single CNN at strict print threshold</span><span>51.9%</span></div>
+            <div class="track"><div class="fill f-other" style="width:51.9%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-top"><span>Glance (LIGHT 5-cue heuristics)</span><span class="val">1.8% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-glance" style="width: 2.5%"></div></div>
-          </div>
-        </div>
-
-        <div class="bar-card">
-          <h3>3D Mask Attacks Blocked</h3>
-          <div class="bar-note">CelebA-Spoof 3D masks · higher is safer</div>
-          <div class="bar-row">
-            <div class="bar-top"><strong>Miru (4-model ViT-Base)</strong><span class="val">99.6% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-miru" style="width: 99.6%"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-top"><span>MiniFASNetV2 alone (used by Gaze)</span><span class="val">79.7% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-gaze" style="width: 79.7%"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-top"><span>Glance (LIGHT 5-cue heuristics)</span><span class="val">1.7% blocked</span></div>
-            <div class="bar-track"><div class="bar-fill fill-glance" style="width: 2.5%"></div></div>
-          </div>
-        </div>
-
-        <div class="bar-card">
-          <h3>Real User Pass Rate (Low False Rejects)</h3>
-          <div class="bar-note">CelebA-Spoof genuine live faces (100% &minus; BPCER) · higher is smoother</div>
-          <div class="bar-row">
-            <div class="bar-top"><strong>Miru (4-model ViT-Base)</strong><span class="val">95.6% live pass</span></div>
-            <div class="bar-track"><div class="bar-fill fill-miru" style="width: 95.6%"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-top"><span>MiniFASNetV2 alone (at strict print thr)</span><span class="val">51.9% live pass</span></div>
-            <div class="bar-track"><div class="bar-fill fill-gaze" style="width: 51.9%"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-top"><span>Glance (lets almost everything through)</span><span class="val">97.4% live pass</span></div>
-            <div class="bar-track"><div class="bar-fill fill-glance" style="width: 97.4%"></div></div>
+            <div class="bar-head"><span>Glance (lets almost everything pass)</span><span>97.4%</span></div>
+            <div class="track"><div class="fill f-bad" style="width:97.4%"></div></div>
           </div>
         </div>
       </div>
-      <p style="margin-top: 14px; font-size: 0.82rem; color: var(--muted);">
-        *MiniFASNetV2 alone only achieves 96.1% print blocking at a threshold that falsely rejects 48.1% of real users on CelebA-Spoof, and still lets 30.5% of video replays pass on LCC-FASD. Combining MiniFASNetV2 + V1SE + <a href="https://arxiv.org/abs/2010.11929" target="_blank" rel="noopener">ViT-Base (Vision Transformer)</a> + MobileViTv2 solves both at once.
-      </p>
-    </div>
-  </section>
 
-  <section id="compare">
-    <div class="container">
-      <div class="section-eyebrow">How Miru Stacks Up</div>
-      <h2>Compared Against Other Linux Face Unlock Tools</h2>
-      <p class="section-desc">
-        Most Linux face unlock tools either assume an IR camera or rely on lightweight heuristics or tiny CNNs alone. Here is how Miru compares honestly against <a href="https://github.com/L0adn9/omaface" target="_blank" rel="noopener">omaFace</a>, Glance, Gaze, and Howdy.
-      </p>
+      <div class="live-bench-strip">
+        <div>
+          <strong>Live Logitech C922 (<code>046d:085c</code>) Benchmark:</strong> 7-model parallel pipeline verified locally on <code>/dev/video0</code> (<code>uvcvideo</code>, zero contention).
+        </div>
+        <div class="live-bench-meta">
+          <span class="bench-chip">12/12 attention pass</span>
+          <span class="bench-chip">ocec_m 0.65 ms standalone</span>
+          <span class="bench-chip">att 1.34 ms live p50</span>
+          <span class="bench-chip">PAD +10.28..+11.00</span>
+          <span class="bench-chip">3-frame pre-warm 458.7 ms</span>
+        </div>
+      </div>
+    </section>
 
-      <div class="scroll-hint" aria-hidden="true">Swipe sideways to compare &rarr;</div>
-      <div class="table-wrap">
+    <section id="compare">
+      <div class="sec-center">
+        <div class="kicker">How it compares</div>
+        <h2>Built specifically for everyday webcams</h2>
+        <p class="sec-sub">If your laptop has an IR camera, great tools already exist. Miru was built for the millions of Linux laptops and desktops with standard RGB webcams—compare against both Omarchy plugins and broader Linux unlockers.</p>
+      </div>
+
+      <div class="cmp-controls">
+        <div class="tabs" role="tablist" aria-label="Comparison category">
+          <button class="tab cmp-tab active" role="tab" aria-selected="true" onclick="setCompareTab('omarchy', this)">Omarchy Ecosystem</button>
+          <button class="tab cmp-tab" role="tab" aria-selected="false" onclick="setCompareTab('linux', this)">General Linux</button>
+        </div>
+      </div>
+
+      <div id="cmp-omarchy" class="table-card">
         <table>
           <thead>
             <tr>
-              <th>Capability</th>
-              <th class="col-miru">Miru (見る)</th>
-              <th>omaFace</th>
+              <th>What matters</th>
+              <th class="hi">Miru (見る)</th>
               <th>Glance</th>
-              <th>Gaze</th>
-              <th>Howdy</th>
+              <th>omaFace</th>
+              <th>Omafaze</th>
+              <th>Facelock</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>Blocks phone photos &amp; videos (RGB)</strong></td>
-              <td class="col-miru"><span class="tag-yes">Yes — blocked live</span><span class="cell-sub">4-model ViT-Base ensemble (&lt;20% APCER on all classes)</span></td>
-              <td><span class="tag-warn">Partial (RGB)</span><span class="cell-sub">MiniFASNetV2 + V1SE only; no ViT; strong when using IR</span></td>
-              <td><span class="tag-no">No — unlocked on both</span><span class="cell-sub">96.7–98.7% still spoof pass rate in benchmarks</span></td>
-              <td><span class="tag-warn">Partial</span><span class="cell-sub">MiniFASNetV2 alone (30.5% video replay pass on LCC)</span></td>
-              <td><span class="tag-no">No</span><span class="cell-sub">No RGB anti-spoofing; relies on IR hardware</span></td>
+              <td><strong>Stops phone photos &amp; videos (RGB)</strong></td>
+              <td class="hi"><span class="yes">Yes — tested live</span><span class="sub">4-model ViT-Base ensemble (&lt;20% APCER)</span></td>
+              <td><span class="no">No</span><span class="sub">Photos &amp; videos unlocked it</span></td>
+              <td><span class="mid">Partial on RGB</span><span class="sub">2× MiniFASNet; best with IR</span></td>
+              <td><span class="mid">Partial on RGB</span><span class="sub">2× MiniFASNet; best with IR</span></td>
+              <td><span class="mid">Unbenchmarked</span><span class="sub">Lightweight ONNX liveness</span></td>
             </tr>
             <tr>
-              <td><strong>Wrong-person limit (&le; 1 in 50,000)</strong></td>
-              <td class="col-miru"><span class="tag-yes">Verified on 3 datasets</span><span class="cell-sub">ArcFace w600k_r50 + multi-angle centroid (500k pairs)</span></td>
-              <td><span class="tag-warn">Lightweight SFace</span><span class="cell-sub">YuNet + SFace (~38 MB); LFW sanity check only</span></td>
-              <td><span class="tag-no">Fails on LFW &amp; AgeDB</span><span class="cell-sub">w600k_mbf single-template @ 0.36</span></td>
-              <td><span class="tag-yes">Strong (ArcFace)</span><span class="cell-sub">No published 500k-pair FAR benchmark</span></td>
-              <td><span class="tag-no">Legacy dlib</span><span class="cell-sub">Higher false-accept &amp; lighting variance</span></td>
+              <td><strong>Eyes-open &amp; attention gate</strong></td>
+              <td class="hi"><span class="yes">Yes — RGB + blink-safe</span><span class="sub">1.7 MB <code>ocec_m</code> + 5-landmark pose; toggleable</span></td>
+              <td><span class="mid">Yaw/blink heuristic</span><span class="sub">Only in slow HEAVY mode</span></td>
+              <td><span class="yes">Yes</span><span class="sub">Gaze / eyes-open check</span></td>
+              <td><span class="mid">Optional</span></td>
+              <td><span class="no">No</span></td>
             </tr>
             <tr>
-              <td><strong>No IR camera required</strong></td>
-              <td class="col-miru"><span class="tag-yes">Built for RGB webcams</span><span class="cell-sub">Framework, ThinkPad, Ultrabooks</span></td>
-              <td><span class="tag-warn">IR-first, RGB fallback</span><span class="cell-sub">Great IR + eyes-open/gaze attention</span></td>
-              <td><span class="tag-yes">RGB webcams</span></td>
-              <td><span class="tag-warn">Best with IR</span><span class="cell-sub">RGB relies on single MiniFASNetV2</span></td>
-              <td><span class="tag-no">IR strongly required</span></td>
+              <td><strong>Works without an IR camera</strong></td>
+              <td class="hi"><span class="yes">Built for RGB</span><span class="sub">Framework, MacBooks, Logitech USB cams</span></td>
+              <td><span class="yes">Yes (RGB)</span></td>
+              <td><span class="mid">IR-first, RGB fallback</span></td>
+              <td><span class="mid">IR-first, RGB fallback</span></td>
+              <td><span class="mid">IR / RGB</span></td>
+            </tr>
+            <tr>
+              <td><strong>Wrong-person limit (≤1 in 50k)</strong></td>
+              <td class="hi"><span class="yes">Verified (3 datasets)</span><span class="sub">ArcFace r50 + K=5 centroid</span></td>
+              <td><span class="no">Fails LFW &amp; AgeDB</span><span class="sub">w600k_mbf @ 0.36</span></td>
+              <td><span class="mid">Lightweight SFace</span><span class="sub">No 500k-pair FAR suite</span></td>
+              <td><span class="mid">Lightweight SFace</span><span class="sub">No 500k-pair FAR suite</span></td>
+              <td><span class="mid">Unpublished</span><span class="sub">No 500k-pair FAR suite</span></td>
             </tr>
             <tr>
               <td><strong>Ready right after reboot</strong></td>
-              <td class="col-miru"><span class="tag-yes">Yes (zero arming)</span><span class="cell-sub">Root 0400 ChaCha20-Poly1305 key</span></td>
-              <td><span class="tag-yes">Yes</span><span class="cell-sub">Root-owned templates; ask-first for sudo/polkit</span></td>
-              <td><span class="tag-no">Requires passphrase arm</span><span class="cell-sub">Or plaintext passphrase on disk</span></td>
-              <td><span class="tag-yes">Yes (TPM-sealed)</span></td>
-              <td><span class="tag-yes">Yes</span></td>
+              <td class="hi"><span class="yes">Yes — zero arming</span><span class="sub">Root ChaCha20-Poly1305 key</span></td>
+              <td><span class="no">Needs passphrase arm</span></td>
+              <td><span class="yes">Yes</span></td>
+              <td><span class="yes">Yes (TPM 2.0)</span></td>
+              <td><span class="yes">Yes</span></td>
             </tr>
             <tr>
               <td><strong>Virtual webcam protection</strong></td>
-              <td class="col-miru"><span class="tag-yes">USB sysfs pinned</span><span class="cell-sub">Explicitly rejects v4l2loopback</span></td>
-              <td><span class="tag-warn">Device path config</span><span class="cell-sub">Auto-picks IR/webcam; not USB-serial pinned</span></td>
-              <td><span class="tag-no">Not pinned</span></td>
-              <td><span class="tag-warn">Not documented</span></td>
-              <td><span class="tag-no">Not pinned</span></td>
+              <td class="hi"><span class="yes">USB sysfs pinned</span><span class="sub">Blocks v4l2loopback</span></td>
+              <td><span class="no">Not pinned</span></td>
+              <td><span class="mid">Device path only</span></td>
+              <td><span class="mid">Device path only</span></td>
+              <td><span class="no">Not pinned</span></td>
             </tr>
             <tr>
-              <td><strong>Distro &amp; lock screen support</strong></td>
-              <td class="col-miru"><span class="tag-yes">Any Linux PAM</span><span class="cell-sub">Omarchy, Hyprland, Sway, GDM, SDDM, KDE — never patches lock UI</span></td>
-              <td><span class="tag-warn">Omarchy 4 only</span><span class="cell-sub">Patches omarchy.lock &amp; polkit; includes SDDM &amp; sudo</span></td>
-              <td><span class="tag-yes">Linux PAM</span><span class="cell-sub">+ optional Omarchy bar plugin</span></td>
-              <td><span class="tag-yes">Linux PAM</span></td>
-              <td><span class="tag-yes">Linux PAM</span></td>
-            </tr>
-            <tr>
-              <td><strong>Runtime &amp; footprint</strong></td>
-              <td class="col-miru"><span class="tag-yes">Rust daemon + Qt 6 GUI</span><span class="cell-sub">Warm ONNX Runtime (~0 W idle)</span></td>
-              <td>C++ + OpenCV DNN<span class="cell-sub">Socket-activated (0 MB idle RAM)</span></td>
-              <td>Python + PySide6 venv</td>
-              <td>Rust + GTK4</td>
-              <td>Python + OpenCV + dlib</td>
-            </tr>
-            <tr>
-              <td><strong>Published reproducible benchmarks</strong></td>
-              <td class="col-miru"><span class="tag-yes">Full suite in repo</span><span class="cell-sub">500k FAR + ISO 30107-3 + 50 red-team probes</span></td>
-              <td><span class="tag-no">None</span><span class="cell-sub">Self-reported single-room notes</span></td>
-              <td><span class="tag-no">None</span></td>
-              <td><span class="tag-no">None</span></td>
-              <td><span class="tag-no">None</span></td>
+              <td><strong>Packaging &amp; desktop scope</strong></td>
+              <td class="hi"><span class="yes">Prebuilt <code>miru-bin</code> + Rust</span><span class="sub">Any PAM + optional Omarchy bar widget</span></td>
+              <td>Python + PAM<span class="sub">+ Omarchy bar widget</span></td>
+              <td>C++ / OpenCV<span class="sub">Omarchy 4 only</span></td>
+              <td>Rust / ONNX<span class="sub">Omarchy 4 only</span></td>
+              <td>Rust / ONNX<span class="sub">Omarchy lock / HUD plugins</span></td>
             </tr>
           </tbody>
         </table>
       </div>
-    </div>
-  </section>
 
-  <section id="security">
-    <div class="container">
-      <div class="section-eyebrow">Defense In Depth</div>
-      <h2>Engineered Like a Security Daemon</h2>
-      <p class="section-desc">
-        Miru splits into two clean pieces: a hardened root daemon that works with any Linux PAM lock screen, and an optional Omarchy bar plugin for 1-click pause, test, and enrollment.
-      </p>
-
-      <div class="features-grid">
-        <div class="feat-card">
-          <h3>4-Model ViT Anti-Spoofing</h3>
-          <p>Runs MiniFASNetV2, MiniFASNetV1SE, MobileViTv2, and a <a href="https://arxiv.org/abs/2010.11929" target="_blank" rel="noopener">Vision Transformer (ViT-Base)</a> in parallel—catching fine screen moiré, flat paper texture, and mask edges across the whole frame.</p>
-        </div>
-        <div class="feat-card">
-          <h3>Hardware-Pinned Camera</h3>
-          <p>Auto-pins your physical webcam's USB vendor ID, product ID, and serial from sysfs during install and refuses <code>v4l2loopback</code> virtual cameras so an attacker can't inject recorded video.</p>
-        </div>
-        <div class="feat-card">
-          <h3>Zero Network · Strict Sandbox</h3>
-          <p><code>mirud</code> runs under systemd with <code>RestrictAddressFamilies=AF_UNIX</code>, <code>ProtectSystem=strict</code>, <code>ProtectHome=true</code>, <code>SO_PEERCRED</code> socket checks, and 5-strike 300 s lockout.</p>
-        </div>
-        <div class="feat-card">
-          <h3>Encrypted Templates &amp; Verified Weights</h3>
-          <p>Face embeddings are encrypted at rest with ChaCha20-Poly1305 bound to username and model hash. Every ONNX model and runtime library is SHA-256 verified before loading. Zero camera frames are ever written to disk.</p>
-        </div>
-        <div class="feat-card">
-          <h3>6-Second Guided Onboarding</h3>
-          <p>Native Qt 6 <code>miru-enroll</code> app with a Pixel-inspired radial hatch ring, orbiting directional arrow, automatic laptop-lid pitch calibration, and live Omarchy theme colors.</p>
-        </div>
-        <div class="feat-card">
-          <h3>1-Click Pause &amp; PAM Wiring</h3>
-          <p>Pause/resume face unlock instantly with <code>miru pause</code> (no sudo) or by clicking the eye icon in <a href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">omarchy-miru</a>. Auto-detects if an OS update overwrote PAM and re-wires it in one click.</p>
-        </div>
+      <div id="cmp-linux" class="table-card" style="display:none;">
+        <table>
+          <thead>
+            <tr>
+              <th>What matters</th>
+              <th class="hi">Miru (見る)</th>
+              <th>Howdy</th>
+              <th>Gaze</th>
+              <th>Glance</th>
+              <th>Facelock</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Stops phone photos &amp; videos (RGB)</strong></td>
+              <td class="hi"><span class="yes">Yes — tested live</span><span class="sub">4-model ViT-Base ensemble (&lt;20% APCER)</span></td>
+              <td><span class="no">No</span><span class="sub">No RGB anti-spoofing</span></td>
+              <td><span class="mid">Partial</span><span class="sub">MiniFASNetV2 alone (30.5% LCC replay pass)</span></td>
+              <td><span class="no">No</span><span class="sub">96.7–98.7% still spoof pass</span></td>
+              <td><span class="mid">Unbenchmarked</span><span class="sub">No published ISO 30107-3 test</span></td>
+            </tr>
+            <tr>
+              <td><strong>Eyes-open &amp; attention gate</strong></td>
+              <td class="hi"><span class="yes">Yes — RGB + blink-safe</span><span class="sub">1.7 MB <code>ocec_m</code> + 5-landmark pose; toggleable</span></td>
+              <td><span class="no">No</span></td>
+              <td><span class="no">No</span></td>
+              <td><span class="mid">Yaw/blink heuristic</span><span class="sub">Only in slow HEAVY mode</span></td>
+              <td><span class="no">No</span></td>
+            </tr>
+            <tr>
+              <td><strong>Works without an IR camera</strong></td>
+              <td class="hi"><span class="yes">Built for RGB</span><span class="sub">Framework, MacBooks, Logitech USB cams</span></td>
+              <td><span class="no">IR required</span><span class="sub">Photos unlock on RGB</span></td>
+              <td><span class="mid">Best with IR</span><span class="sub">Single CNN on RGB</span></td>
+              <td><span class="yes">Yes (RGB)</span></td>
+              <td><span class="mid">IR / RGB</span></td>
+            </tr>
+            <tr>
+              <td><strong>Wrong-person limit (≤1 in 50k)</strong></td>
+              <td class="hi"><span class="yes">Verified (3 datasets)</span><span class="sub">500k pairs · 0 FA on LFW</span></td>
+              <td><span class="no">Legacy dlib</span><span class="sub">Higher lighting variance</span></td>
+              <td><span class="yes">Strong (ArcFace)</span><span class="sub">No published 500k FAR test</span></td>
+              <td><span class="no">Fails LFW &amp; AgeDB</span><span class="sub">w600k_mbf @ 0.36</span></td>
+              <td><span class="mid">Unpublished</span></td>
+            </tr>
+            <tr>
+              <td><strong>Ready right after reboot</strong></td>
+              <td class="hi"><span class="yes">Yes — zero arming</span></td>
+              <td><span class="yes">Yes</span></td>
+              <td><span class="yes">Yes (TPM-sealed)</span></td>
+              <td><span class="no">Needs passphrase arm</span></td>
+              <td><span class="yes">Yes</span></td>
+            </tr>
+            <tr>
+              <td><strong>Install &amp; lock-screen support</strong></td>
+              <td class="hi"><span class="yes">1-line <code>miru-bin</code> + Any PAM</span><span class="sub">Arch <code>.pkg.tar.zst</code> · Hyprlock, Swaylock, GDM, SDDM, KDE, Omarchy</span></td>
+              <td>Distro pkgs + PAM</td>
+              <td>Cargo / source + PAM</td>
+              <td>Python + PAM</td>
+              <td>Source + PAM</td>
+            </tr>
+            <tr>
+              <td><strong>Published reproducible benchmarks</strong></td>
+              <td class="hi"><span class="yes">Full suite in repo</span><span class="sub">500k FAR + ISO 30107-3 + live C922/Framework</span></td>
+              <td><span class="no">None</span></td>
+              <td><span class="no">None</span></td>
+              <td><span class="no">None</span></td>
+              <td><span class="no">None</span></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section id="install">
-    <div class="container">
-      <div class="section-eyebrow">Quick Start</div>
-      <h2>Install in Minutes — Zero Model Guesswork</h2>
-      <p class="section-desc">
-        One vetted default model pack (<code>ViT-Base</code> PAD + <code>ArcFace w600k_r50</code> + <code>SCRFD</code>) is downloaded and SHA-256 verified automatically during install—no PyTorch needed.
-      </p>
-
-      <div class="tabs" role="tablist">
-        <button class="tab-btn active" data-tab="linux" role="tab" aria-selected="true">Pure Linux (Any Distro / PAM)</button>
-        <button class="tab-btn" data-tab="omarchy" role="tab" aria-selected="false">Omarchy + Bar Plugin</button>
+    <section id="install">
+      <div class="sec-center">
+        <div class="kicker">Get started</div>
+        <h2>Ready in minutes</h2>
+        <p class="sec-sub">Install the prebuilt SHA-256-verified <code>miru-bin</code> Arch package in one line, or build from source for Hyprlock, Swaylock, GDM, SDDM, and KDE.</p>
       </div>
 
-      <div id="tab-linux" class="code-box">
-        <button class="copy-btn" data-copy="code-linux">Copy</button>
-        <pre id="code-linux"><span class="code-comment"># 1. Clone and build Rust daemon + Qt 6 onboarding app</span>
-git clone https://github.com/Blizl/miru &amp;&amp; cd miru
-cargo build --release --workspace
-cmake -S onboarding -B onboarding/build -DCMAKE_BUILD_TYPE=Release
-cmake --build onboarding/build -j"$(nproc)"
-
-<span class="code-comment"># 2. Install (auto-fetches verified models, pins USB webcam, wires PAM)</span>
-<span class="code-comment">#    Auto-detects hyprlock, swaylock, gdm-password, sddm, kde, or omarchy-lock-password</span>
-sudo ./packaging/install.sh --no-build --user "$USER"
-
-<span class="code-comment"># 3. Enroll your face and verify live</span>
+      <div class="install-card">
+        <div class="tabs" role="tablist" aria-label="Install method">
+          <button class="tab install-tab active" role="tab" aria-selected="true" onclick="setTab('arch', this)">Arch / Omarchy (1-Line)</button>
+          <button class="tab install-tab" role="tab" aria-selected="false" onclick="setTab('omarchy', this)">Omarchy Bar Widget</button>
+          <button class="tab install-tab" role="tab" aria-selected="false" onclick="setTab('linux', this)">Build from Source</button>
+        </div>
+        <div id="code-arch" class="code">
+          <button class="copy" type="button" onclick="copyCode('pre-arch', this)">Copy</button>
+<pre id="pre-arch"><span class="c"># Downloads SHA-256-verified miru-bin .pkg.tar.zst, fetches the 7 ONNX models,</span>
+<span class="c"># pins your USB webcam, enables mirud.service, and wires PAM automatically</span>
+curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
-miru status
-miru verify --user "$USER"</pre>
-      </div>
 
-      <div id="tab-omarchy" class="code-box" style="display: none;">
-        <button class="copy-btn" data-copy="code-omarchy">Copy</button>
-        <pre id="code-omarchy"><span class="code-comment"># 1. Install the Miru core engine first (wires omarchy-lock-password automatically)</span>
-git clone https://github.com/Blizl/miru &amp;&amp; cd miru
-cargo build --release --workspace
-cmake -S onboarding -B onboarding/build -DCMAKE_BUILD_TYPE=Release
-cmake --build onboarding/build -j"$(nproc)"
-sudo ./packaging/install.sh --no-build --user "$USER"
+<span class="c"># Optional: toggle eyes-open attention gate or launch ui.sock scan indicator</span>
+miru attention on --user "$USER"</pre>
+        </div>
+        <div id="code-omarchy" class="code" style="display:none;">
+          <button class="copy" type="button" onclick="copyCode('pre-omarchy', this)">Copy</button>
+<pre id="pre-omarchy"><span class="c"># 1. Install Miru engine (1-line prebuilt Arch package)</span>
+curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
 
-<span class="code-comment"># 2. Add the optional native Omarchy bar plugin (eye icon + pause + wire lock screen)</span>
+<span class="c"># 2. Add the native Omarchy bar widget (or 1-click from Omarchy Marketplace)</span>
 git clone https://github.com/Blizl/omarchy-miru ~/.config/omarchy/plugins/io.github.blizl.miru
-omarchy plugin validate ~/.config/omarchy/plugins/io.github.blizl.miru
 omarchy bar put io.github.blizl.miru --section right</pre>
-      </div>
+        </div>
+        <div id="code-linux" class="code" style="display:none;">
+          <button class="copy" type="button" onclick="copyCode('pre-linux', this)">Copy</button>
+<pre id="pre-linux"><span class="c"># Build Miru daemon &amp; guided Qt 6 enrollment app</span>
+git clone https://github.com/Blizl/miru &amp;&amp; cd miru
+cargo build --release --workspace
+cmake -S onboarding -B onboarding/build -DCMAKE_BUILD_TYPE=Release
+cmake --build onboarding/build -j"$(nproc)"
 
-      <div class="honest-note">
-        <strong>Honest Security Note:</strong> Miru is engineered to <strong>Android Class 2 (Weak)</strong> standards on standard RGB laptop webcams—massively stronger than heuristic RGB unlockers, while still not a replacement for IR depth hardware (Apple TrueDepth / Class 3). Use Miru for fast, convenient <strong>lock-screen unlock</strong>, and keep your fingerprint or password for <code>sudo</code>, SSH keys, and password managers.
+<span class="c"># Install 7 verified models, pin webcam, wire PAM automatically</span>
+<span class="c"># (Add --with-lock-indicator for the opt-in ui.sock QML scan pill)</span>
+sudo ./packaging/install.sh --no-build --user "$USER"
+miru-enroll --user "$USER"</pre>
+        </div>
+        <div class="honest">
+          <strong>An honest note on security:</strong> Miru is engineered to Android Class 2 standards for standard RGB webcams—dramatically safer than heuristic unlockers, while still not a 3D infrared scanner. Use it for effortless <strong>lock-screen unlock</strong>, and keep your password or fingerprint for <code>sudo</code> and password managers.
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <footer>
-    <div class="container footer-inner">
-      <div>
-        <strong style="color: var(--bright);">Miru (見る)</strong> · MIT License ·
-        <a href="https://github.com/Blizl/miru/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Model &amp; Third-Party Notices</a>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">Core Repo</a>
-        <a href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy Plugin</a>
-        <a href="https://github.com/Blizl/miru/releases/tag/models-v1" target="_blank" rel="noopener">Model Pack (v1)</a>
-        <a href="https://arxiv.org/abs/2010.11929" target="_blank" rel="noopener">ViT Paper (arXiv)</a>
-      </div>
-    </div>
-  </footer>
+    <footer>
+      <strong>Miru (見る)</strong> · MIT License ·
+      <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/Blizl/miru/releases/latest" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/Blizl/miru/releases/tag/models-v1" target="_blank" rel="noopener">Model Pack</a>
+      <a href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy Plugin</a>
+      <a href="https://github.com/Blizl/miru/blob/main/benchmarks/SELECTION.md" target="_blank" rel="noopener">Benchmarks</a>
+      <a href="https://github.com/Blizl/miru/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Third-Party Notices</a>
+    </footer>
+  </main>
 
   <script>
     const navToggle = document.getElementById('nav-toggle');
@@ -1347,33 +767,63 @@ omarchy bar put io.github.blizl.miru --section right</pre>
     });
 
     window.addEventListener('resize', () => {
-      if (window.innerWidth > 760) setMenuOpen(false);
+      if (window.innerWidth > 860) setMenuOpen(false);
     });
 
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach(b => {
-          b.classList.remove('active');
-          b.setAttribute('aria-selected', 'false');
-        });
-        btn.classList.add('active');
-        btn.setAttribute('aria-selected', 'true');
-        const target = btn.dataset.tab;
-        document.getElementById('tab-linux').style.display = target === 'linux' ? 'block' : 'none';
-        document.getElementById('tab-omarchy').style.display = target === 'omarchy' ? 'block' : 'none';
+    function setCompareTab(name, btn) {
+      document.querySelectorAll('.cmp-tab').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
       });
-    });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      document.getElementById('cmp-omarchy').style.display = name === 'omarchy' ? 'block' : 'none';
+      document.getElementById('cmp-linux').style.display = name === 'linux' ? 'block' : 'none';
+    }
 
-    document.querySelectorAll('.copy-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const el = document.getElementById(btn.dataset.copy);
-        navigator.clipboard.writeText(el.innerText).then(() => {
-          const orig = btn.textContent;
-          btn.textContent = 'Copied!';
-          setTimeout(() => { btn.textContent = orig; }, 1400);
-        });
+    function setTab(name, btn) {
+      document.querySelectorAll('.install-tab').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
       });
-    });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      document.getElementById('code-arch').style.display = name === 'arch' ? 'block' : 'none';
+      document.getElementById('code-omarchy').style.display = name === 'omarchy' ? 'block' : 'none';
+      document.getElementById('code-linux').style.display = name === 'linux' ? 'block' : 'none';
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+
+    function copyCode(id, btn) {
+      const text = document.getElementById(id).innerText;
+      const done = () => {
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => {
+          fallbackCopy(text);
+          done();
+        });
+      } else {
+        fallbackCopy(text);
+        done();
+      }
+    }
   </script>
 </body>
 </html>

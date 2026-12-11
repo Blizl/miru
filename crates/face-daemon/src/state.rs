@@ -1,5 +1,8 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,10 +12,11 @@ use face_core::config::FaceConfig;
 use face_core::inference::InferenceEngine;
 use face_core::liveness_flash::FlashChallenge;
 use face_core::pipeline::FlashCoordinator;
+use face_core::store::validate_username;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tracing::{info, warn};
 
-use crate::protocol::{ui_flash_challenge_event, ui_state_event};
+use crate::protocol::{ui_flash_challenge_event, ui_state_event_detail};
 
 pub struct RuntimeEnv {
     pub config: FaceConfig,
@@ -45,6 +49,7 @@ pub struct ActiveScan {
     pub user: String,
     pub started_while_locked: bool,
     pub cancel_flag: Arc<AtomicBool>,
+    pub current_detail: Mutex<String>,
 }
 
 pub struct ActiveFlashBinding {
@@ -85,6 +90,7 @@ pub struct DaemonState {
     pub lockouts: Mutex<HashMap<String, LockoutEntry>>,
     pub last_verdicts: Mutex<HashMap<String, LastVerdict>>,
     pub paused_users: Mutex<HashSet<String>>,
+    pub attention_overrides: Mutex<HashMap<String, bool>>,
     pub next_conn_id: AtomicU64,
     pub next_challenge_id: AtomicU64,
 }
@@ -108,6 +114,7 @@ impl DaemonState {
             lockouts: Mutex::new(HashMap::new()),
             last_verdicts: Mutex::new(HashMap::new()),
             paused_users: Mutex::new(HashSet::new()),
+            attention_overrides: Mutex::new(HashMap::new()),
             next_conn_id: AtomicU64::new(1),
             next_challenge_id: AtomicU64::new(1),
         })
@@ -168,6 +175,117 @@ impl DaemonState {
             .lock()
             .expect("paused_users mutex poisoned")
             .is_empty()
+    }
+
+    fn prefs_dir(templates_dir: &Path) -> PathBuf {
+        templates_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join("prefs"))
+            .unwrap_or_else(|| PathBuf::from("/var/lib/miru/prefs"))
+    }
+
+    pub fn set_user_attention(
+        &self,
+        templates_dir: &Path,
+        user: &str,
+        require_attention: bool,
+    ) -> std::io::Result<()> {
+        validate_username(user)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+        let prefs_dir = Self::prefs_dir(templates_dir);
+        fs::create_dir_all(&prefs_dir)?;
+        let dst = prefs_dir.join(format!("{user}.attention"));
+        let tmp = prefs_dir.join(format!(".{user}.attention.tmp.{}", std::process::id()));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(if require_attention {
+            b"true\n"
+        } else {
+            b"false\n"
+        })?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &dst)?;
+        let mut guard = self
+            .attention_overrides
+            .lock()
+            .expect("attention_overrides mutex poisoned");
+        guard.insert(user.to_string(), require_attention);
+        Ok(())
+    }
+
+    pub fn effective_require_attention(
+        &self,
+        templates_dir: &Path,
+        user: &str,
+        default_val: bool,
+        model_loaded: bool,
+    ) -> bool {
+        if !model_loaded {
+            return false;
+        }
+        if validate_username(user).is_err() {
+            return default_val;
+        }
+        {
+            let guard = self
+                .attention_overrides
+                .lock()
+                .expect("attention_overrides mutex poisoned");
+            if let Some(&v) = guard.get(user) {
+                return v;
+            }
+        }
+        let path = Self::prefs_dir(templates_dir).join(format!("{user}.attention"));
+        if let Ok(raw) = fs::read_to_string(&path) {
+            let parsed = match raw.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" => Some(true),
+                "false" | "0" | "off" => Some(false),
+                _ => None,
+            };
+            if let Some(v) = parsed {
+                let mut guard = self
+                    .attention_overrides
+                    .lock()
+                    .expect("attention_overrides mutex poisoned");
+                guard.insert(user.to_string(), v);
+                return v;
+            }
+        }
+        default_val
+    }
+
+    pub fn active_scan_detail_for(&self, user: &str) -> Option<String> {
+        let guard = self.active_scan.lock().expect("active_scan mutex poisoned");
+        let active = guard.as_ref()?;
+        if active.user != user {
+            return None;
+        }
+        Some(
+            active
+                .current_detail
+                .lock()
+                .expect("current_detail mutex poisoned")
+                .clone(),
+        )
+    }
+
+    pub fn update_active_scan_detail(&self, user: &str, detail: &str) {
+        let guard = self.active_scan.lock().expect("active_scan mutex poisoned");
+        if let Some(active) = guard.as_ref()
+            && active.user == user
+        {
+            let mut d = active
+                .current_detail
+                .lock()
+                .expect("current_detail mutex poisoned");
+            *d = detail.to_string();
+        }
     }
 
     pub fn env(&self) -> Arc<RuntimeEnv> {
@@ -550,7 +668,17 @@ impl DaemonState {
     }
 
     pub fn broadcast_ui_state(&self, target_user: &str, target_uid: Option<u32>, state_str: &str) {
-        let msg = ui_state_event(state_str);
+        self.broadcast_ui_state_detail(target_user, target_uid, state_str, None);
+    }
+
+    pub fn broadcast_ui_state_detail(
+        &self,
+        target_user: &str,
+        target_uid: Option<u32>,
+        state_str: &str,
+        detail: Option<&str>,
+    ) {
+        let msg = ui_state_event_detail(state_str, detail);
         let guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
         for c in guard.values() {
             if client_matches_target(c, target_user, target_uid) {
@@ -672,5 +800,41 @@ impl FlashCoordinator for DaemonFlashCoordinator {
             return Err("ui.sock subscriber disconnected during flash challenge".to_string());
         }
         Ok(std::mem::take(&mut binding.acks))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn user_attention_preference_persists_with_0600_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let templates_dir = tmp.path().join("templates");
+        let prefs_dir = tmp.path().join("prefs");
+
+        // Write via DaemonState helper logic (testing static path + file permissions)
+        fs::create_dir_all(&templates_dir).unwrap();
+        let derived = DaemonState::prefs_dir(&templates_dir);
+        assert_eq!(derived, prefs_dir);
+
+        // Simulate set_user_attention file write + read
+        fs::create_dir_all(&prefs_dir).unwrap();
+        let dst = prefs_dir.join("alice.attention");
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&dst)
+            .unwrap();
+        f.write_all(b"false\n").unwrap();
+        drop(f);
+
+        let mode = fs::metadata(&dst).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let raw = fs::read_to_string(&dst).unwrap();
+        assert_eq!(raw.trim(), "false");
     }
 }

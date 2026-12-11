@@ -16,7 +16,8 @@ use clap::Parser;
 use face_core::config::{FaceConfig, FlashMode};
 use face_core::inference::InferenceEngine;
 use face_core::pipeline::{
-    FlashCoordinator, ScanDecision, capture_enrollment_embeddings, run_verification_scan,
+    FlashCoordinator, ScanDecision, ScanProgress, capture_enrollment_embeddings,
+    run_verification_scan,
 };
 use face_core::store::{
     StoreError, build_enrolled_template, delete_template, list_enrolled_users, load_master_key,
@@ -30,8 +31,8 @@ use tracing::{error, info, warn};
 use peercred::{PeerCred, get_peer_cred, is_ui_peer_allowed, passwd_uid};
 use protocol::{
     AuthFailurePayload, AuthPayload, AuthSuccessPayload, DisplayReadyPayload, EnrollPayload,
-    FlashAckPayload, LockStatePayload, PrewarmPayload, SkipNextAuthPayload, SocketRequest,
-    UserPayload, error_json, ok_json,
+    FlashAckPayload, LockStatePayload, PrewarmPayload, SetAttentionPayload, SkipNextAuthPayload,
+    SocketRequest, UserPayload, error_json, ok_json, ui_state_event_detail,
 };
 use state::{ActiveScan, DaemonFlashCoordinator, DaemonState, RuntimeEnv};
 
@@ -389,13 +390,26 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let (visible_users, last_verdict, paused) = if cred.uid == 0 {
+        let model_loaded = env.engine.has_attention_model();
+        let default_att = env.config.recognition.require_attention;
+        let (visible_users, last_verdict, paused, require_attention) = if cred.uid == 0 {
             let lv = req_user.as_deref().and_then(|u| state.last_verdict_for(u));
             let p = req_user
                 .as_deref()
                 .map(|u| state.is_user_paused(u))
                 .unwrap_or_else(|| state.any_user_paused());
-            (all_enrolled, lv, p)
+            let att = req_user
+                .as_deref()
+                .map(|u| {
+                    state.effective_require_attention(
+                        &env.config.paths.templates_dir,
+                        u,
+                        default_att,
+                        model_loaded,
+                    )
+                })
+                .unwrap_or(default_att && model_loaded);
+            (all_enrolled, lv, p, att)
         } else {
             let own_users: Vec<String> = all_enrolled
                 .into_iter()
@@ -407,7 +421,17 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 .or_else(|| own_users.first().map(|s| s.as_str()));
             let lv = own_name.and_then(|u| state.last_verdict_for(u));
             let p = own_name.map(|u| state.is_user_paused(u)).unwrap_or(false);
-            (own_users, lv, p)
+            let att = own_name
+                .map(|u| {
+                    state.effective_require_attention(
+                        &env.config.paths.templates_dir,
+                        u,
+                        default_att,
+                        model_loaded,
+                    )
+                })
+                .unwrap_or(default_att && model_loaded);
+            (own_users, lv, p, att)
         };
 
         let resp = ok_json(serde_json::json!({
@@ -416,6 +440,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "display_ready": state.any_display_ready(),
             "enrolled_users": visible_users,
             "paused": paused,
+            "require_attention": require_attention,
+            "attention_model_loaded": model_loaded,
             "prewarm_enabled": env.config.prewarm.enabled,
             "prewarm_ttl_ms": env.config.prewarm.ttl_ms,
             "flash_mode": env.config.flash.mode,
@@ -425,6 +451,59 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "device": env.config.security.device,
             "pam": detect_pam_status(),
             "last_verdict": last_verdict,
+        }));
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    if req.verb == "set_attention" {
+        let payload: SetAttentionPayload = match serde_json::from_value(req.payload) {
+            Ok(p) => p,
+            Err(_) => {
+                write_line_and_flush(&mut stream, &error_json("invalid_payload")).await;
+                return;
+            }
+        };
+        if validate_username(&payload.user).is_err() {
+            write_line_and_flush(&mut stream, &error_json("invalid_username")).await;
+            return;
+        }
+        let allowed = cred.uid == 0 || passwd_uid(&payload.user) == Some(cred.uid);
+        if !allowed {
+            warn!(
+                peer_uid = cred.uid,
+                target_user = %payload.user,
+                "auth.sock set_attention permission_denied"
+            );
+            write_line_and_flush(&mut stream, &error_json("permission_denied")).await;
+            return;
+        }
+        let env = state.env();
+        if payload.require_attention && !env.engine.has_attention_model() {
+            write_line_and_flush(&mut stream, &error_json("attention_model_unavailable")).await;
+            return;
+        }
+        if let Err(e) = state.set_user_attention(
+            &env.config.paths.templates_dir,
+            &payload.user,
+            payload.require_attention,
+        ) {
+            error!(
+                user = %payload.user,
+                error = %e,
+                "failed to persist per-user attention preference"
+            );
+            write_line_and_flush(&mut stream, &error_json("io_error")).await;
+            return;
+        }
+        info!(
+            user = %payload.user,
+            require_attention = payload.require_attention,
+            "updated per-user attention preference"
+        );
+        let resp = ok_json(serde_json::json!({
+            "user": payload.user,
+            "require_attention": payload.require_attention,
         }));
         write_line_and_flush(&mut stream, &resp).await;
         return;
@@ -758,17 +837,26 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             user: payload.user.clone(),
             started_while_locked: state.is_locked(),
             cancel_flag: cancel_flag.clone(),
+            current_detail: std::sync::Mutex::new("verifying".to_string()),
         });
     }
     let _cleanup = ScanCleanupGuard {
         state: state.clone(),
     };
 
-    state.broadcast_ui_state(&payload.user, target_uid, "scanning");
+    state.broadcast_ui_state_detail(&payload.user, target_uid, "scanning", Some("verifying"));
 
+    let effective_require_attention = state.effective_require_attention(
+        &env.config.paths.templates_dir,
+        &payload.user,
+        env.config.recognition.require_attention,
+        env.engine.has_attention_model(),
+    );
     let challenge_id = state.next_challenge_id.fetch_add(1, Ordering::Relaxed);
     let flash_active = flash_conn_id.is_some();
     let state_clone = state.clone();
+    let state_progress = state.clone();
+    let user_progress = payload.user.clone();
     let env_clone = env.clone();
     let cancel_clone = cancel_flag.clone();
 
@@ -781,6 +869,16 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             Some(c) => Some(c),
             None => None,
         };
+        let mut progress_cb = |prog: ScanProgress| {
+            let detail = prog.detail_str();
+            state_progress.update_active_scan_detail(&user_progress, detail);
+            state_progress.broadcast_ui_state_detail(
+                &user_progress,
+                target_uid,
+                "scanning",
+                Some(detail),
+            );
+        };
         let decision = run_verification_scan(
             &mut camera,
             &env_clone.engine,
@@ -790,6 +888,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             flash_active,
             coord_dyn,
             Some(cancel_clone.as_ref()),
+            Some(effective_require_attention),
+            Some(&mut progress_cb),
         );
         // LED-off invariant: synchronously execute VIDIOC_STREAMOFF + close(fd) BEFORE returning.
         camera.close();
@@ -910,6 +1010,32 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     Some(frames),
                     latency_ms,
                     Some("presentation attack detected".to_string()),
+                )
+            }
+            ScanDecision::AttentionFailed { reason, frames } => {
+                info!(
+                    user = %payload.user,
+                    reason = %reason,
+                    frames,
+                    latency_ms,
+                    "authentication no_attention"
+                );
+                state.record_verdict(
+                    &payload.user,
+                    "no_attention",
+                    None,
+                    None,
+                    latency_ms,
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "idle");
+                auth_fail_json(
+                    "no_attention",
+                    &payload.user,
+                    None,
+                    None,
+                    Some(frames),
+                    latency_ms,
+                    Some(reason),
                 )
             }
             ScanDecision::FlashFailed { reason, frames } => {
@@ -1085,6 +1211,8 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 "prewarm_enabled": env.config.prewarm.enabled,
                 "prewarm_ttl_ms": env.config.prewarm.ttl_ms,
                 "flash_mode": env.config.flash.mode,
+                "require_attention": env.config.recognition.require_attention && env.engine.has_attention_model(),
+                "attention_model_loaded": env.engine.has_attention_model(),
                 "execution_provider": env.config.security.execution_provider,
                 "device": env.config.security.device,
                 "model_sha256": env.config.recognition.model_sha256,
@@ -1274,6 +1402,9 @@ async fn handle_ui_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 }
                 state.set_ui_subscribe(conn_id, payload.user.clone());
                 let _ = tx.send(ok_json(serde_json::json!({ "subscribed": payload.user })));
+                if let Some(detail) = state.active_scan_detail_for(&payload.user) {
+                    let _ = tx.send(ui_state_event_detail("scanning", Some(&detail)));
+                }
             }
             "lock_state" => {
                 let Ok(payload) = serde_json::from_value::<LockStatePayload>(req.payload) else {

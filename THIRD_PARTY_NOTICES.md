@@ -28,3 +28,4 @@ This repository **does not bundle** pretrained `.onnx` model weights. Model weig
 | `4_0_0_80x80_MiniFASNetV1SE.onnx` | Minivision Silent-Face-Anti-Spoofing | **Apache-2.0**. |
 | `vit_liveness.onnx` | Hugging Face (`nguyenkhoa/vit_Liveness_detection_v1.0`) | Fine-tuned ViT-Base checkpoint; subject to upstream Hugging Face repo & ViT (Apache-2.0) terms. |
 | `mobilevitv2_liveness.onnx` | Hugging Face (`nguyenkhoa/mobilevitv2_Liveness_detection_v1.0`) | Fine-tuned MobileViTv2 checkpoint; subject to upstream Hugging Face repo & Apple Sample Code License terms. |
+| `ocec_m.onnx` | GitHub ([`PINTO0309/OCEC`](https://github.com/PINTO0309/OCEC)) | **MIT License**. |

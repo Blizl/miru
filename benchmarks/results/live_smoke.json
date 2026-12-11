@@ -1,11 +1,14 @@
 {
   "mode": "smoke",
+  "timestamp": "2026-12-11T06:31:12Z",
   "camera_pin": {
     "device": "/dev/video0",
+    "profile": "logitech",
     "driver": "uvcvideo",
-    "vendor_id": "32ac",
-    "product_id": "001c",
-    "serial": "<redacted>",
+    "vendor_id": "046d",
+    "product_id": "085c",
+    "product": "C922 Pro Stream Webcam",
+    "serial": "EDCE002F",
     "pinned_ok": true
   },
   "pre_open_contention": {
@@ -18,109 +21,625 @@
   },
   "pipeline": {
     "detector": "scrfd_2.5g_bnkps.onnx",
-    "recognizer": "w600k_r50.onnx"
+    "recognizer": "w600k_r50.onnx",
+    "pad_models": [
+      "2.7_80x80_MiniFASNetV2.onnx",
+      "4_0_0_80x80_MiniFASNetV1SE.onnx",
+      "vit_liveness.onnx",
+      "mobilevitv2_liveness.onnx"
+    ],
+    "pad_threshold": 3.5,
+    "pad_score_space": "logit",
+    "attention_model": "ocec_m.onnx"
   },
   "capture": {
     "resolution": "640x480@30 MJPG",
     "frames_captured": 12,
-    "open_ms": 203.99,
-    "cold_f1_ms": 1331.26,
-    "steady_f2_f12_capture_p50_ms": 100.02,
-    "steady_f2_f12_capture_p95_ms": 104.13
+    "open_ms": 268.91,
+    "cold_f1_ms": 297.55,
+    "steady_f2_f12_capture_p50_ms": 32.04,
+    "steady_f2_f12_capture_p95_ms": 36.02
   },
   "inference": {
-    "live_faces_detected": 0,
-    "steady_f2_f12_inf_p50_ms": 21.35,
-    "steady_f2_f12_inf_p95_ms": 22.11,
-    "e2e_face_probe_fallback": {
-      "face_detected": true,
-      "embedding_norm": 1.0,
-      "s_v2": 0.9648308753967285,
-      "s_v1": 0.4784510135650635,
-      "s_fast": 0.721640944480896,
-      "s_dino": 0.9999992847442627,
-      "s_mobvit": 0.8298911452293396,
-      "pad_score": 5.2652166433448615,
-      "pad_ms": 55.35107299510855,
-      "det_ms": 9.580113000993151,
-      "rec_ms": 39.971562997379806,
-      "total_inf_ms": 65.90922699979274
+    "live_faces_detected": 12,
+    "steady_f2_f12_inf_p50_ms": 124.0,
+    "steady_f2_f12_inf_p95_ms": 128.7,
+    "e2e_face_probe_fallback": null
+  },
+  "attention_benchmark": {
+    "model": "ocec_m.onnx",
+    "standalone_latency": {
+      "threads_1": {
+        "intra_threads": 1,
+        "allow_spinning": false,
+        "single_eye_p50_ms": 0.324,
+        "single_eye_p95_ms": 0.335,
+        "single_eye_mean_ms": 0.327,
+        "two_eyes_p50_ms": 0.648,
+        "two_eyes_p95_ms": 0.657,
+        "two_eyes_mean_ms": 0.649
+      },
+      "threads_2": {
+        "intra_threads": 2,
+        "allow_spinning": false,
+        "single_eye_p50_ms": 0.33,
+        "single_eye_p95_ms": 0.35,
+        "single_eye_mean_ms": 0.33,
+        "two_eyes_p50_ms": 0.677,
+        "two_eyes_p95_ms": 0.692,
+        "two_eyes_mean_ms": 0.657
+      }
+    },
+    "head_pose_sanity_passed": true,
+    "live_face_evaluation": {
+      "frames_with_face": 12,
+      "attention_passed_frames": 12,
+      "attention_pass_rate": 1.0,
+      "det_p50_ms": 10.64,
+      "rec_p50_ms": 37.82,
+      "att_p50_ms": 1.34,
+      "att_p95_ms": 1.49,
+      "pad_p50_ms": 114.11,
+      "full_pipeline_p50_ms": 124.69,
+      "full_pipeline_p95_ms": 128.63,
+      "mean_left_eye_open_prob": 0.9861,
+      "mean_right_eye_open_prob": 0.997
     }
   },
-  "cold_total_open_to_f1_decision_ms": 1559.62,
-  "prewarmed_3frame_decision_ms": 363.09,
+  "cold_total_open_to_f1_decision_ms": 692.6,
+  "prewarmed_3frame_decision_ms": 458.7,
   "frames": [
     {
-      "face_detected": false,
-      "det_ms": 24.370502993406262,
-      "total_inf_ms": 24.370502993406262,
-      "step_ms": 24.37934799672803
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.999992847442627,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999911785125732,
+        "vit_liveness": 0.9999860525131226,
+        "mobilevitv2_liveness": 0.9646848440170288
+      },
+      "pad_score": 10.280778599989151,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 115.06837199976871,
+      "s_v2": 0.999992847442627,
+      "s_v1": 0.9999911785125732,
+      "s_fast": 0.9999920129776001,
+      "s_vit": 0.9999860525131226,
+      "s_mobvit": 0.9646848440170288,
+      "det_ms": 10.695058000237623,
+      "rec_ms": 39.43101899949397,
+      "att_ms": 1.5555420004602638,
+      "total_inf_ms": 126.1388299999453,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.25525,
+          "pitch_ratio": 0.63294,
+          "roll_deg": -11.11,
+          "inter_ocular_px": 44.776,
+          "eye_to_mouth_px": 56.078,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99834,
+        "right_eye_open_prob": 0.99996,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.5555420004602638
+      },
+      "glance_light": {
+        "decision": "pending",
+        "cue": null,
+        "frames": 1
+      },
+      "step_ms": 127.81896100023005
     },
     {
-      "face_detected": false,
-      "det_ms": 21.294277998094913,
-      "total_inf_ms": 21.294277998094913,
-      "step_ms": 21.300606000295375
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999964237213135,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.999997615814209,
+        "vit_liveness": 0.9999877214431763,
+        "mobilevitv2_liveness": 0.9701278209686279
+      },
+      "pad_score": 10.851709071164613,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 110.23682799987,
+      "s_v2": 0.9999964237213135,
+      "s_v1": 0.999997615814209,
+      "s_fast": 0.9999970197677612,
+      "s_vit": 0.9999877214431763,
+      "s_mobvit": 0.9701278209686279,
+      "det_ms": 10.725114999331709,
+      "rec_ms": 37.78710599999613,
+      "att_ms": 1.384565000080329,
+      "total_inf_ms": 121.12892299956002,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.26697,
+          "pitch_ratio": 0.62967,
+          "roll_deg": -10.498,
+          "inter_ocular_px": 44.206,
+          "eye_to_mouth_px": 55.957,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99749,
+        "right_eye_open_prob": 0.981,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.384565000080329
+      },
+      "glance_light": {
+        "decision": "pending",
+        "cue": null,
+        "frames": 2
+      },
+      "step_ms": 122.67805400006182
     },
     {
-      "face_detected": false,
-      "det_ms": 21.422943995276,
-      "total_inf_ms": 21.422943995276,
-      "step_ms": 21.426966006401926
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999969005584717,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999972581863403,
+        "vit_liveness": 0.9999872446060181,
+        "mobilevitv2_liveness": 0.9704716801643372
+      },
+      "pad_score": 10.840998538301744,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 105.915281000307,
+      "s_v2": 0.9999969005584717,
+      "s_v1": 0.9999972581863403,
+      "s_fast": 0.999997079372406,
+      "s_vit": 0.9999872446060181,
+      "s_mobvit": 0.9704716801643372,
+      "det_ms": 10.893427999690175,
+      "rec_ms": 37.79780700006086,
+      "att_ms": 1.4339100007418892,
+      "total_inf_ms": 116.97246299991093,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.25376,
+          "pitch_ratio": 0.63559,
+          "roll_deg": -11.161,
+          "inter_ocular_px": 44.31,
+          "eye_to_mouth_px": 55.55,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99455,
+        "right_eye_open_prob": 0.99818,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.4339100007418892
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 3
+      },
+      "step_ms": 118.42554900067626
     },
     {
-      "face_detected": false,
-      "det_ms": 20.551326000713743,
-      "total_inf_ms": 20.551326000713743,
-      "step_ms": 20.554490001813974
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999958276748657,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999958276748657,
+        "vit_liveness": 0.9999879598617554,
+        "mobilevitv2_liveness": 0.9697885513305664
+      },
+      "pad_score": 10.678383434845912,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 110.53334600001108,
+      "s_v2": 0.9999958276748657,
+      "s_v1": 0.9999958276748657,
+      "s_fast": 0.9999958276748657,
+      "s_vit": 0.9999879598617554,
+      "s_mobvit": 0.9697885513305664,
+      "det_ms": 9.88737899933767,
+      "rec_ms": 37.753701999463374,
+      "att_ms": 1.2611689999175724,
+      "total_inf_ms": 120.56498199945054,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.2576,
+          "pitch_ratio": 0.6275,
+          "roll_deg": -10.421,
+          "inter_ocular_px": 44.544,
+          "eye_to_mouth_px": 56.485,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99577,
+        "right_eye_open_prob": 0.99995,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.2611689999175724
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 4
+      },
+      "step_ms": 122.16149300002144
     },
     {
-      "face_detected": false,
-      "det_ms": 20.737194005050696,
-      "total_inf_ms": 20.737194005050696,
-      "step_ms": 20.74143099889625
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999970197677612,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999959468841553,
+        "vit_liveness": 0.9999865293502808,
+        "mobilevitv2_liveness": 0.9721632599830627
+      },
+      "pad_score": 10.74310113619489,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 110.03517100016325,
+      "s_v2": 0.9999970197677612,
+      "s_v1": 0.9999959468841553,
+      "s_fast": 0.9999964833259583,
+      "s_vit": 0.9999865293502808,
+      "s_mobvit": 0.9721632599830627,
+      "det_ms": 10.97371200012276,
+      "rec_ms": 37.629374000061944,
+      "att_ms": 1.287619000322593,
+      "total_inf_ms": 121.16641500051628,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.25686,
+          "pitch_ratio": 0.62354,
+          "roll_deg": -10.2,
+          "inter_ocular_px": 44.54,
+          "eye_to_mouth_px": 56.781,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.96931,
+        "right_eye_open_prob": 0.99907,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.287619000322593
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 5
+      },
+      "step_ms": 122.67953599985049
     },
     {
-      "face_detected": false,
-      "det_ms": 20.815709998714738,
-      "total_inf_ms": 20.815709998714738,
-      "step_ms": 20.81899000040721
+      "face_detected": true,
+      "embedding_norm": 0.9999999403953552,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999924898147583,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999974966049194,
+        "vit_liveness": 0.999988317489624,
+        "mobilevitv2_liveness": 0.9716451168060303
+      },
+      "pad_score": 10.679496584515729,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 113.47158700027649,
+      "s_v2": 0.9999924898147583,
+      "s_v1": 0.9999974966049194,
+      "s_fast": 0.9999949932098389,
+      "s_vit": 0.999988317489624,
+      "s_mobvit": 0.9716451168060303,
+      "det_ms": 10.373931999311026,
+      "rec_ms": 41.737180999916745,
+      "att_ms": 1.328747999650659,
+      "total_inf_ms": 123.99880399971153,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.24858,
+          "pitch_ratio": 0.63183,
+          "roll_deg": -11.04,
+          "inter_ocular_px": 44.657,
+          "eye_to_mouth_px": 56.198,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99466,
+        "right_eye_open_prob": 0.99967,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.328747999650659
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 6
+      },
+      "step_ms": 125.55061900002329
     },
     {
-      "face_detected": false,
-      "det_ms": 22.241991995542776,
-      "total_inf_ms": 22.241991995542776,
-      "step_ms": 22.244969994062558
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999959468841553,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999964237213135,
+        "vit_liveness": 0.9999895095825195,
+        "mobilevitv2_liveness": 0.9707372188568115
+      },
+      "pad_score": 10.777325343572958,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 114.8905170002763,
+      "s_v2": 0.9999959468841553,
+      "s_v1": 0.9999964237213135,
+      "s_fast": 0.9999961853027344,
+      "s_vit": 0.9999895095825195,
+      "s_mobvit": 0.9707372188568115,
+      "det_ms": 10.3293060001306,
+      "rec_ms": 37.92120199977944,
+      "att_ms": 1.402269000209344,
+      "total_inf_ms": 125.37679399974877,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.24908,
+          "pitch_ratio": 0.62199,
+          "roll_deg": -10.321,
+          "inter_ocular_px": 45.106,
+          "eye_to_mouth_px": 56.497,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.95402,
+        "right_eye_open_prob": 0.99889,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.402269000209344
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 7
+      },
+      "step_ms": 126.98159100000339
     },
     {
-      "face_detected": false,
-      "det_ms": 21.418078998976853,
-      "total_inf_ms": 21.418078998976853,
-      "step_ms": 21.42082999489503
+      "face_detected": true,
+      "embedding_norm": 0.9999999403953552,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999969005584717,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999974966049194,
+        "vit_liveness": 0.9999905824661255,
+        "mobilevitv2_liveness": 0.9707252979278564
+      },
+      "pad_score": 10.971259159185763,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 102.35560199998872,
+      "s_v2": 0.9999969005584717,
+      "s_v1": 0.9999974966049194,
+      "s_fast": 0.9999971985816956,
+      "s_vit": 0.9999905824661255,
+      "s_mobvit": 0.9707252979278564,
+      "det_ms": 10.238161000415857,
+      "rec_ms": 37.7555740005846,
+      "att_ms": 1.364968000416411,
+      "total_inf_ms": 112.74249800044345,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.25109,
+          "pitch_ratio": 0.6287,
+          "roll_deg": -10.175,
+          "inter_ocular_px": 44.936,
+          "eye_to_mouth_px": 56.847,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.96341,
+        "right_eye_open_prob": 0.9995,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.364968000416411
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 8
+      },
+      "step_ms": 114.18234900065727
     },
     {
-      "face_detected": false,
-      "det_ms": 21.971428002871107,
-      "total_inf_ms": 21.971428002871107,
-      "step_ms": 21.97362799779512
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999934434890747,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999973773956299,
+        "vit_liveness": 0.9999896287918091,
+        "mobilevitv2_liveness": 0.9708549380302429
+      },
+      "pad_score": 10.739243438789055,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 118.69170499994652,
+      "s_v2": 0.9999934434890747,
+      "s_v1": 0.9999973773956299,
+      "s_fast": 0.9999954104423523,
+      "s_vit": 0.9999896287918091,
+      "s_mobvit": 0.9708549380302429,
+      "det_ms": 10.594043000310194,
+      "rec_ms": 38.327621000462386,
+      "att_ms": 1.350057999843557,
+      "total_inf_ms": 129.43399300002056,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.24805,
+          "pitch_ratio": 0.62742,
+          "roll_deg": -10.756,
+          "inter_ocular_px": 44.842,
+          "eye_to_mouth_px": 56.733,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99512,
+        "right_eye_open_prob": 0.99987,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.350057999843557
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 9
+      },
+      "step_ms": 130.86996599940903
     },
     {
-      "face_detected": false,
-      "det_ms": 21.35174199793255,
-      "total_inf_ms": 21.35174199793255,
-      "step_ms": 21.354374999646097
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999915361404419,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999951124191284,
+        "vit_liveness": 0.9999903440475464,
+        "mobilevitv2_liveness": 0.9698317050933838
+      },
+      "pad_score": 10.539450125576655,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 115.81393699998443,
+      "s_v2": 0.9999915361404419,
+      "s_v1": 0.9999951124191284,
+      "s_fast": 0.9999933242797852,
+      "s_vit": 0.9999903440475464,
+      "s_mobvit": 0.9698317050933838,
+      "det_ms": 10.401564000858343,
+      "rec_ms": 37.78911900008097,
+      "att_ms": 1.2711470008071046,
+      "total_inf_ms": 126.36599000052229,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.24809,
+          "pitch_ratio": 0.62114,
+          "roll_deg": -10.368,
+          "inter_ocular_px": 45.248,
+          "eye_to_mouth_px": 56.607,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99027,
+        "right_eye_open_prob": 0.99303,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.2711470008071046
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 10
+      },
+      "step_ms": 127.94370499977958
     },
     {
-      "face_detected": false,
-      "det_ms": 21.401878002507146,
-      "total_inf_ms": 21.401878002507146,
-      "step_ms": 21.403725004347507
+      "face_detected": true,
+      "embedding_norm": 0.9999999403953552,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.9999963045120239,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999978542327881,
+        "vit_liveness": 0.9999915361404419,
+        "mobilevitv2_liveness": 0.9706239700317383
+      },
+      "pad_score": 11.00265927443231,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 114.7560989993508,
+      "s_v2": 0.9999963045120239,
+      "s_v1": 0.9999978542327881,
+      "s_fast": 0.999997079372406,
+      "s_vit": 0.9999915361404419,
+      "s_mobvit": 0.9706239700317383,
+      "det_ms": 10.757867000393162,
+      "rec_ms": 37.83967599974858,
+      "att_ms": 1.238654999724531,
+      "total_inf_ms": 125.66052700003638,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.25675,
+          "pitch_ratio": 0.62266,
+          "roll_deg": -10.422,
+          "inter_ocular_px": 45.214,
+          "eye_to_mouth_px": 56.488,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.99493,
+        "right_eye_open_prob": 0.99786,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.238654999724531
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 11
+      },
+      "step_ms": 127.22250299975713
     },
     {
-      "face_detected": false,
-      "det_ms": 19.268111005658284,
-      "total_inf_ms": 19.268111005658284,
-      "step_ms": 19.27012200030731
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "pad_model_probs": {
+        "2.7_80x80_MiniFASNetV2": 0.999992847442627,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.9999943971633911,
+        "vit_liveness": 0.9999909400939941,
+        "mobilevitv2_liveness": 0.9702728986740112
+      },
+      "pad_score": 10.571969045795159,
+      "pad_threshold": 3.5,
+      "pad_passed": true,
+      "pad_ms": 116.89974999990227,
+      "s_v2": 0.999992847442627,
+      "s_v1": 0.9999943971633911,
+      "s_fast": 0.999993622303009,
+      "s_vit": 0.9999909400939941,
+      "s_mobvit": 0.9702728986740112,
+      "det_ms": 10.919416999968234,
+      "rec_ms": 38.624930999503704,
+      "att_ms": 1.2847329999203794,
+      "total_inf_ms": 127.97416400007933,
+      "attention": {
+        "pose": {
+          "yaw_ratio": 0.244,
+          "pitch_ratio": 0.63116,
+          "roll_deg": -10.948,
+          "inter_ocular_px": 45.465,
+          "eye_to_mouth_px": 56.166,
+          "facing_screen": true,
+          "reason": null
+        },
+        "left_eye_open_prob": 0.98584,
+        "right_eye_open_prob": 0.99753,
+        "eyes_open": true,
+        "passed": true,
+        "reason": null,
+        "attention_ms": 1.2847329999203794
+      },
+      "glance_light": {
+        "decision": "confirmed",
+        "cue": null,
+        "frames": 12
+      },
+      "step_ms": 129.54800100033026
     }
   ]
 }

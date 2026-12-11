@@ -1,0 +1,133 @@
+{
+  "timestamp": "2026-12-11T06:31:12Z",
+  "model": "ocec_m.onnx",
+  "model_size_bytes": 1693332,
+  "sha256": "810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e",
+  "input_shape": [
+    1,
+    3,
+    24,
+    40
+  ],
+  "channel_order": "RGB",
+  "norm": "unit_0_1",
+  "eye_open_threshold": 0.5,
+  "head_pose_tolerances": {
+    "max_yaw_ratio": 0.3,
+    "min_pitch_ratio": 0.22,
+    "max_pitch_ratio": 0.78,
+    "max_roll_deg": 25.0
+  },
+  "camera_pin": {
+    "device": "/dev/video0",
+    "profile": "logitech",
+    "driver": "uvcvideo",
+    "vendor_id": "046d",
+    "product_id": "085c",
+    "product": "C922 Pro Stream Webcam",
+    "serial": "EDCE002F",
+    "pinned_ok": true
+  },
+  "standalone_latency": {
+    "threads_1": {
+      "intra_threads": 1,
+      "allow_spinning": false,
+      "single_eye_p50_ms": 0.324,
+      "single_eye_p95_ms": 0.335,
+      "single_eye_mean_ms": 0.327,
+      "two_eyes_p50_ms": 0.648,
+      "two_eyes_p95_ms": 0.657,
+      "two_eyes_mean_ms": 0.649
+    },
+    "threads_2": {
+      "intra_threads": 2,
+      "allow_spinning": false,
+      "single_eye_p50_ms": 0.33,
+      "single_eye_p95_ms": 0.35,
+      "single_eye_mean_ms": 0.33,
+      "two_eyes_p50_ms": 0.677,
+      "two_eyes_p95_ms": 0.692,
+      "two_eyes_mean_ms": 0.657
+    }
+  },
+  "head_pose_sanity": {
+    "all_passed": true,
+    "cases": {
+      "frontal": {
+        "expected": true,
+        "yaw_ratio": 0.0,
+        "pitch_ratio": 0.5,
+        "roll_deg": 0.0,
+        "inter_ocular_px": 80.0,
+        "eye_to_mouth_px": 76.0,
+        "facing_screen": true,
+        "reason": null
+      },
+      "roll_20deg_ok": {
+        "expected": true,
+        "yaw_ratio": 0.0,
+        "pitch_ratio": 0.5,
+        "roll_deg": 20.0,
+        "inter_ocular_px": 80.0,
+        "eye_to_mouth_px": 76.0,
+        "facing_screen": true,
+        "reason": null
+      },
+      "yaw_averted": {
+        "expected": false,
+        "yaw_ratio": 0.4,
+        "pitch_ratio": 0.5,
+        "roll_deg": 0.0,
+        "inter_ocular_px": 80.0,
+        "eye_to_mouth_px": 76.0,
+        "facing_screen": false,
+        "reason": "PoseAverted"
+      },
+      "pitch_up_averted": {
+        "expected": false,
+        "yaw_ratio": 0.0,
+        "pitch_ratio": 0.13158,
+        "roll_deg": 0.0,
+        "inter_ocular_px": 80.0,
+        "eye_to_mouth_px": 76.0,
+        "facing_screen": false,
+        "reason": "PoseAverted"
+      },
+      "pitch_down_averted": {
+        "expected": false,
+        "yaw_ratio": 0.0,
+        "pitch_ratio": 0.84211,
+        "roll_deg": 0.0,
+        "inter_ocular_px": 80.0,
+        "eye_to_mouth_px": 76.0,
+        "facing_screen": false,
+        "reason": "PoseAverted"
+      },
+      "roll_35deg_averted": {
+        "expected": false,
+        "yaw_ratio": 0.0,
+        "pitch_ratio": 0.5,
+        "roll_deg": 35.0,
+        "inter_ocular_px": 80.0,
+        "eye_to_mouth_px": 76.0,
+        "facing_screen": false,
+        "reason": "PoseAverted"
+      }
+    }
+  },
+  "live_face_evaluation": {
+    "frames_with_face": 12,
+    "attention_passed_frames": 12,
+    "attention_pass_rate": 1.0,
+    "det_p50_ms": 10.64,
+    "rec_p50_ms": 37.82,
+    "att_p50_ms": 1.34,
+    "att_p95_ms": 1.49,
+    "pad_p50_ms": 114.11,
+    "full_pipeline_p50_ms": 124.69,
+    "full_pipeline_p95_ms": 128.63,
+    "mean_left_eye_open_prob": 0.9861,
+    "mean_right_eye_open_prob": 0.997
+  },
+  "reference_probe": null
+}

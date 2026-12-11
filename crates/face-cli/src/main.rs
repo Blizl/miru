@@ -35,6 +35,12 @@ enum PrewarmReason {
     Resume,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum AttentionMode {
+    On,
+    Off,
+}
+
 impl PrewarmReason {
     fn as_str(self) -> &'static str {
         match self {
@@ -100,6 +106,22 @@ enum Commands {
         user: Option<String>,
         #[arg(long)]
         socket: Option<PathBuf>,
+    },
+    /// Toggle eyes-open & head-pose attention gate for a user.
+    Attention {
+        #[arg(value_enum)]
+        mode: AttentionMode,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Stream JSON state events from ui.sock for the active user.
+    WatchUi {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        #[arg(long)]
+        user: Option<String>,
     },
     /// Wire pam_miru.so into the host lock-screen PAM service (requires root).
     SetupPam {
@@ -244,6 +266,10 @@ fn run(cli: Cli) -> Result<u8, u8> {
                 println!(
                     "paused: {}",
                     payload["paused"].as_bool().unwrap_or(false)
+                );
+                println!(
+                    "require_attention: {}",
+                    payload["require_attention"].as_bool().unwrap_or(false)
                 );
                 println!(
                     "locked: {}",
@@ -586,6 +612,100 @@ fn run(cli: Cli) -> Result<u8, u8> {
                 eprintln!("Failed: {err}");
                 Ok(EXIT_UNAVAILABLE)
             }
+        }
+        Commands::Attention { mode, user, socket } => {
+            let target_user = user
+                .or_else(|| std::env::var("USER").ok())
+                .unwrap_or_default();
+            if let Err(e) = validate_username(&target_user) {
+                eprintln!("Invalid username: {e}");
+                return Ok(EXIT_USAGE_CONFIG);
+            }
+            let enable = matches!(mode, AttentionMode::On);
+            let sock = resolve_socket(&cli.config, socket.as_ref(), "auth.sock")?;
+            let resp = send_socket_request(
+                &sock,
+                &serde_json::json!({
+                    "verb": "set_attention",
+                    "payload": { "user": target_user, "require_attention": enable }
+                }),
+                5,
+            )?;
+            if resp["ok"].as_bool().unwrap_or(false) {
+                println!(
+                    "Miru attention gate {} for '{}'",
+                    if enable { "enabled" } else { "disabled" },
+                    target_user
+                );
+                Ok(EXIT_OK)
+            } else {
+                let err = resp["error"].as_str().unwrap_or("set_attention_failed");
+                eprintln!("Failed: {err}");
+                if err == "attention_model_unavailable" {
+                    Ok(EXIT_REJECTED)
+                } else {
+                    Ok(EXIT_UNAVAILABLE)
+                }
+            }
+        }
+        Commands::WatchUi { socket, user } => {
+            let target_user = user
+                .or_else(|| std::env::var("USER").ok())
+                .unwrap_or_default();
+            if let Err(e) = validate_username(&target_user) {
+                eprintln!("Invalid username: {e}");
+                return Ok(EXIT_USAGE_CONFIG);
+            }
+            let sock = resolve_socket(&cli.config, socket.as_ref(), "ui.sock")?;
+            let mut stream = UnixStream::connect(&sock).map_err(|e| {
+                eprintln!("Daemon unavailable ({}): {e}", sock.display());
+                EXIT_UNAVAILABLE
+            })?;
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let req = serde_json::json!({
+                "verb": "subscribe",
+                "payload": { "user": target_user }
+            });
+            let line = format!("{req}\n");
+            if let Err(e) = stream.write_all(line.as_bytes()).and_then(|_| stream.flush()) {
+                eprintln!("Socket write failed ({}): {e}", sock.display());
+                return Ok(EXIT_UNAVAILABLE);
+            }
+
+            let mut reader = BufReader::new(stream);
+            let mut stdout = std::io::stdout().lock();
+            let mut resp_line = String::new();
+            let mut subscribed = false;
+            loop {
+                resp_line.clear();
+                match reader.read_line(&mut resp_line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let trimmed = resp_line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                            if !subscribed && val.get("event").is_none() {
+                                if !val["ok"].as_bool().unwrap_or(false) {
+                                    let err = val["error"].as_str().unwrap_or("subscribe_failed");
+                                    eprintln!("watch-ui subscribe failed: {err}");
+                                    return Ok(EXIT_UNAVAILABLE);
+                                }
+                                subscribed = true;
+                                continue;
+                            }
+                            if val.get("event").is_some() {
+                                if writeln!(stdout, "{trimmed}").is_err() || stdout.flush().is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            Ok(EXIT_OK)
         }
         Commands::SetupPam { service } => {
             if unsafe { libc::geteuid() } != 0 {

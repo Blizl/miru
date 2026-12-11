@@ -13,6 +13,7 @@ DRY_RUN=0
 NO_BUILD=0
 ASSUME_YES=0
 WITH_CHROMEOS_LOCK="auto"
+WITH_LOCK_INDICATOR=0
 PAM_SERVICE=""
 TARGET_USER="${SUDO_USER:-$(id -un)}"
 
@@ -31,6 +32,7 @@ Options:
                          omarchy-lock-password, hyprlock, swaylock, gdm-password, sddm, kde)
   --with-chromeos-lock   Force-install ChromeOS Lock plugin integration
   --no-chromeos-lock     Skip ChromeOS Lock plugin integration
+  --with-lock-indicator  Install /usr/bin/miru-indicator opt-in scan indicator
   -h, --help             Show this help
 EOF
 }
@@ -67,6 +69,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-chromeos-lock)
       WITH_CHROMEOS_LOCK="no"
+      shift
+      ;;
+    --with-lock-indicator)
+      WITH_LOCK_INDICATOR=1
       shift
       ;;
     -h|--help)
@@ -259,12 +265,14 @@ ETC_DIR="$(stage_path /etc/miru)"
 BACKUP_DIR="$(stage_path /etc/miru/backup)"
 MODELS_DIR="$(stage_path /var/lib/miru/models)"
 TEMPLATES_DIR="$(stage_path /var/lib/miru/templates)"
+PREFS_DIR="$(stage_path /var/lib/miru/prefs)"
 RUN_DIR="$(stage_path /run/miru)"
 
 make_dir 0755 "$ETC_DIR"
 make_dir 0700 "$BACKUP_DIR"
 make_dir 0755 "$MODELS_DIR"
 make_dir 0700 "$TEMPLATES_DIR"
+make_dir 0755 "$PREFS_DIR"
 make_dir 0755 "$RUN_DIR"
 
 # Generate (or preserve / migrate) ChaCha20Poly1305 master key (0400)
@@ -295,7 +303,7 @@ else
   fi
 fi
 
-# 4. Fetch & stage the 6 default production models from benchmarks/selection.json
+# 4. Fetch & stage the 7 default production models from benchmarks/selection.json
 SELECTION_PATH="$REPO_ROOT/benchmarks/selection.json"
 if [[ -f "$SELECTION_PATH" ]]; then
   if [[ "$DRY_RUN" -eq 0 && -x "$SCRIPT_DIR/fetch-models.sh" ]]; then
@@ -329,7 +337,7 @@ if [[ -f "$SELECTION_PATH" ]]; then
   done < <(python3 - "$SELECTION_PATH" <<'PY'
 import json, pathlib, sys
 data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-for section in ("detector", "recognizer"):
+for section in ("detector", "recognizer", "attention"):
     s = data.get(section, {})
     if isinstance(s, dict) and s.get("model"):
         print(f"{s['model']}\t{s.get('sha256', '')}")
@@ -385,10 +393,17 @@ else
   fi
 fi
 
-# 7. Install systemd unit, sleep prewarm hook, and optional Hyprland snippet
+# 7. Install systemd unit, sleep prewarm hook, optional Hyprland snippet, and scan indicator
 install_file 0644 "$SCRIPT_DIR/systemd/mirud.service" "$(stage_path /usr/lib/systemd/system/mirud.service)"
 install_file 0755 "$SCRIPT_DIR/systemd/miru-resume.sh" "$(stage_path /usr/lib/systemd/system-sleep/miru-prewarm)"
 install_file 0644 "$SCRIPT_DIR/hypr/miru-lid.conf" "$(stage_path /etc/miru/miru-lid.conf)"
+install_file 0644 "$SCRIPT_DIR/indicator/miru-indicator.qml" "$(stage_path /usr/share/miru/indicator/miru-indicator.qml)"
+install_file 0755 "$SCRIPT_DIR/indicator/miru-indicator" "$(stage_path /usr/share/miru/indicator/miru-indicator)"
+if [[ "$WITH_LOCK_INDICATOR" -eq 1 ]]; then
+  make_dir 0755 "$(stage_path /usr/bin)"
+  run_cmd ln -sf /usr/share/miru/indicator/miru-indicator "$(stage_path /usr/bin/miru-indicator)"
+  log "Installed opt-in /usr/bin/miru-indicator"
+fi
 
 # 8. Optional ChromeOS Lock integration (ONLY if already installed or --with-chromeos-lock)
 HOST_PLUGIN_DIR="$TARGET_HOME/.config/omarchy/plugins/ivancorrea.chromeos-lock"
@@ -434,8 +449,12 @@ if [[ "$IS_LIVE" -eq 1 ]]; then
       fi
     fi
   fi
-  run_cmd systemctl daemon-reload
-  run_cmd systemctl enable --now mirud.service
+  if [[ -d /run/systemd/system ]]; then
+    run_cmd systemctl daemon-reload
+    run_cmd systemctl enable --now mirud.service
+  else
+    warn "systemd not running (/run/systemd/system absent); skipping systemctl enable/start."
+  fi
 else
   log "Staged install complete under $STAGE_DIR (live system services untouched)."
 fi

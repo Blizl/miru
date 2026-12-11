@@ -49,6 +49,7 @@ def render_from_selection(selection: dict | None, models_dir: str) -> str:
     sel = selection or {}
     det = sel.get("detector", {}) if isinstance(sel.get("detector"), dict) else {}
     rec = sel.get("recognizer", {}) if isinstance(sel.get("recognizer"), dict) else {}
+    att = sel.get("attention", {}) if isinstance(sel.get("attention"), dict) else {}
     pad = sel.get("pad", {}) if isinstance(sel.get("pad"), dict) else {}
     ep = sel.get("execution_provider", {}) if isinstance(sel.get("execution_provider"), dict) else {}
     flash = sel.get("active_flash", {}) if isinstance(sel.get("active_flash"), dict) else {}
@@ -66,6 +67,16 @@ def render_from_selection(selection: dict | None, models_dir: str) -> str:
     cosine_threshold = float(rec.get("cosine_threshold", 0.50) or 0.50)
     rec_channel_order = str(rec.get("channel_order", "RGB") or "RGB")
     rec_norm = str(rec.get("norm", "arcface") or "arcface")
+
+    att_name = resolve_model_filename(str(att.get("model", "")), "ocec_m.onnx")
+    att_sha = str(att.get("sha256", "") or "")
+    require_attention = bool(att.get("require_attention_default", True)) if att_sha else False
+    eye_open_threshold = float(att.get("eye_open_threshold", 0.50))
+    max_yaw_ratio = float(att.get("max_yaw_ratio", 0.30))
+    min_pitch_ratio = float(att.get("min_pitch_ratio", 0.22))
+    max_pitch_ratio = float(att.get("max_pitch_ratio", 0.78))
+    max_roll_deg = float(att.get("max_roll_deg", 25.0))
+    att_intra_threads = int(att.get("intra_threads", 2) or 2)
 
     pad_threshold = float(pad.get("threshold", 0.50) or 0.50)
     pad_score_space = pad.get("score_space")
@@ -132,6 +143,22 @@ def render_from_selection(selection: dict | None, models_dir: str) -> str:
         "min_consecutive_frames = 2",
         "scan_timeout_ms = 5000",
         "no_face_timeout_ms = 2500",
+        f"require_attention = {'true' if require_attention else 'false'}",
+        "",
+        "[attention]",
+        *(
+            [
+                f"model_path = {toml_str(f'{models_dir}/{att_name}')}",
+                f"model_sha256 = {toml_str(att_sha)}",
+            ]
+            if att_sha
+            else []
+        ),
+        f"eye_open_threshold = {eye_open_threshold:.2f}",
+        f"max_yaw_ratio = {max_yaw_ratio:.2f}",
+        f"min_pitch_ratio = {min_pitch_ratio:.2f}",
+        f"max_pitch_ratio = {max_pitch_ratio:.2f}",
+        f"max_roll_deg = {max_roll_deg:.1f}",
         "",
         "[pad]",
         f"threshold = {pad_threshold:.6f}",
@@ -193,8 +220,10 @@ def render_from_selection(selection: dict | None, models_dir: str) -> str:
         lines.append(f"allow_spinning = {'true' if bool(allow_spinning) else 'false'}")
     if ort_dylib_sha256:
         lines.append(f"ort_dylib_sha256 = {toml_str(str(ort_dylib_sha256))}")
-    for key in ("detector_intra_threads", "recognizer_intra_threads", "pad_intra_threads"):
+    for key in ("detector_intra_threads", "recognizer_intra_threads", "pad_intra_threads", "attention_intra_threads"):
         val = parallel_branches.get(key, ep.get(key))
+        if val is None and key == "attention_intra_threads":
+            val = att_intra_threads
         if val is not None:
             lines.append(f"{key} = {int(val)}")
     lines.append("")

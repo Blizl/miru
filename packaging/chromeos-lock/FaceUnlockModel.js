@@ -81,6 +81,13 @@ function parseUiEvent(rawLine) {
   return null
 }
 
+function faceDetailCaption(detail) {
+  var d = String(detail || "")
+  if (d === "eyes_closed") return "Open your eyes"
+  if (d === "look_at_screen") return "Look at the camera"
+  return ""
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     SILENT_SCAN_DELAY_MS: SILENT_SCAN_DELAY_MS,
@@ -89,6 +96,7 @@ if (typeof module !== "undefined") {
     detectPamFaceModule: detectPamFaceModule,
     isFaceInfoMessage: isFaceInfoMessage,
     isFaceUnlockInfoMessage: isFaceUnlockInfoMessage,
-    parseUiEvent: parseUiEvent
+    parseUiEvent: parseUiEvent,
+    faceDetailCaption: faceDetailCaption
   }
 }

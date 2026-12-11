@@ -77,6 +77,7 @@ Item {
   property bool passwordAttemptHadPassword: false
   property string passwordPamText: ""
   property string faceState: "hidden"
+  property string faceDetail: ""
   property bool faceScanStarting: false
   property bool facePasswordPrompt: false
   property bool faceUnlockPending: false
@@ -267,6 +268,7 @@ Item {
     faceScanStarting = false
     if (faceState === "scanning") return
     faceState = "scanning"
+    faceDetail = ""
     facePasswordPrompt = false
     faceUnlockPending = false
     faceScanStartedAt = Date.now()
@@ -315,9 +317,16 @@ Item {
     var msg = FaceUnlockModel.parseUiEvent(rawLine)
     if (!msg) return
     if (msg.event === "state") {
-      if (msg.state === "scanning" && lockRequested && passwordPam.active && !passwordPam.responseRequired && pendingPassword.length === 0) {
-        beginFaceScan()
+      if (msg.state === "scanning") {
+        var nextDetail = msg.detail ? String(msg.detail) : ""
+        if (lockRequested && passwordPam.active && !passwordPam.responseRequired && pendingPassword.length === 0) {
+          beginFaceScan()
+          faceDetail = nextDetail
+        } else if (faceState === "scanning") {
+          faceDetail = nextDetail
+        }
       } else if (msg.state === "idle" || msg.state === "unlocked" || msg.state === "failed") {
+        faceDetail = ""
         activeFlashChallenge = null
       }
     } else if (msg.event === "flash_challenge") {
@@ -341,6 +350,7 @@ Item {
     if (wasScanning && pendingPassword.length === 0) faceLastFailureAtMs = Date.now()
     if (faceState !== "scanning") return
     faceState = "failure"
+    faceDetail = ""
     faceHideTimer.restart()
   }
 
@@ -359,6 +369,7 @@ Item {
 
   function showFaceSuccess() {
     faceState = "success"
+    faceDetail = ""
     faceHideTimer.stop()
     faceUnlockTimer.restart()
   }
@@ -367,6 +378,7 @@ Item {
     faceScanStartDelayTimer.stop()
     faceScanStarting = false
     faceState = "hidden"
+    faceDetail = ""
     facePasswordPrompt = false
     faceUnlockPending = false
     faceAutoStartArmed = false
@@ -890,6 +902,7 @@ Item {
         loadBackground: root.locked
         passwordText: root.enteredPassword
         faceState: root.faceState
+        faceDetail: root.faceDetail
         faceScanStarting: root.faceScanStarting
         faceUnlockAvailable: root.faceUnlockAvailable
         facePasswordPrompt: root.facePasswordPrompt
@@ -951,6 +964,7 @@ Item {
       loadBackground: root.previewVisible
       passwordText: ""
       faceState: root.faceState
+      faceDetail: root.faceDetail
       faceUnlockAvailable: root.faceUnlockAvailable || root.faceState !== "hidden"
       facePasswordPrompt: root.facePasswordPrompt
       faceDropStyle: root.faceDropStyle
@@ -1411,6 +1425,7 @@ Item {
         faceAutoStart: root.faceAutoStart,
         faceDropStyle: root.faceDropStyle,
         faceState: root.faceState,
+        faceDetail: root.faceDetail,
         authenticating: root.authenticating,
         lastEvent: root.lastEvent,
         lastEventAt: root.lastEventAt

@@ -39,7 +39,15 @@ DATASETS_DIR = ASSETS_DIR / "datasets"
 KNOWN_SHA256 = {
     "w600k_mbf.onnx": "9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f",
     "w600k_r50.onnx": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
+    "ocec_m.onnx": "810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e",
 }
+
+
+def load_selection() -> dict:
+    sel_path = BENCH_DIR / "selection.json"
+    if sel_path.exists():
+        return json.loads(sel_path.read_text(encoding="utf-8"))
+    return {}
 
 
 def sha256_file(path: Path) -> str:
@@ -295,6 +303,69 @@ def fetch_vit_pad_models() -> dict[str, str]:
             verify_onnx_ort(out_path, wrap, dummy, atol=1e-3)
         checksums[out_name] = sha256_file(out_path)
     return checksums
+
+
+def fetch_attention_model() -> dict[str, str]:
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    sel = load_selection()
+    att = sel.get("attention", {}) if isinstance(sel.get("attention"), dict) else {}
+    model_name = str(att.get("model", "ocec_m"))
+    if not model_name.endswith(".onnx"):
+        model_name += ".onnx"
+    expected_sha = str(att.get("sha256", KNOWN_SHA256.get(model_name, ""))).strip().lower()
+    upstream_url = str(
+        att.get(
+            "upstream_url",
+            "https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx",
+        )
+    )
+    release_url = f"https://github.com/Blizl/miru/releases/download/models-v1/{model_name}"
+
+    out_path = MODELS_DIR / model_name
+    if out_path.exists():
+        got = sha256_file(out_path)
+        if not expected_sha or got == expected_sha:
+            return {model_name: got}
+        print(f"Existing {model_name} SHA-256 mismatch ({got} != {expected_sha}); re-downloading...")
+        out_path.unlink()
+
+    urls = [u for u in (release_url, upstream_url) if u]
+    last_err: Exception | None = None
+    tmp_path = MODELS_DIR / f".{model_name}.part"
+    for url in urls:
+        try:
+            print(f"Downloading {model_name} from {url}...")
+            r = requests.get(url, stream=True, timeout=60)
+            r.raise_for_status()
+            with open(tmp_path, "wb") as f:
+                for chunk in r.iter_content(1 << 16):
+                    if chunk:
+                        f.write(chunk)
+            got = sha256_file(tmp_path)
+            if expected_sha and got != expected_sha:
+                tmp_path.unlink(missing_ok=True)
+                raise RuntimeError(f"SHA-256 mismatch for {model_name} from {url}: expected {expected_sha}, got {got}")
+            tmp_path.replace(out_path)
+            # Smoke-verify ORT can open ocec_m.onnx with [1, 3, 24, 40]
+            so = ort.SessionOptions()
+            so.log_severity_level = 3
+            so.intra_op_num_threads = int(att.get("intra_threads", 2))
+            so.inter_op_num_threads = 1
+            so.add_session_config_entry(
+                "session.intra_op.allow_spinning",
+                "1" if att.get("allow_spinning", False) else "0",
+            )
+            sess = ort.InferenceSession(str(out_path), sess_options=so, providers=["CPUExecutionProvider"])
+            in_name = sess.get_inputs()[0].name
+            in_w, in_h = [int(x) for x in att.get("input_size", [40, 24])]
+            sess.run(None, {in_name: np.zeros((1, 3, in_h, in_w), dtype=np.float32)})
+            return {model_name: got}
+        except Exception as exc:
+            last_err = exc
+            tmp_path.unlink(missing_ok=True)
+            print(f"  Fetch attempt from {url} failed: {exc}")
+
+    raise RuntimeError(f"Failed to fetch and verify {model_name}: {last_err}")
 
 
 def fetch_identity_datasets() -> None:
@@ -668,10 +739,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--models", action="store_true")
+    parser.add_argument("--attention", action="store_true")
     parser.add_argument("--identity-datasets", action="store_true")
     parser.add_argument("--pad-datasets", action="store_true")
     args = parser.parse_args()
-    if not (args.all or args.models or args.identity_datasets or args.pad_datasets):
+    if not (args.all or args.models or args.attention or args.identity_datasets or args.pad_datasets):
         args.all = True
 
     if args.all or args.models:
@@ -680,9 +752,17 @@ def main() -> None:
         checksums.update(fetch_adaface_models())
         checksums.update(fetch_minifasnet_models())
         checksums.update(fetch_vit_pad_models())
+        checksums.update(fetch_attention_model())
         cs_path = MODELS_DIR / "checksums.json"
         cs_path.write_text(json.dumps(checksums, indent=2))
         print("Saved model checksums:", cs_path)
+    elif args.attention:
+        checksums = fetch_attention_model()
+        cs_path = MODELS_DIR / "checksums.json"
+        existing = json.loads(cs_path.read_text()) if cs_path.exists() else {}
+        existing.update(checksums)
+        cs_path.write_text(json.dumps(existing, indent=2))
+        print("Updated model checksums:", cs_path)
 
     if args.all or args.identity_datasets:
         fetch_identity_datasets()

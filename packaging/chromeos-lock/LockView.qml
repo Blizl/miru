@@ -8,6 +8,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "WeatherModel.js" as WeatherModel
+import "FaceUnlockModel.js" as FaceUnlockModel
 
 // ChromeOS-style lock.
 // Ambient: sharp wallpaper, big clock + weather bottom-left, now playing
@@ -26,6 +27,7 @@ Item {
   property bool fingerprintUnavailable: false
   property bool authenticatingPassword: false
   property string faceState: "hidden"
+  property string faceDetail: ""
   property bool faceScanStarting: false
   property bool faceUnlockAvailable: false
   property bool facePasswordPrompt: false
@@ -1020,6 +1022,37 @@ Item {
             root.faceScanRequested()
             root.forcePasswordFocus()
           }
+        }
+      }
+
+      Rectangle {
+        id: faceDetailPill
+        objectName: "faceDetailCaption"
+        readonly property string captionText: root.faceState === "scanning"
+          ? FaceUnlockModel.faceDetailCaption(root.faceDetail)
+          : ""
+        anchors.top: avatarContainer.bottom
+        anchors.topMargin: 18
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: faceDetailLabel.implicitWidth + 24
+        height: 30
+        radius: height / 2
+        color: Qt.rgba(0, 0, 0, 0.42)
+        border.width: 1
+        border.color: Qt.rgba(1, 1, 1, 0.16)
+        opacity: (!root.showCredentials && captionText.length > 0) ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+
+        Text {
+          id: faceDetailLabel
+          textFormat: Text.PlainText
+          anchors.centerIn: parent
+          text: faceDetailPill.captionText
+          color: root.glassText
+          font.family: Style.font.family
+          font.pixelSize: 13
+          font.weight: Font.Medium
         }
       }
 

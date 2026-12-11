@@ -291,7 +291,7 @@ fn map_daemon_response(line: &str) -> c_int {
     }
     match outcome {
         "no_match" | "spoof_denied" | "flash_failed" | "locked_out" | "timed_out" => PAM_AUTH_ERR,
-        "no_face" => PAM_IGNORE,
+        "no_face" | "no_attention" => PAM_IGNORE,
         "device_error" | "permission_denied" => PAM_AUTHINFO_UNAVAIL,
         _ => PAM_AUTHINFO_UNAVAIL,
     }
@@ -570,10 +570,10 @@ mod tests {
             let s = format!(r#"{{"ok":false,"payload":{{"outcome":"{fail_out}"}}}}"#);
             assert_eq!(map_daemon_response(&s), PAM_AUTH_ERR, "outcome={fail_out}");
         }
-        assert_eq!(
-            map_daemon_response(r#"{"ok":false,"payload":{"outcome":"no_face"}}"#),
-            PAM_IGNORE
-        );
+        for ignore_out in ["no_face", "no_attention"] {
+            let s = format!(r#"{{"ok":false,"payload":{{"outcome":"{ignore_out}"}}}}"#);
+            assert_eq!(map_daemon_response(&s), PAM_IGNORE, "outcome={ignore_out}");
+        }
         for unavail_out in ["device_error", "permission_denied"] {
             let s = format!(r#"{{"ok":false,"payload":{{"outcome":"{unavail_out}"}}}}"#);
             assert_eq!(

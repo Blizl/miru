@@ -10,6 +10,7 @@ use ort::value::TensorRef;
 use thiserror::Error;
 use tracing::{info, warn};
 
+use crate::attention::{AttentionOutcome, AttentionRunner};
 use crate::config::{
     ChannelOrder, FaceConfig, PadNorm, PadScoreSpace, RecNorm, ResolvedPadModel, SecurityConfig,
 };
@@ -99,6 +100,7 @@ pub struct FrameInference {
     pub embedding: [f32; 512],
     pub pad_score: f32,
     pub pad_model_probs: Vec<(String, f32)>,
+    pub attention: Option<AttentionOutcome>,
     pub det_ms: f64,
     pub rec_ms: f64,
     pub pad_ms: f64,
@@ -246,9 +248,11 @@ fn build_session(
     model_path: &Path,
     intra_threads: usize,
     security: &SecurityConfig,
+    allow_spinning_override: Option<bool>,
 ) -> Result<Session, InferenceError> {
     let threads = intra_threads.max(1);
-    let allow_spinning = if security.allow_spinning { "1" } else { "0" };
+    let spin = allow_spinning_override.unwrap_or(security.allow_spinning);
+    let allow_spinning = if spin { "1" } else { "0" };
     let mut builder = Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::All)?
         .with_intra_threads(threads)?
@@ -318,7 +322,7 @@ fn prob_to_logit(p: f32) -> f32 {
     (pc / (1.0 - pc)).ln()
 }
 
-fn validate_rgb_buffer(rgb: &[u8], w: usize, h: usize) -> Result<(), InferenceError> {
+pub(crate) fn validate_rgb_buffer(rgb: &[u8], w: usize, h: usize) -> Result<(), InferenceError> {
     if w == 0 || h == 0 {
         return Err(InferenceError::InvalidInput(format!(
             "image dimensions must be positive, got {w}x{h}"
@@ -648,11 +652,16 @@ pub struct InferenceEngine {
     pad_runners: Vec<PadRunner>,
     pad_score_space: PadScoreSpace,
     pad_threshold: f32,
+    attention_runner: Option<AttentionRunner>,
 }
 
 impl InferenceEngine {
     pub fn pad_threshold(&self) -> f32 {
         self.pad_threshold
+    }
+
+    pub fn has_attention_model(&self) -> bool {
+        self.attention_runner.is_some()
     }
 
     pub fn from_config(config: &FaceConfig) -> Result<Self, InferenceError> {
@@ -676,18 +685,31 @@ impl InferenceEngine {
             verify_model_sha256(&pad.path, &pad.sha256)?;
         }
 
+        let load_attention = config.attention.model_path.is_some()
+            || !config.attention.model_sha256.trim().is_empty()
+            || config.recognition.require_attention;
+        let att_path = if load_attention {
+            let p = config.attention.resolved_model_path(&config.paths.models_dir);
+            verify_model_sha256(&p, &config.attention.model_sha256)?;
+            Some(p)
+        } else {
+            None
+        };
+
         let env = get_or_init_ort_env(&config.security)?;
         let detector = build_session(
             &env,
             &config.recognition.detector_path,
             config.security.detector_intra_threads,
             &config.security,
+            None,
         )?;
         let recognizer = build_session(
             &env,
             &config.recognition.model_path,
             config.security.recognizer_intra_threads,
             &config.security,
+            None,
         )?;
 
         let mut pad_runners = Vec::with_capacity(resolved_pads.len());
@@ -697,12 +719,21 @@ impl InferenceEngine {
                 &pad.path,
                 config.security.pad_intra_threads,
                 &config.security,
+                None,
             )?;
             pad_runners.push(PadRunner {
                 spec: pad,
                 session: Mutex::new(sess),
             });
         }
+
+        let attention_runner = if let Some(path) = att_path {
+            let att_threads = config.security.attention_intra_threads.clamp(1, 2);
+            let sess = build_session(&env, &path, att_threads, &config.security, Some(false))?;
+            Some(AttentionRunner::new(sess, config.attention.clone()))
+        } else {
+            None
+        };
 
         let engine = Self {
             detector: Mutex::new(detector),
@@ -715,6 +746,7 @@ impl InferenceEngine {
             pad_runners,
             pad_score_space: config.pad.score_space,
             pad_threshold: config.pad.threshold,
+            attention_runner,
         };
         engine.warmup()?;
         Ok(engine)
@@ -737,6 +769,9 @@ impl InferenceEngine {
             let pad_dummy = Array4::<f32>::zeros((1, 3, ph as usize, pw as usize));
             let mut sess = pad.session.lock().expect("pad mutex poisoned");
             let _ = sess.run(ort::inputs![TensorRef::from_array_view(&pad_dummy)?])?;
+        }
+        if let Some(ref att) = self.attention_runner {
+            att.warmup()?;
         }
         Ok(())
     }
@@ -1138,12 +1173,28 @@ impl InferenceEngine {
         Ok((total_score, model_probs, t0.elapsed().as_secs_f64() * 1000.0))
     }
 
-    /// Runs detection, followed by parallel (`rayon::join`) recognition + 4-model PAD ensemble.
-    pub fn infer_frame(
+    pub fn run_attention(
+        &self,
+        rgb: &[u8],
+        img_w: u32,
+        img_h: u32,
+        kps5: &[[f32; 2]; 5],
+    ) -> Result<Option<AttentionOutcome>, InferenceError> {
+        let Some(ref runner) = self.attention_runner else {
+            return Ok(None);
+        };
+        runner
+            .evaluate(rgb, img_w as usize, img_h as usize, kps5)
+            .map(Some)
+    }
+
+    /// Runs detection, followed by parallel (`rayon::join`) recognition + attention + 4-model PAD ensemble.
+    pub fn infer_frame_with_attention(
         &self,
         rgb: &[u8],
         width: u32,
         height: u32,
+        run_attention: bool,
     ) -> Result<Option<FrameInference>, InferenceError> {
         let t0 = std::time::Instant::now();
         let det_opt = self.detect_primary(rgb, width, height)?;
@@ -1153,12 +1204,20 @@ impl InferenceEngine {
         };
 
         let bbox_xywh = det.bbox_xywh();
-        let (rec_res, pad_res) = rayon::join(
-            || self.run_recognizer(rgb, width, height, &det.kps5),
+        let (rec_att_res, pad_res) = rayon::join(
+            || -> Result<([f32; 512], f64, Option<AttentionOutcome>), InferenceError> {
+                let (embedding, rec_ms) = self.run_recognizer(rgb, width, height, &det.kps5)?;
+                let attention = if run_attention {
+                    self.run_attention(rgb, width, height, &det.kps5)?
+                } else {
+                    None
+                };
+                Ok((embedding, rec_ms, attention))
+            },
             || self.run_pad(rgb, width, height, bbox_xywh),
         );
 
-        let (embedding, rec_ms) = rec_res?;
+        let (embedding, rec_ms, attention) = rec_att_res?;
         let (pad_score, pad_model_probs, pad_ms) = pad_res?;
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -1167,10 +1226,21 @@ impl InferenceEngine {
             embedding,
             pad_score,
             pad_model_probs,
+            attention,
             det_ms,
             rec_ms,
             pad_ms,
             total_ms,
         }))
+    }
+
+    /// Runs detection, followed by parallel (`rayon::join`) recognition (+ attention if loaded) + 4-model PAD ensemble.
+    pub fn infer_frame(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<Option<FrameInference>, InferenceError> {
+        self.infer_frame_with_attention(rgb, width, height, true)
     }
 }

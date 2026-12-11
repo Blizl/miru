@@ -96,6 +96,22 @@
     "per_frame_ms_p50": 62.29,
     "per_frame_ms_p95": 63.45
   },
+  "attention": {
+    "require_attention_default": true,
+    "model": "ocec_m",
+    "sha256": "810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e",
+    "upstream_url": "https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx",
+    "input_size": [40, 24],
+    "channel_order": "RGB",
+    "norm": "unit_0_1",
+    "eye_open_threshold": 0.5,
+    "max_yaw_ratio": 0.30,
+    "min_pitch_ratio": 0.22,
+    "max_pitch_ratio": 0.78,
+    "max_roll_deg": 25.0,
+    "intra_threads": 2,
+    "allow_spinning": false
+  },
   "active_flash": {
     "enabled_default": false,
     "steps": ["left_bright", "right_bright"],

@@ -49,7 +49,7 @@ restore_file() {
   log "Restored $target from $backup"
 }
 
-if [[ "$IS_LIVE" -eq 1 ]]; then
+if [[ "$IS_LIVE" -eq 1 && -d /run/systemd/system ]]; then
   if systemctl is-active --quiet mirud.service 2>/dev/null || systemctl is-enabled --quiet mirud.service 2>/dev/null; then
     run_cmd systemctl disable --now mirud.service
   fi
@@ -77,14 +77,16 @@ if [[ -d "$PLUGIN_BACKUP" ]]; then
   [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 && -d "$PLUGIN_DST" ]] && chown -R "$TARGET_USER:$TARGET_USER" "$PLUGIN_DST" || true
 fi
 
-# 3. Remove staged binaries, PAM module, libs, units, hooks
+# 3. Remove staged binaries, PAM module, libs, units, hooks, indicator
 remove_path "$(stage_path /usr/bin/mirud)"
 remove_path "$(stage_path /usr/bin/miru)"
 remove_path "$(stage_path /usr/bin/miru-enroll)"
+remove_path "$(stage_path /usr/bin/miru-indicator)"
 remove_path "$(stage_path /usr/lib/security/pam_miru.so)"
 remove_path "$(stage_path /usr/lib/miru)"
 remove_path "$(stage_path /usr/lib/systemd/system/mirud.service)"
 remove_path "$(stage_path /usr/lib/systemd/system-sleep/miru-prewarm)"
+remove_path "$(stage_path /usr/share/miru/indicator)"
 remove_path "$(stage_path /etc/miru/miru-lid.conf)"
 
 # 4. Preserve master.key & templates unless --purge
