@@ -522,11 +522,14 @@ Item {
       fingerprintSleptWhilePaused = true
       delayMs = Math.max(delayMs || 0, idleBlankTimer.resumeMs)
     }
+    var wasBlanked = faceDisplayBlanked
     faceDisplayBlanked = false
     if (!wakeProcess.running) wakeProcess.running = true
     if (lockRequested) {
       armBlankTimer(delayMs)
-      if (faceUnlockAvailable) {
+      // Only prewarm from runWake when faceAutoStart is enabled and waking from
+      // a blanked display — never when first locking, bumping the mouse, or typing.
+      if (faceUnlockAvailable && faceAutoStart && wasBlanked) {
         var nowPrewarm = Date.now()
         if (nowPrewarm - faceLastPrewarmAtMs >= 500) {
           faceLastPrewarmAtMs = nowPrewarm
