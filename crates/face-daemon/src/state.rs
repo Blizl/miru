@@ -73,6 +73,10 @@ pub struct LastVerdict {
     pub similarity: Option<f32>,
     pub pad_score: Option<f32>,
     pub latency_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inference_ms: Option<u64>,
     pub timestamp_unix: u64,
 }
 
@@ -137,6 +141,7 @@ impl DaemonState {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_verdict(
         &self,
         user: &str,
@@ -144,6 +149,8 @@ impl DaemonState {
         similarity: Option<f32>,
         pad_score: Option<f32>,
         latency_ms: u64,
+        camera_ms: Option<u64>,
+        inference_ms: Option<u64>,
     ) {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -157,6 +164,8 @@ impl DaemonState {
                 similarity,
                 pad_score,
                 latency_ms,
+                camera_ms,
+                inference_ms,
                 timestamp_unix: ts,
             },
         );

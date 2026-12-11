@@ -938,6 +938,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
         Err(e) => (Err(e), ScanTiming::default()),
     };
     let f1_cap_ms = timing.f1_cap_ms;
+    let camera_ms = cam_open_ms.saturating_add(f1_cap_ms);
     let inf_ms = timing.total_inf_ms;
     let fast_confirm = timing.fast_confirm_used;
 
@@ -956,6 +957,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     Some(similarity),
                     Some(pad_score),
                     latency_ms,
+                    Some(camera_ms),
+                    Some(inf_ms),
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "unlocked");
                 info!(
@@ -980,6 +983,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     flash_verified,
                     frames,
                     latency_ms,
+                    camera_ms: Some(camera_ms),
+                    inference_ms: Some(inf_ms),
                 })
             }
             ScanDecision::NoMatch {
@@ -1010,6 +1015,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     Some(best_similarity),
                     Some(pad_score),
                     latency_ms,
+                    Some(camera_ms),
+                    Some(inf_ms),
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
                 auth_fail_json(
@@ -1041,6 +1048,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     None,
                     Some(pad_score),
                     latency_ms,
+                    Some(camera_ms),
+                    Some(inf_ms),
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
                 auth_fail_json(
@@ -1067,6 +1076,8 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     None,
                     None,
                     latency_ms,
+                    Some(camera_ms),
+                    Some(inf_ms),
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "idle");
                 auth_fail_json(

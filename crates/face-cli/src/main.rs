@@ -312,10 +312,16 @@ fn run(cli: Cli) -> Result<u8, u8> {
                     let lat = lv.get("latency_ms").and_then(|v| v.as_u64()).unwrap_or(0);
                     let sim = lv.get("similarity").and_then(|v| v.as_f64());
                     let pad = lv.get("pad_score").and_then(|v| v.as_f64());
+                    let cam = lv.get("camera_ms").and_then(|v| v.as_u64());
+                    let inf = lv.get("inference_ms").and_then(|v| v.as_u64());
+                    let split = match (cam, inf) {
+                        (Some(c), Some(i)) => format!(" [camera={c}ms miru={i}ms]"),
+                        _ => String::new(),
+                    };
                     match (sim, pad) {
-                        (Some(s), Some(p)) => println!("last_verdict: {outcome} (sim={s:.3} pad={p:.2} {lat}ms)"),
-                        (None, Some(p)) => println!("last_verdict: {outcome} (pad={p:.2} {lat}ms)"),
-                        _ => println!("last_verdict: {outcome} ({lat}ms)"),
+                        (Some(s), Some(p)) => println!("last_verdict: {outcome} (sim={s:.3} pad={p:.2} {lat}ms{split})"),
+                        (None, Some(p)) => println!("last_verdict: {outcome} (pad={p:.2} {lat}ms{split})"),
+                        _ => println!("last_verdict: {outcome} ({lat}ms{split})"),
                     }
                 }
             }
@@ -490,13 +496,18 @@ fn run(cli: Cli) -> Result<u8, u8> {
             let p = &resp["payload"];
             let outcome = p["outcome"].as_str().unwrap_or("unknown");
             if resp["ok"].as_bool().unwrap_or(false) && outcome == "unlocked" {
+                let extra = match (p["camera_ms"].as_u64(), p["inference_ms"].as_u64()) {
+                    (Some(c), Some(i)) => format!(" camera={c}ms inference={i}ms"),
+                    _ => String::new(),
+                };
                 println!(
-                    "Verification succeeded: user={} similarity={:.4} pad_score={:.4} frames={} latency={}ms",
+                    "Verification succeeded: user={} similarity={:.4} pad_score={:.4} frames={} latency={}ms{}",
                     p["user"].as_str().unwrap_or(&user),
                     p["similarity"].as_f64().unwrap_or(0.0),
                     p["pad_score"].as_f64().unwrap_or(0.0),
                     p["frames"].as_u64().unwrap_or(0),
                     p["latency_ms"].as_u64().unwrap_or(0),
+                    extra,
                 );
                 Ok(EXIT_OK)
             } else {

@@ -88,6 +88,10 @@ pub struct AuthSuccessPayload {
     pub flash_verified: bool,
     pub frames: usize,
     pub latency_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inference_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
