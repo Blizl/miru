@@ -140,7 +140,8 @@ in
         enable = true;
         control = "sufficient";
         modulePath = "${cfg.package}/lib/security/pam_miru.so";
-        order = 11400;
+        # Run before both `auth substack login` (10100, used by gdm-password) and `pam_unix` (11500).
+        order = 10050;
       };
     });
 

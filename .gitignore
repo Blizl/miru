@@ -4,6 +4,7 @@
 *.pkg.tar.zst
 /onboarding/build/
 /crates/face-pam/c_harness/pam_harness
+/tests/distro_e2e/videos/
 
 # Python virtualenvs & caches
 /benchmarks/.venv/

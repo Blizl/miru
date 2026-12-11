@@ -206,7 +206,7 @@
           in
           assert pamRule.enable;
           assert pamRule.control == "sufficient";
-          assert pamRule.order == 11400;
+          assert pamRule.order == 10050;
           assert svc.User == "root";
           assert svc.Slice == "miru.slice";
           assert svc.RuntimeDirectory == "miru";
