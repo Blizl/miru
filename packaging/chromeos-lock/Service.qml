@@ -36,6 +36,8 @@ Item {
   readonly property bool faceAutoStart: faceAutoStartOverrideSet ? faceAutoStartOverride : (pluginSettings.faceAutoStart !== false)
   property string faceDropStyleOverride: ""
   readonly property string faceDropStyle: faceDropStyleOverride.length > 0 ? faceDropStyleOverride : (pluginSettings.faceDropStyle === "top" ? "top" : "subtle")
+  property string faceStyleOverride: ""
+  readonly property string faceStyle: faceStyleOverride.length > 0 ? faceStyleOverride : (pluginSettings.faceStyle === "avatar" ? "avatar" : "top")
   readonly property var facePamModuleSetting: pluginSettings.facePamModule !== undefined ? pluginSettings.facePamModule : ""
   readonly property string detectedFaceEngine: passwordPamConfigured
     ? FaceUnlockModel.detectPamFaceModule(passwordPamText, facePamModuleSetting)
@@ -929,6 +931,7 @@ Item {
         faceUnlockAvailable: root.faceUnlockAvailable
         facePasswordPrompt: root.facePasswordPrompt
         faceDropStyle: root.faceDropStyle
+        faceStyle: root.faceStyle
         flashChallenge: root.activeFlashChallenge
         awaitingFrameAck: root.currentlyLocked() && sessionLock.secure && root.hasRealScreen() && !root.faceDisplayBlanked && !root.displayFrameRendered
         onPasswordTextEdited: function(password) { root.enteredPassword = password }
@@ -990,6 +993,7 @@ Item {
       faceUnlockAvailable: root.faceUnlockAvailable || root.faceState !== "hidden"
       facePasswordPrompt: root.facePasswordPrompt
       faceDropStyle: root.faceDropStyle
+      faceStyle: root.faceStyle
     }
 
     MouseArea {
@@ -1021,7 +1025,7 @@ Item {
 
   Timer {
     id: faceUnlockTimer
-    interval: 50
+    interval: root.faceStyle === "top" ? 110 : 50
     repeat: false
     onTriggered: {
       root.authenticatingPassword = false

@@ -32,6 +32,7 @@ Item {
   property bool faceUnlockAvailable: false
   property bool facePasswordPrompt: false
   property string faceDropStyle: "subtle"
+  property string faceStyle: "top"
   property var flashChallenge: null
   property bool awaitingFrameAck: false
   property string failureMessage: ""
@@ -96,9 +97,10 @@ Item {
   property bool activityArmed: false
   property real pointerStartX: NaN
   property real pointerStartY: NaN
+  readonly property bool faceTopMinimal: faceStyle === "top"
   readonly property bool showCredentials: (recentActivity || passwordText.length > 0 || errorState || faceState === "failure" || checkingPassword)
     && (!(faceEvaluating || faceScanStarting) || passwordText.length > 0 || errorState)
-  readonly property bool podShown: showCredentials || faceVisible
+  readonly property bool podShown: showCredentials || (!faceTopMinimal && faceVisible)
 
   readonly property bool video: Util.isVideoPath(root.backgroundPath)
 
@@ -307,8 +309,13 @@ Item {
     root.wakeRequested()
     if (root.inputEnabled) root.forcePasswordFocus()
     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-      root.noteActivity()
-      root.submitCurrent()
+      if (root.faceTopMinimal && !root.showCredentials && root.faceUnlockAvailable && root.passwordText.length === 0) {
+        root.wakeRequested()
+        root.submitCurrent()
+      } else {
+        root.noteActivity()
+        root.submitCurrent()
+      }
       event.accepted = true
     } else if (root.activateOnAnyInput) {
       root.noteActivity()
@@ -1369,6 +1376,135 @@ Item {
     FrameAnimation {
       running: root.loadBackground && root.awaitingFrameAck
       onTriggered: root.framePresented()
+    }
+
+    // Subtle Windows-Hello-style top-center indicator directly below the webcam:
+    // stays over the sharp ambient wallpaper without blurring or revealing the profile photo.
+    Rectangle {
+      id: topFacePill
+      objectName: "topFaceIndicator"
+      readonly property bool active: root.faceTopMinimal
+        && !root.showCredentials
+        && (root.faceState === "scanning" || root.faceState === "success")
+      readonly property string captionText: root.faceState === "scanning"
+        ? FaceUnlockModel.faceDetailCaption(root.faceDetail)
+        : ""
+      readonly property bool hasCaption: captionText.length > 0
+
+      anchors.top: parent.top
+      anchors.topMargin: 22
+      anchors.horizontalCenter: parent.horizontalCenter
+      height: 38
+      width: hasCaption ? (38 + topFaceLabel.implicitWidth + 14) : 38
+      radius: height / 2
+      color: root.faceState === "success" ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.36)
+      border.width: 1
+      border.color: root.faceState === "success" ? Qt.rgba(1, 1, 1, 0.50) : Qt.rgba(1, 1, 1, 0.16)
+      opacity: active ? 1.0 : 0.0
+      scale: active ? 1.0 : 0.95
+      visible: opacity > 0.01
+
+      Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(topFacePill.active ? 180 : 120); easing.type: Easing.OutCubic } }
+      Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+      Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+      Behavior on border.color { ColorAnimation { duration: Style.duration(140) } }
+
+      Row {
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: parent.left
+        anchors.leftMargin: 7
+        spacing: 8
+
+        Item {
+          width: 24
+          height: 24
+          anchors.verticalCenter: parent.verticalCenter
+
+          property real orbitPhase: 0.0
+          onOrbitPhaseChanged: topFaceCanvas.requestPaint()
+
+          NumberAnimation on orbitPhase {
+            from: 0.0
+            to: 1.0
+            duration: Style.duration(1250)
+            loops: Animation.Infinite
+            running: topFacePill.active && root.faceState === "scanning" && Style.duration(1250) > 0
+          }
+
+          Connections {
+            target: root
+            function onFaceStateChanged() { topFaceCanvas.requestPaint() }
+          }
+
+          Canvas {
+            id: topFaceCanvas
+            anchors.fill: parent
+            antialiasing: true
+            onPaint: {
+              var ctx = getContext("2d")
+              ctx.clearRect(0, 0, width, height)
+              var cx = width / 2
+              var cy = height / 2
+              var r = 9.5
+
+              if (root.faceState === "success") {
+                // Crisp unlocked ring + minimal checkmark
+                ctx.beginPath()
+                ctx.arc(cx, cy, r, 0, Math.PI * 2)
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.92)"
+                ctx.lineWidth = 1.75
+                ctx.stroke()
+
+                ctx.beginPath()
+                ctx.moveTo(cx - 4.0, cy + 0.3)
+                ctx.lineTo(cx - 1.2, cy + 3.2)
+                ctx.lineTo(cx + 4.4, cy - 2.8)
+                ctx.strokeStyle = "#ffffff"
+                ctx.lineWidth = 2.0
+                ctx.lineCap = "round"
+                ctx.lineJoin = "round"
+                ctx.stroke()
+              } else {
+                // Subtle resting ring
+                ctx.beginPath()
+                ctx.arc(cx, cy, r, 0, Math.PI * 2)
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.24)"
+                ctx.lineWidth = 1.6
+                ctx.stroke()
+
+                // Orbiting white shimmer arc
+                var start = (parent.orbitPhase * Math.PI * 2) - Math.PI / 2
+                var sweep = Math.PI * 0.72
+                ctx.beginPath()
+                ctx.arc(cx, cy, r, start, start + sweep)
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.92)"
+                ctx.lineWidth = 1.85
+                ctx.lineCap = "round"
+                ctx.stroke()
+
+                // Subtle centered eye/camera dot
+                ctx.beginPath()
+                ctx.arc(cx, cy, 2.2, 0, Math.PI * 2)
+                ctx.fillStyle = "rgba(255, 255, 255, 0.78)"
+                ctx.fill()
+              }
+            }
+          }
+        }
+
+        Text {
+          id: topFaceLabel
+          textFormat: Text.PlainText
+          anchors.verticalCenter: parent.verticalCenter
+          visible: topFacePill.hasCaption
+          text: topFacePill.captionText
+          color: root.glassText
+          font.family: Style.font.family
+          font.pixelSize: 12
+          font.weight: Font.Medium
+        }
+      }
     }
 
     Item {
