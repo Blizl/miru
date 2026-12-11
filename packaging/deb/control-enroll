@@ -1,0 +1,11 @@
+Package: miru-enroll
+Version: 0.1.0-1
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: BlizL <https://github.com/Blizl/miru>
+Homepage: https://github.com/Blizl/miru
+Depends: miru (= 0.1.0-1), libqt6core6 | libqt6core6t64, libqt6gui6 | libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window
+Description: Qt Quick face enrollment GUI for Miru
+ Graphical onboarding application for Miru face unlock using Qt 6 / Qt Quick
+ with live camera preview and multi-angle enrollment guidance.

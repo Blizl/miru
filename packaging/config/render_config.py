@@ -213,8 +213,8 @@ def render_from_selection(selection: dict | None, models_dir: str) -> str:
         "[security]",
         "max_failures = 5",
         "lockout_seconds = 300",
-        'allowed_user_services = ["omarchy-lock-password", "hyprlock", "swaylock", "gdm-password", "sddm", "kde", "login"]',
-        'allowed_root_services = ["sudo", "su", "login", "polkit-1", "omarchy-lock-password", "hyprlock", "swaylock", "gdm-password", "sddm", "kde", "miru-test", "faceunlock-test"]',
+        'allowed_user_services = ["omarchy-lock-password", "hyprlock", "swaylock", "gdm-password", "cinnamon-screensaver", "cosmic-greeter", "gnome-screensaver", "lightdm", "sddm", "kde", "login"]',
+        'allowed_root_services = ["sudo", "su", "login", "polkit-1", "password-auth", "system-auth", "omarchy-lock-password", "hyprlock", "swaylock", "gdm-password", "cinnamon-screensaver", "cosmic-greeter", "gnome-screensaver", "lightdm", "sddm", "kde", "miru-test", "faceunlock-test"]',
         f"execution_provider = {toml_str(backend)}",
         f"device = {toml_str(device)}",
     ])

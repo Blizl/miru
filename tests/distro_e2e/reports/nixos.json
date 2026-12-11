@@ -1,0 +1,27 @@
+{
+  "distro": "nixos",
+  "status": "PASS",
+  "timestamp_utc": "2026-12-11T10:07:01Z",
+  "pre_disk_free": "27G free / 464G total (95% used)",
+  "post_disk_free": "27G free / 464G total (95% used)",
+  "pam_service": "security.pam.services.gdm-password (pam_harness --confdir)",
+  "systemd_dropin_used": false,
+  "host_integrity_ok": true,
+  "cleanup_ok": true,
+  "host_nix_store_absent": true,
+  "checks": {
+    "nix_flake_check": "PASS",
+    "nix_build_miru_and_miru_test": "PASS",
+    "nixos_module_eval_and_ort_sha256": "PASS",
+    "packaged_pre_enroll_no_face_ignore": "PASS",
+    "packaged_fail_closed_authinfo_unavail": "PASS",
+    "enroll_aead_0600": "PASS",
+    "bonafide_pam_success": "PASS",
+    "imposter_pam_auth_err": "PASS",
+    "spoof_pam_auth_err": "PASS",
+    "closed_eyes_pam_ignore": "PASS",
+    "no_face_pam_ignore": "PASS"
+  },
+  "notes": "nix_rc=0, inner_json_ok=true",
+  "log_tail": "onnxruntime, and .#checks.x86_64-linux.nixos-module ...\nwarning: not writing modified lock file of flake 'path:/tmp/work':\n\u2022 Added input 'nixpkgs':\n    'github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33?narHash=sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA%3D' (2026-12-06)\nwarning: not writing modified lock file of flake 'path:/tmp/work':\n\u2022 Added input 'nixpkgs':\n    'github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33?narHash=sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA%3D' (2026-12-06)\nthis derivation will be built:\n  /nix/store/3yb8a7in0l7dladvnxp8g65kp91mcv4v-miru-test-0.1.0.drv\nbuilding '/nix/store/3yb8a7in0l7dladvnxp8g65kp91mcv4v-miru-test-0.1.0.drv'...\nwarning: not writing modified lock file of flake 'path:/tmp/work':\n\u2022 Added input 'nixpkgs':\n    'github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33?narHash=sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA%3D' (2026-12-06)\nwarning: not writing modified lock file of flake 'path:/tmp/work':\n\u2022 Added input 'nixpkgs':\n    'github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33?narHash=sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA%3D' (2026-12-06)\n[nixos][ctr] Entering nix develop shell for runtime verification (python3, linux-pam, gcc)...\nwarning: not writing modified lock file of flake 'path:/tmp/work':\n\u2022 Added input 'nixpkgs':\n    'github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33?narHash=sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA%3D' (2026-12-06)\ncopying path '/nix/store/dp63jgz2b1x4g67dcrwyqc3g4czsvm75-rhash-1.4.6' from 'https://cache.nixos.org'...\ncopying path '/nix/store/9ia6kxman3d1067zpwv6ldninxghvz9a-libarchive-3.8.10-lib' from 'https://cache.nixos.org'...\ncopying path '/nix/store/i7f97n9kd85v7y8qz0zf3595y4y7vg7y-curl-8.23.0' from 'https://cache.nixos.org'...\ncopying path '/nix/store/2dzrsk5wpqa34qnj9cdl11gqhbxw4dad-libuv-1.53.0' from 'https://cache.nixos.org'...\ncopying path '/nix/store/alba1v6yhnp6j9r61vi1cvvqd613l5xk-cmake-4.5.0' from 'https://cache.nixos.org'...\nbuilding '/nix/store/7j36475qmpjhi2gd4lcka2wg01f0xnjd-nix-shell-env.drv'...\ncopying path '/nix/store/5nkhmqz763hkvibmrjbwfapcvva1zmcx-source' from 'https://cache.nixos.org'...\nthis path will be fetched (107.5 KiB download, 107.4 KiB unpacked):\n  /nix/store/pxhz9f7mz49mfk08hs4gfmsjgmwwfk8c-bash-interactive-5.3p20-man\ncopying path '/nix/store/pxhz9f7mz49mfk08hs4gfmsjgmwwfk8c-bash-interactive-5.3p20-man' from 'https://cache.nixos.org'...\n[nixos][runtime] Verifying nixosConfigurations / nixosModules.miru evaluated config.toml & ORT SHA-256 ...\n[nixos][runtime] Testing Nix-built mirud (.#miru) pre-enroll PAM_IGNORE (no_face)...\n[nixos][runtime] Starting Nix-built test-camera mirud...\n[nixos][runtime] Enrolled user 'mirutest' (5 captures kept) -> /var/lib/miru/templates/mirutest.bin\n[nixos][runtime] Testing Nix-built mirud (.#miru) fail-closed PAM_AUTHINFO_UNAVAIL with enrolled template...\n[nixos][runtime] NixOS flake, module eval, and runtime E2E PASSED!\n"
+}

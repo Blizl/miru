@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Miru (見る) — Face Unlock for Linux That Photos &amp; Videos Can't Fool</title>
-  <meta name="description" content="Fast, offline RGB face unlock for Linux engineered to Android Class 2 standards. Built in Rust with 4-model ViT anti-spoofing, blink-tolerant eyes-open attention gate, prebuilt miru-bin Arch package, and an optional Omarchy bar plugin." />
+  <meta name="description" content="Fast, offline RGB face unlock for Linux engineered to Android Class 2 standards. Built in Rust with 4-model ViT anti-spoofing, eyes-open attention gate, and verified E2E support across Arch/Omarchy, CachyOS, Debian 12, Ubuntu 24.04, Linux Mint 22, Pop!_OS 24.04, Fedora 42/43, and NixOS." />
   <meta name="theme-color" content="#FBFBFD" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" type="image/png" sizes="64x64" href="favicon.png" />
@@ -361,12 +361,47 @@
     }
     .honest strong { color: var(--ink); }
 
+    /* Distro & lock-screen guide */
+    .distro-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 24px; }
+    .distro-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 18px; padding: 18px 20px;
+      box-shadow: 0 4px 18px rgba(17, 19, 24, 0.03);
+    }
+    .distro-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .distro-name { font-weight: 700; font-size: 0.96rem; color: var(--ink); }
+    .distro-pkg {
+      font-family: var(--mono); font-size: 0.72rem; font-weight: 700;
+      padding: 3px 9px; border-radius: 999px;
+      background: var(--green-soft); color: var(--green); white-space: nowrap;
+    }
+    .distro-meta { font-size: 0.82rem; color: var(--body); line-height: 1.5; }
+    .hook-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; margin-top: 24px; }
+    .hook-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 24px;
+      box-shadow: 0 6px 24px rgba(17, 19, 24, 0.03);
+    }
+    .hook-card h3 { font-size: 1.04rem; font-weight: 700; color: var(--ink); margin-bottom: 8px; }
+    .hook-card p { font-size: 0.9rem; color: var(--body); }
+    .hook-code {
+      margin-top: 12px; background: #14171F; color: #E5E9F0;
+      border-radius: 12px; padding: 12px 14px; overflow-x: auto;
+      font-family: var(--mono); font-size: 0.8rem; line-height: 1.6;
+    }
+    .hook-code .c { color: #7C879C; }
+    .e2e-banner {
+      margin-bottom: 24px; padding: 14px 20px; border-radius: 16px;
+      background: var(--green-soft); border: 1px solid rgba(14, 159, 110, 0.18);
+      font-size: 0.88rem; color: var(--ink); text-align: center;
+    }
+
     footer { text-align: center; padding: 32px 0 48px; font-size: 0.86rem; color: var(--muted); }
     footer a { color: var(--ink); font-weight: 500; margin: 0 10px; }
     footer a:hover { color: var(--accent); }
 
     @media (max-width: 860px) {
-      .showcase, .steps-grid, .opt-grid, .stats-row, .bars-grid, .drawer-grid { grid-template-columns: 1fr; }
+      .showcase, .steps-grid, .opt-grid, .stats-row, .bars-grid, .drawer-grid, .distro-grid, .hook-grid { grid-template-columns: 1fr; }
       .opt-block { padding: 22px; }
       .nav-links { display: none; }
       .nav-mobile-actions { display: flex; }
@@ -389,6 +424,7 @@
         <a href="#how">How it works</a>
         <a href="#proof">Benchmarks</a>
         <a href="#compare">Compare</a>
+        <a href="#lockscreen">Lock screens</a>
         <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub</a>
         <a class="nav-cta" href="#install">Get Miru</a>
       </div>
@@ -404,6 +440,7 @@
       <a href="#how">How it works</a>
       <a href="#proof">Benchmarks</a>
       <a href="#compare">Compare</a>
+      <a href="#lockscreen">Lock screens</a>
       <a href="#install">Install Miru</a>
       <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub ↗</a>
       <a href="https://github.com/Blizl/omarchy-miru" target="_blank" rel="noopener">Omarchy Widget ↗</a>
@@ -412,10 +449,10 @@
 
   <main class="container">
     <header class="hero">
-      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · 7-model ONNX · Prebuilt Arch package</div>
+      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · 7-model ONNX · Verified E2E across 8 Linux distros</div>
       <h1>Look at your laptop.<br/>You’re in.</h1>
       <p class="hero-sub">
-        Fast, private face unlock for Linux that works on ordinary RGB webcams—with eyes-open attention gating, 4-model ViT anti-spoofing, and a 1-line Arch install.
+        Fast, private face unlock for Linux that works on ordinary RGB webcams—with eyes-open attention gating, 4-model ViT anti-spoofing, and a 1-line multi-distro installer for your existing lock screen.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#install">Install Miru</a>
@@ -684,7 +721,7 @@
             </tr>
             <tr>
               <td><strong>Packaging &amp; desktop scope</strong></td>
-              <td class="hi"><span class="yes">Prebuilt <code>miru-bin</code> + Rust</span><span class="sub">Any PAM + optional Omarchy bar widget</span></td>
+              <td class="hi"><span class="yes">Prebuilt <code>.pkg.tar.zst</code> / <code>.deb</code> / <code>.rpm</code> + NixOS</span><span class="sub">Any PAM lock screen + optional Omarchy bar widget</span></td>
               <td>Python + PAM<span class="sub">+ Omarchy bar widget</span></td>
               <td>C++ / OpenCV<span class="sub">Omarchy 4 only</span></td>
               <td>Rust / ONNX<span class="sub">Omarchy 4 only</span></td>
@@ -749,7 +786,7 @@
             </tr>
             <tr>
               <td><strong>Install &amp; lock-screen support</strong></td>
-              <td class="hi"><span class="yes">1-line <code>miru-bin</code> + Any PAM</span><span class="sub">Arch <code>.pkg.tar.zst</code> · Hyprlock, Swaylock, GDM, SDDM, KDE, Omarchy</span></td>
+              <td class="hi"><span class="yes">1-line multi-distro + NixOS flake</span><span class="sub">Arch/CachyOS, Debian/Ubuntu/Mint/Pop!_OS, Fedora SELinux, NixOS</span></td>
               <td>Distro pkgs + PAM</td>
               <td>Cargo / source + PAM</td>
               <td>Python + PAM</td>
@@ -768,32 +805,209 @@
       </div>
     </section>
 
+    <section id="lockscreen">
+      <div class="sec-center">
+        <div class="kicker">Works with your existing desktop</div>
+        <h2>How Miru hooks into your lock screen</h2>
+        <p class="sec-sub"><strong>No custom lock screen required.</strong> Miru plugs directly into your existing desktop lock screen and login greeter via standard Linux PAM. Running <code>install-miru.sh</code> (or <code>sudo miru setup-pam</code>) auto-detects your setup and saves a clean backup before making changes.</p>
+      </div>
+
+      <div class="e2e-banner">
+        <strong>Verified Multi-Distro E2E Support:</strong> All 7 newly added distros passed automated real-environment E2E verification—including <code>systemd</code> service sandboxing, real PAM stacks, SELinux Enforcing (<code>0</code> AVC denials on Fedora), and NixOS module evaluation + runtime roundtrip.
+      </div>
+
+      <div class="distro-grid">
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">Arch / Omarchy</span>
+            <span class="distro-pkg">.pkg.tar.zst</span>
+          </div>
+          <div class="distro-meta"><code>miru-bin</code> · <code>omarchy-lock-password</code>, <code>hyprlock</code>, <code>swaylock</code>, plus optional <code>omarchy-miru</code> widget.</div>
+        </div>
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">CachyOS</span>
+            <span class="distro-pkg">.pkg.tar.zst</span>
+          </div>
+          <div class="distro-meta"><code>miru-bin</code> · <code>sddm</code> &amp; <code>kde</code> Plasma lock screen and login greeter.</div>
+        </div>
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">Debian 12 (Bookworm)</span>
+            <span class="distro-pkg">.deb</span>
+          </div>
+          <div class="distro-meta">glibc 2.36 baseline · <code>gdm-password</code> / <code>sddm</code> via <code>@include common-auth</code>.</div>
+        </div>
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">Ubuntu 24.04 LTS</span>
+            <span class="distro-pkg">.deb</span>
+          </div>
+          <div class="distro-meta">Prebuilt <code>.deb</code> + Qt 6 <code>miru-enroll</code> · GNOME <code>gdm-password</code>.</div>
+        </div>
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">Linux Mint 22</span>
+            <span class="distro-pkg">.deb</span>
+          </div>
+          <div class="distro-meta">Prebuilt <code>.deb</code> · Cinnamon <code>cinnamon-screensaver</code> lock screen.</div>
+        </div>
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">Pop!_OS 24.04</span>
+            <span class="distro-pkg">.deb</span>
+          </div>
+          <div class="distro-meta">Prebuilt <code>.deb</code> · COSMIC desktop <code>cosmic-greeter</code> PAM wiring.</div>
+        </div>
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">Fedora 42 / 43</span>
+            <span class="distro-pkg">.rpm + SELinux</span>
+          </div>
+          <div class="distro-meta">SELinux Enforcing <code>miru.pp</code> policy (0 AVC denials) + <code>authselect</code> <code>custom/miru</code>.</div>
+        </div>
+        <div class="distro-card">
+          <div class="distro-head">
+            <span class="distro-name">NixOS</span>
+            <span class="distro-pkg">flake.nix</span>
+          </div>
+          <div class="distro-meta"><code>nixosModules.miru</code> &amp; declarative <code>services.miru</code> PAM + <code>mirud</code>.</div>
+        </div>
+      </div>
+
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>Desktop / Lock Screen</th>
+              <th>Distributions</th>
+              <th>PAM Service Wired</th>
+              <th>How it works</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>GNOME</strong></td>
+              <td>Ubuntu, Debian, Fedora</td>
+              <td><code>gdm-password</code> · <code>authselect</code> (<code>custom/miru</code>)</td>
+              <td>Auto-wired into GNOME’s built-in lock screen &amp; GDM login</td>
+            </tr>
+            <tr>
+              <td><strong>Cinnamon</strong></td>
+              <td>Linux Mint</td>
+              <td><code>cinnamon-screensaver</code></td>
+              <td>Auto-wired into Cinnamon’s default screen locker</td>
+            </tr>
+            <tr>
+              <td><strong>COSMIC</strong></td>
+              <td>Pop!_OS</td>
+              <td><code>cosmic-greeter</code></td>
+              <td>Auto-wired with <code>service=cosmic-greeter</code></td>
+            </tr>
+            <tr>
+              <td><strong>KDE Plasma / SDDM</strong></td>
+              <td>CachyOS, Arch, Fedora</td>
+              <td><code>sddm</code> / <code>kde</code></td>
+              <td>Covers SDDM greeter &amp; KDE screen locker (<code>allow_setuid</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>Hyprlock / Swaylock / Omarchy</strong></td>
+              <td>Arch, Omarchy, NixOS</td>
+              <td><code>hyprlock</code>, <code>swaylock</code>, <code>omarchy-lock-password</code></td>
+              <td>Supports Wayland lockers &amp; lid-open camera pre-warm</td>
+            </tr>
+            <tr>
+              <td><strong>NixOS (Declarative)</strong></td>
+              <td>NixOS</td>
+              <td><code>services.miru.pamServices = [ ... ];</code></td>
+              <td>Generates <code>security.pam.services</code> rules cleanly on rebuild</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="hook-grid">
+        <div class="hook-card">
+          <h3>What happens when you lock &amp; unlock</h3>
+          <p>Wake or focus your lock screen (or press <strong>Enter</strong> with an empty password field if your greeter waits for submission). Miru shows <code>Miru: look at the camera</code> and unlocks in ~0.46 s—while <strong>typing your password always works immediately as fallback</strong>.</p>
+        </div>
+        <div class="hook-card">
+          <h3>Optional scan indicator (<code>miru-indicator</code>)</h3>
+          <p>If your desktop doesn’t have a built-in camera ring, pass <code>--with-lock-indicator</code> during install or run <code>miru-indicator &amp;</code> (or add it to autostart) for a sleek floating scan pill over <code>/run/miru/ui.sock</code>.</p>
+        </div>
+      </div>
+
+      <div class="hook-card" style="margin-top:18px;">
+        <h3>Enroll, check status &amp; undo in 1 command</h3>
+        <p>Guided enrollment works out of the box—and if you ever want to revert, Miru restores your backed-up lock-screen config in one command.</p>
+        <pre class="hook-code"><span class="c"># Enroll with the Qt 6 guided app (or headless: sudo miru enroll --user "$USER")</span>
+miru-enroll --user "$USER"
+
+<span class="c"># Verify PAM wiring and daemon health</span>
+miru status
+
+<span class="c"># Cleanly restore your original lock-screen PAM config (on NixOS: services.miru.enable = false;)</span>
+sudo miru unwire-pam</pre>
+      </div>
+    </section>
+
     <section id="install">
       <div class="sec-center">
         <div class="kicker">Get started</div>
         <h2>Ready in minutes</h2>
-        <p class="sec-sub">Install the prebuilt SHA-256-verified <code>miru-bin</code> Arch package in one line, or build from source for Hyprlock, Swaylock, GDM, SDDM, and KDE.</p>
+        <p class="sec-sub">One command auto-detects <strong>Arch / CachyOS / Omarchy</strong> (<code>.pkg.tar.zst</code>), <strong>Debian / Ubuntu / Linux Mint / Pop!_OS</strong> (<code>.deb</code>), and <strong>Fedora</strong> (<code>.rpm</code> + SELinux <code>miru.pp</code>), or prints your <strong>NixOS</strong> <code>flake.nix</code> snippet.</p>
       </div>
 
       <div class="install-card">
         <div class="tabs" role="tablist" aria-label="Install method">
-          <button class="tab install-tab active" role="tab" aria-selected="true" onclick="setTab('arch', this)">Arch / Omarchy (1-Line)</button>
+          <button class="tab install-tab active" role="tab" aria-selected="true" onclick="setTab('quick', this)">1-Line Installer (All Distros)</button>
+          <button class="tab install-tab" role="tab" aria-selected="false" onclick="setTab('nixos', this)">NixOS (Flake)</button>
           <button class="tab install-tab" role="tab" aria-selected="false" onclick="setTab('omarchy', this)">Omarchy Bar Widget</button>
           <button class="tab install-tab" role="tab" aria-selected="false" onclick="setTab('linux', this)">Build from Source</button>
         </div>
-        <div id="code-arch" class="code">
-          <button class="copy" type="button" onclick="copyCode('pre-arch', this)">Copy</button>
-<pre id="pre-arch"><span class="c"># Downloads SHA-256-verified miru-bin .pkg.tar.zst, fetches the 7 ONNX models,</span>
-<span class="c"># pins your USB webcam, enables mirud.service, and wires PAM automatically</span>
+        <div id="code-quick" class="code">
+          <button class="copy" type="button" onclick="copyCode('pre-quick', this)">Copy</button>
+<pre id="pre-quick"><span class="c"># Auto-detects Arch/CachyOS/Omarchy (.pkg.tar.zst), Debian/Ubuntu/Mint/Pop!_OS (.deb),</span>
+<span class="c"># Fedora (.rpm + SELinux miru.pp + authselect), or prints NixOS flake setup.</span>
+<span class="c"># Downloads SHA-256-verified packages + 7 ONNX models, pins webcam, and wires PAM:</span>
 curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
 
-<span class="c"># Optional: toggle eyes-open attention gate or launch ui.sock scan indicator</span>
-miru attention on --user "$USER"</pre>
+<span class="c"># Optional: floating scan pill, custom PAM target, or undo PAM wiring</span>
+<span class="c"># ... | bash -s -- --with-lock-indicator --pam-service gdm-password</span>
+<span class="c"># sudo miru unwire-pam</span></pre>
+        </div>
+        <div id="code-nixos" class="code" style="display:none;">
+          <button class="copy" type="button" onclick="copyCode('pre-nixos', this)">Copy</button>
+<pre id="pre-nixos"><span class="c"># In your system flake.nix:</span>
+{
+  inputs.miru.url = "github:Blizl/miru";
+
+  outputs = { nixpkgs, miru, ... }: {
+    nixosConfigurations.&lt;host&gt; = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        miru.nixosModules.miru
+        {
+          services.miru = {
+            enable = true;
+            enableGui = true;
+            pamServices = [ "gdm-password" "hyprlock" "swaylock" "sddm" "kde" ];
+          };
+        }
+      ];
+    };
+  };
+}
+
+<span class="c"># Rebuild, fetch SHA-256-verified models, and enroll:</span>
+sudo nixos-rebuild switch --flake .#&lt;host&gt;
+sudo /run/current-system/sw/share/miru/fetch-models.sh --dir /var/lib/miru/models
+miru-enroll --user "$USER"</pre>
         </div>
         <div id="code-omarchy" class="code" style="display:none;">
           <button class="copy" type="button" onclick="copyCode('pre-omarchy', this)">Copy</button>
-<pre id="pre-omarchy"><span class="c"># 1. Install Miru engine (1-line prebuilt Arch package)</span>
+<pre id="pre-omarchy"><span class="c"># 1. Install Miru engine (1-line prebuilt Arch/Omarchy package)</span>
 curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
 
@@ -878,9 +1092,10 @@ miru-enroll --user "$USER"</pre>
       });
       btn.classList.add('active');
       btn.setAttribute('aria-selected', 'true');
-      document.getElementById('code-arch').style.display = name === 'arch' ? 'block' : 'none';
-      document.getElementById('code-omarchy').style.display = name === 'omarchy' ? 'block' : 'none';
-      document.getElementById('code-linux').style.display = name === 'linux' ? 'block' : 'none';
+      ['quick', 'nixos', 'omarchy', 'linux'].forEach(id => {
+        const el = document.getElementById('code-' + id);
+        if (el) el.style.display = name === id ? 'block' : 'none';
+      });
     }
 
     function fallbackCopy(text) {

@@ -1,0 +1,7 @@
+/usr/bin/mirud                               --  gen_context(system_u:object_r:mirud_exec_t,s0)
+/etc/miru(/.*)?                                  gen_context(system_u:object_r:miru_etc_t,s0)
+/var/lib/miru(/.*)?                              gen_context(system_u:object_r:miru_var_lib_t,s0)
+/run/miru(/.*)?                                  gen_context(system_u:object_r:miru_var_run_t,s0)
+/usr/lib64/security/pam_miru\.so             --  gen_context(system_u:object_r:lib_t,s0)
+/usr/lib/security/pam_miru\.so               --  gen_context(system_u:object_r:lib_t,s0)
+/usr/lib/miru/.*\.so.*                           gen_context(system_u:object_r:lib_t,s0)

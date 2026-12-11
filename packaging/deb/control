@@ -1,0 +1,13 @@
+Package: miru
+Version: 0.1.0-1
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: BlizL <https://github.com/Blizl/miru>
+Homepage: https://github.com/Blizl/miru
+Depends: libc6 (>= 2.36), libpam0g, libturbojpeg0 | libturbojpeg, libstdc++6, libgcc-s1, python3, curl, ca-certificates
+Recommends: miru-enroll
+Description: Class-2 RGB face unlock for Linux
+ Miru provides local root-isolated biometric face unlock for Linux lock screens
+ and PAM services with a 4-model ViT-Base anti-spoofing cascade, eyes-open
+ attention gate, and ChaCha20-Poly1305 encrypted per-user templates.

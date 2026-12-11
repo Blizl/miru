@@ -43,7 +43,7 @@ pub enum InferenceError {
         #[source]
         source: std::io::Error,
     },
-    #[error("ONNX Runtime shared library not found (checked ORT_DYLIB_PATH and /usr/lib/miru/libonnxruntime.so)")]
+    #[error("ONNX Runtime shared library not found (checked ORT_DYLIB_PATH, /usr/lib/miru/libonnxruntime.so, and /usr/lib64/miru/libonnxruntime.so)")]
     OrtLibraryNotFound,
     #[error("ONNX Runtime library verification failed for {path}: missing expected SHA-256")]
     MissingOrtDylibSha256 { path: PathBuf },
@@ -186,25 +186,25 @@ fn find_venv_ort_dylib(workspace_root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn resolve_ort_dylib_path(security: &SecurityConfig) -> Result<PathBuf, InferenceError> {
+fn resolve_ort_dylib_path_with(
+    security: &SecurityConfig,
+    env_ort_path: Option<&Path>,
+    system_candidates: &[&Path],
+    workspace_root: &Path,
+) -> Result<PathBuf, InferenceError> {
     if let Some(p) = security.ort_dylib_path.as_ref() {
         return Ok(p.clone());
     }
-    if let Some(env_p) = std::env::var_os("ORT_DYLIB_PATH") {
-        let p = PathBuf::from(env_p);
-        if p.is_file() {
-            return Ok(p);
+    if let Some(p) = env_ort_path
+        && p.is_file()
+    {
+        return Ok(p.to_path_buf());
+    }
+    for candidate in system_candidates {
+        if candidate.is_file() {
+            return Ok(candidate.to_path_buf());
         }
     }
-    let system_p = Path::new("/usr/lib/miru/libonnxruntime.so");
-    if system_p.is_file() {
-        return Ok(system_p.to_path_buf());
-    }
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .unwrap_or(manifest_dir);
     if let Some(venv_so) = find_venv_ort_dylib(workspace_root) {
         return Ok(venv_so);
     }
@@ -213,6 +213,24 @@ fn resolve_ort_dylib_path(security: &SecurityConfig) -> Result<PathBuf, Inferenc
         return Ok(cache_so);
     }
     Err(InferenceError::OrtLibraryNotFound)
+}
+
+fn resolve_ort_dylib_path(security: &SecurityConfig) -> Result<PathBuf, InferenceError> {
+    let env_ort = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap_or(manifest_dir);
+    resolve_ort_dylib_path_with(
+        security,
+        env_ort.as_deref(),
+        &[
+            Path::new("/usr/lib/miru/libonnxruntime.so"),
+            Path::new("/usr/lib64/miru/libonnxruntime.so"),
+        ],
+        workspace_root,
+    )
 }
 
 pub fn verify_ort_dylib_sha256(path: &Path, expected_hex: &str) -> Result<PathBuf, InferenceError> {
@@ -1732,5 +1750,74 @@ impl InferenceEngine {
         height: u32,
     ) -> Result<Option<FrameInference>, InferenceError> {
         self.infer_frame_with_attention(rgb, width, height, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_ort_dylib_path_respects_priority_and_lib64_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_so = tmp.path().join("cfg/libonnxruntime.so");
+        let env_so = tmp.path().join("env/libonnxruntime.so");
+        let lib_so = tmp.path().join("usr/lib/miru/libonnxruntime.so");
+        let lib64_so = tmp.path().join("usr/lib64/miru/libonnxruntime.so");
+        let ws_root = tmp.path().join("ws");
+
+        for p in [&env_so, &lib_so, &lib64_so] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"ort").unwrap();
+        }
+
+        // 1. security.ort_dylib_path has highest priority (even over ORT_DYLIB_PATH & system dirs)
+        let mut sec = SecurityConfig {
+            ort_dylib_path: Some(cfg_so.clone()),
+            ..SecurityConfig::default()
+        };
+        assert_eq!(
+            resolve_ort_dylib_path_with(
+                &sec,
+                Some(&env_so),
+                &[&lib_so, &lib64_so],
+                &ws_root,
+            )
+            .unwrap(),
+            cfg_so
+        );
+
+        // 2. ORT_DYLIB_PATH beats system dirs
+        sec.ort_dylib_path = None;
+        assert_eq!(
+            resolve_ort_dylib_path_with(
+                &sec,
+                Some(&env_so),
+                &[&lib_so, &lib64_so],
+                &ws_root,
+            )
+            .unwrap(),
+            env_so
+        );
+
+        // 3. /usr/lib/miru beats /usr/lib64/miru
+        assert_eq!(
+            resolve_ort_dylib_path_with(&sec, None, &[&lib_so, &lib64_so], &ws_root).unwrap(),
+            lib_so
+        );
+
+        // 4. /usr/lib64/miru fallback when /usr/lib/miru is absent
+        let missing_lib = tmp.path().join("usr/lib/miru/missing.so");
+        assert_eq!(
+            resolve_ort_dylib_path_with(&sec, None, &[&missing_lib, &lib64_so], &ws_root).unwrap(),
+            lib64_so
+        );
+
+        // 5. Missing everywhere returns OrtLibraryNotFound
+        let missing_lib64 = tmp.path().join("usr/lib64/miru/missing.so");
+        assert!(matches!(
+            resolve_ort_dylib_path_with(&sec, None, &[&missing_lib, &missing_lib64], &ws_root),
+            Err(InferenceError::OrtLibraryNotFound)
+        ));
     }
 }

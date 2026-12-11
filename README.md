@@ -4,7 +4,7 @@
 
 Fast, hardened, fully offline **RGB face unlock for Linux**, engineered and benchmarked to **Android Biometric Class 2 (Weak)** standards for laptops and desktops without infrared (IR) cameras.
 
-Works standalone on any Linux desktop via standard PAM (**Omarchy**, **Hyprlock**, **Swaylock**, **GDM**, **SDDM**, **KDE**) with a 1-line prebuilt **`miru-bin`** Arch package installer, an optional companion Omarchy bar widget (**`omarchy-miru`**), and an optional lock-screen scan indicator over `/run/miru/ui.sock`.
+Works standalone on any Linux desktop via standard PAM (**GNOME / GDM**, **Cinnamon**, **COSMIC**, **KDE Plasma / SDDM**, **Hyprlock**, **Swaylock**, **Omarchy**) with a 1-line multi-distro installer (**`install-miru.sh`** for `.pkg.tar.zst`, `.deb`, `.rpm`, and **NixOS** flake guidance), an optional companion Omarchy bar widget (**`omarchy-miru`**), and an optional lock-screen scan indicator over `/run/miru/ui.sock`.
 
 Built in Rust (`mirud`, `miru`, `pam_miru.so`) with a native Qt 6 / QML guided enrollment app (`miru-enroll`) and reproducible ISO/IEC 30107-3 & 500k-impostor benchmarks.
 
@@ -73,8 +73,76 @@ CLI / Onboarding GUI    ──► /run/miru/ctl.sock  (0600, root-only via pkexe
 
 ### Two-System Ecosystem
 
-1. **Core Linux Engine (this repo — `miru`):** Works on any Linux distro via PAM (`omarchy-lock-password`, `hyprlock`, `swaylock`, `gdm-password`, `sddm`, `kde`). No desktop plugin required.
+1. **Core Linux Engine (this repo — `miru`):** Works on any Linux distro via standard PAM (`gdm-password`, `authselect`, `cinnamon-screensaver`, `cosmic-greeter`, `sddm`, `kde`, `hyprlock`, `swaylock`, `omarchy-lock-password`). No custom lock screen or desktop plugin required.
 2. **Optional Omarchy Bar Plugin (`omarchy-miru`):** Native Omarchy top-bar status widget & panel showing daemon health, enrolled status, last scan verdict, attention-gate toggle (`require_attention`), 1-click **Test Scan**, and 1-click **Enroll / Re-enroll**.
+
+---
+
+## Verified Multi-Distro Support
+
+All 7 newly added distributions passed automated real-environment E2E verification—including `systemd` service hardening, real PAM stack authentication (`pam_harness` / `authselect`), SELinux Enforcing (`0` AVC denials on Fedora), and NixOS module evaluation + runtime roundtrip.
+
+| Distribution | Package / Integration | Security & PAM Stack | Verified Lock Screen / Greeter Targets |
+|---|---|---|---|
+| **Arch Linux / Omarchy** | Prebuilt `miru-bin` (`.pkg.tar.zst`) | `systemd` sandbox + direct PAM | `omarchy-lock-password`, `hyprlock`, `swaylock`, `omarchy-miru` widget |
+| **CachyOS** | Prebuilt `miru-bin` (`.pkg.tar.zst`) | `systemd` sandbox + direct PAM | `sddm`, `kde` |
+| **Debian 12 (Bookworm)** | Prebuilt `.deb` (`libc6 >= 2.36` baseline) | `systemd` sandbox + `@include common-auth` PAM | `gdm-password`, `sddm` |
+| **Ubuntu 24.04 LTS** | Prebuilt `.deb` | `systemd` sandbox + `@include common-auth` PAM | `gdm-password` |
+| **Linux Mint 22** | Prebuilt `.deb` | `systemd` sandbox + `@include common-auth` PAM | `cinnamon-screensaver` |
+| **Pop!_OS 24.04** | Prebuilt `.deb` | `systemd` sandbox + `@include common-auth` PAM | `cosmic-greeter` |
+| **Fedora Workstation (42 / 43)** | Prebuilt `.rpm` | SELinux Enforcing (`miru.pp`, 0 AVC denials) + `authselect` `custom/miru` | `gdm-password` / `sddm` / `kde` via `authselect` |
+| **NixOS** | `flake.nix` + `nixosModules.miru` (`services.miru`) | Declarative `systemd` + `security.pam.services` | `gdm-password`, `hyprlock`, `swaylock`, `sddm`, `kde` |
+
+---
+
+## How Miru Hooks into Your Lock Screen (by Distro / Desktop)
+
+### 1. No custom lock screen required
+
+You do **not** need Omarchy, Hyprlock, or a custom lock screen to use Miru. Miru plugs directly into your existing desktop lock screen and login greeter via Linux **PAM** (Pluggable Authentication Modules). Running `install-miru.sh` (or `sudo miru setup-pam` afterward) automatically detects your active desktop's lock-screen PAM stack, saves a clean backup in `/etc/miru/backup/`, and inserts `pam_miru.so` ahead of password authentication.
+
+### 2. Per-distro / desktop lock-screen hookup table
+
+| Desktop / Lock Screen | Distros | PAM Target Wired Automatically | Notes |
+|---|---|---|---|
+| **GNOME** | Ubuntu, Debian, Fedora | `gdm-password` (Debian/Ubuntu) · `authselect` `custom/miru` (Fedora) | Works with GNOME's built-in lock screen & GDM login |
+| **Cinnamon** | Linux Mint | `cinnamon-screensaver` | Works with Cinnamon's default screen locker |
+| **COSMIC** | Pop!_OS | `cosmic-greeter` | Automatically passes `service=cosmic-greeter` |
+| **KDE Plasma / SDDM** | CachyOS, Arch, Fedora | `sddm` / `kde` | Handles SDDM login and KDE Plasma screen locker (`allow_setuid`) |
+| **Hyprlock / Swaylock / Omarchy** | Arch, Omarchy, NixOS | `hyprlock`, `swaylock`, `omarchy-lock-password` | Supports Wayland compositor lock screens & lid-open pre-warm |
+| **NixOS (Declarative)** | NixOS | `services.miru.pamServices = [ ... ];` | Defaults to `[ "gdm-password" "hyprlock" "swaylock" "sddm" "kde" ]` |
+
+> Need to target a specific `/etc/pam.d/<service>` explicitly? Pass `--pam-service <name>` to `install-miru.sh` or run `sudo miru setup-pam --service <name>`.
+
+### 3. What happens when you lock & unlock
+
+1. Lock your screen as usual (`Super+L` / lid close / desktop menu).
+2. Wake or focus the lock screen (on greeters that wait for submission before starting PAM, press **Enter** with an empty password field) to start a fast face scan (`Miru: look at the camera`).
+3. Look at your webcam with your eyes open—Miru unlocks in ~0.46 s (pre-warmed) and shuts the camera LED off ~130 ms later.
+4. **Password fallback always works immediately:** if it's pitch dark, you're wearing a mask, or you don't want to wait, just type your normal login password at any time.
+
+### 4. Optional floating scan indicator (`miru-indicator`)
+
+For desktops without a built-in camera ring, Miru includes an opt-in Qt Quick floating scan pill driven by `miru watch-ui` over `/run/miru/ui.sock` (showing `scanning`, `eyes_closed`, `look_at_screen`, `unlocked`, and `failed` states). Pass `--with-lock-indicator` to `install-miru.sh` / `install.sh`, or start it anytime:
+
+```bash
+miru-indicator &   # or add `miru-indicator` to your desktop / compositor autostart
+```
+
+### 5. Enroll & Undo in 1 command
+
+```bash
+# Enroll with the guided Qt 6 UI (or headless CLI: sudo miru enroll --user "$USER")
+miru-enroll --user "$USER"
+
+# Verify PAM wiring, daemon health, and enrolled status
+miru status
+
+# Undo PAM wiring cleanly and restore your original lock-screen config from backup
+sudo miru unwire-pam
+```
+
+*(On NixOS, set `services.miru.enable = false;` and run `sudo nixos-rebuild switch` to cleanly remove the PAM rules and service.)*
 
 ---
 
@@ -82,16 +150,55 @@ CLI / Onboarding GUI    ──► /run/miru/ctl.sock  (0600, root-only via pkexe
 
 Users don't need to pick models manually—the installer ships with one vetted, SHA-256-pinned 7-model pack (`SCRFD-2.5G` + `ArcFace w600k_r50` + `MiniFASNetV2/V1SE` + `ViT-Base` + `MobileViTv2` + `OCEC-M`, ~521 MB total) downloaded and verified automatically during install.
 
-### Option 1: Prebuilt `miru-bin` Arch / Omarchy 1-Line Install (Recommended)
+### Option 1: 1-Line Multi-Distro Installer (`install-miru.sh` / `packaging/quick-install.sh`)
 
-Downloads the SHA-256-verified `miru-bin` `.pkg.tar.zst` package from GitHub Releases, installs via `pacman -U`, fetches & verifies the 7 ONNX models, pins your USB webcam, starts `mirud.service`, and wires PAM:
+Auto-detects your distribution, downloads the SHA-256-verified prebuilt package for **Arch / CachyOS / Omarchy** (`miru-bin-*.pkg.tar.zst`), **Debian / Ubuntu / Linux Mint / Pop!_OS** (`.deb`), or **Fedora** (`.rpm` + SELinux `miru.pp` policy), fetches & verifies the 7 ONNX models, pins your USB webcam, enables `mirud.service`, and wires PAM automatically (or prints ready-to-paste `flake.nix` config if run on **NixOS**):
 
 ```bash
 curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
 ```
 
-### Option 2: Build from Source (Any Linux Distro)
+Useful installer flags (pass after `bash -s --`):
+- `--pam-service <name>`: target a specific PAM service (e.g. `gdm-password`, `cinnamon-screensaver`, `cosmic-greeter`, `sddm`, `kde`, `hyprlock`, `swaylock`)
+- `--with-lock-indicator`: verify opt-in `/usr/bin/miru-indicator` scan pill readiness
+- `--no-pam`: install packages and models without modifying PAM yet
+
+### Option 2: NixOS (`flake.nix` + `nixosModules.miru`)
+
+Add Miru as a flake input and enable `services.miru`:
+
+```nix
+{
+  inputs.miru.url = "github:Blizl/miru";
+
+  outputs = { nixpkgs, miru, ... }: {
+    nixosConfigurations.<host> = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        miru.nixosModules.miru   # or miru.nixosModules.default
+        {
+          services.miru = {
+            enable = true;
+            enableGui = true;    # installs miru-enroll Qt Quick GUI
+            # pamServices = [ "gdm-password" "hyprlock" "swaylock" "sddm" "kde" ];
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+Then rebuild and fetch the SHA-256-verified models:
+
+```bash
+sudo nixos-rebuild switch --flake .#<host>
+sudo /run/current-system/sw/share/miru/fetch-models.sh --dir /var/lib/miru/models
+miru-enroll --user "$USER"
+```
+
+### Option 3: Build from Source (Any Linux Distro)
 
 #### Prerequisites
 
@@ -122,7 +229,7 @@ miru verify --user "$USER"
 ```
 
 Optional flags for `install.sh`:
-- `--pam-service hyprlock` (target a specific `/etc/pam.d/<service>` such as `hyprlock`, `swaylock`, `gdm-password`, `sddm`, `kde`)
+- `--pam-service <name>` (target a specific `/etc/pam.d/<service>` such as `gdm-password`, `cinnamon-screensaver`, `cosmic-greeter`, `sddm`, `kde`, `hyprlock`, `swaylock`)
 - `--with-lock-indicator` (install opt-in `/usr/bin/miru-indicator` QML overlay driven by `miru watch-ui` over `/run/miru/ui.sock`)
 
 > **Maintainer note (hosting the default model pack on GitHub Releases):**
@@ -135,10 +242,18 @@ Optional flags for `install.sh`:
 ### Uninstall
 
 ```bash
-# Arch package (`miru-bin`)
+# Arch / CachyOS / Omarchy (`miru-bin`)
 sudo pacman -Rns miru-bin
 
-# Or source install (restores backed-up PAM & optional lock files; preserves templates unless --purge)
+# Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)
+sudo miru unwire-pam && sudo apt remove miru miru-enroll
+
+# Fedora (`.rpm`)
+sudo miru unwire-pam && sudo dnf remove miru miru-enroll
+
+# NixOS: set `services.miru.enable = false;` in flake.nix and run `sudo nixos-rebuild switch`
+
+# Source install (restores backed-up PAM & optional lock files; preserves templates unless --purge)
 sudo ./packaging/uninstall.sh --user "$USER"
 ```
 

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1:-}" in
+  remove|deconfigure)
+    if [[ -d /run/systemd/system ]]; then
+      if systemctl is-active --quiet mirud.service 2>/dev/null || systemctl is-enabled --quiet mirud.service 2>/dev/null; then
+        systemctl disable --now mirud.service >/dev/null 2>&1 || true
+      fi
+    fi
+    if [[ "$1" == "remove" && -x /usr/bin/miru ]]; then
+      /usr/bin/miru unwire-pam >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+
+exit 0

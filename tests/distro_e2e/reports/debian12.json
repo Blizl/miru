@@ -1,0 +1,31 @@
+{
+  "distro": "debian12",
+  "status": "PASS",
+  "timestamp_utc": "2026-12-11T09:46:14Z",
+  "pre_disk_free": "27G free / 464G total (95% used)",
+  "post_disk_free": "27G free / 464G total (95% used)",
+  "pam_service": "gdm-password",
+  "enroll_gui": "ok_offscreen_help",
+  "systemd_dropin_used": false,
+  "systemd_dropin_note": "",
+  "extra_pam_services": [],
+  "host_integrity_ok": true,
+  "cleanup_ok": true,
+  "checks": {
+    "package_install": "PASS",
+    "models_sha256_7": "PASS",
+    "mirud_systemd_active": "PASS",
+    "pam_setup_and_status": "PASS",
+    "packaged_pre_enroll_no_face_ignore": "PASS",
+    "packaged_fail_closed_authinfo_unavail": "PASS",
+    "enroll_aead_0600": "PASS",
+    "bonafide_pam_success": "PASS",
+    "imposter_pam_auth_err": "PASS",
+    "spoof_pam_auth_err": "PASS",
+    "closed_eyes_pam_ignore": "PASS",
+    "no_face_pam_ignore": "PASS",
+    "pam_unwire_clean": "PASS"
+  },
+  "notes": "inner_rc=0, inner_json_ok=true",
+  "log_tail": ".8.12\n   Compiling opaque-debug v0.3.1\n   Compiling smallvec v1.16.6\n   Compiling bitflags v2.13.2\n   Compiling anstyle-query v1.1.6\n   Compiling toml_write v0.1.2\n   Compiling winnow v0.7.15\n   Compiling pxfm v0.1.30\n   Compiling serde_json v1.0.157\n   Compiling anstream v1.0.1\n   Compiling png v0.18.1\n   Compiling ndarray v0.17.2\n   Compiling poly1305 v0.8.0\n   Compiling zune-jpeg v0.5.15\n   Compiling chacha20 v0.9.1\n   Compiling digest v0.10.7\n   Compiling regex-automata v0.4.19\n   Compiling aead v0.5.2\n   Compiling errno v0.3.15\n   Compiling serde_derive v1.0.230\n   Compiling ppv-lite86 v0.2.21\n   Compiling thiserror-impl v2.0.21\n   Compiling libloading v0.9.1\n   Compiling rand_chacha v0.3.1\n   Compiling moxcms v0.8.1\n   Compiling clap_lex v1.1.2\n   Compiling strsim v0.11.1\n   Compiling heck v0.5.0\n   Compiling tracing-attributes v0.1.31\n   Compiling itoa v1.0.19\n   Compiling bytemuck v1.25.2\n   Compiling anyhow v1.0.105\n   Compiling face-core v0.1.0 (/tmp/miru-src/crates/face-core)\n   Compiling byteorder-lite v0.1.0\n   Compiling lazy_static v1.5.1\n   Compiling memchr v2.8.4\n   Compiling either v1.19.0\n   Compiling log v0.4.35\n   Compiling tracing-log v0.2.0\n   Compiling rayon v1.12.0\n   Compiling matchers v0.2.0\n   Compiling sharded-slab v0.1.7\n   Compiling clap_derive v4.6.9\n   Compiling tracing v0.1.44\n   Compiling clap_builder v4.6.10\n   Compiling rand v0.8.8\n   Compiling tokio-macros v2.7.2\n   Compiling signal-hook-registry v1.4.9\n   Compiling chacha20poly1305 v0.10.1\n   Compiling sha2 v0.10.9\n   Compiling socket2 v0.6.5\n   Compiling mio v1.2.5\n   Compiling serde_spanned v0.6.9\n   Compiling toml_datetime v0.6.11\n   Compiling toml_edit v0.22.27\n   Compiling ort v2.0.0-rc.15\n   Compiling thread_local v1.1.10\n   Compiling nu-ansi-term v0.50.3\n   Compiling bytes v1.12.2\n   Compiling hex v0.4.3\n   Compiling tracing-subscriber v0.3.23\n   Compiling image v0.25.10\n   Compiling tokio v1.54.1\n   Compiling clap v4.6.10\n   Compiling toml v0.8.23\n   Compiling face-daemon v0.1.0 (/tmp/miru-src/crates/face-daemon)\n    Finished `release` profile [optimized] target(s) in 14.09s\n[debian12][inner] Enrolling user mirutest via miru enroll ...\n[debian12][inner] Enrolled user 'mirutest' (5 captures kept) -> /var/lib/miru/templates/mirutest.bin\n[debian12][inner] Testing bonafide -> PAM_SUCCESS on /etc/pam.d/gdm-password ...\n[debian12][inner] Testing imposter -> PAM_AUTH_ERR on /etc/pam.d/gdm-password and miru-test ...\n[debian12][inner] Testing spoof -> PAM_AUTH_ERR on /etc/pam.d/gdm-password and miru-test ...\n[debian12][inner] Testing closed_eyes -> PAM_IGNORE on /etc/pam.d/gdm-password and miru-test ...\n[debian12][inner] Testing no_face -> PAM_IGNORE on /etc/pam.d/gdm-password and miru-test ...\n[debian12][inner] Running miru unwire-pam on gdm-password ...\nRemoved pam_miru.so from /etc/pam.d/gdm-password\n[debian12][inner] Restoring packaged mirud and verifying PAM_AUTHINFO_UNAVAIL with enrolled template ...\n[debian12][inner] All E2E checks PASSED for debian12!\n"
+}

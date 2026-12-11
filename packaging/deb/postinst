@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+_miru_ensure_dirs() {
+  install -d -m 0755 /etc/miru
+  install -d -m 0700 /etc/miru/backup
+  install -d -m 0755 /var/lib/miru /var/lib/miru/models /var/lib/miru/prefs
+  install -d -m 0700 /var/lib/miru/templates
+  install -d -m 0755 /run/miru
+}
+
+_miru_ensure_master_key() {
+  if [[ -e /etc/miru/master.key ]]; then
+    return 0
+  fi
+  if [[ -f /etc/faceunlock/master.key ]]; then
+    install -D -m 0400 /etc/faceunlock/master.key /etc/miru/master.key
+    chown root:root /etc/miru/master.key
+    if [[ -d /var/lib/faceunlock/templates ]]; then
+      local tf
+      for tf in /var/lib/faceunlock/templates/*.bin; do
+        [[ -f "$tf" ]] || continue
+        install -D -m 0600 "$tf" "/var/lib/miru/templates/$(basename "$tf")"
+      done
+    fi
+    return 0
+  fi
+
+  local tmp_key
+  tmp_key="$(mktemp /etc/miru/master.key.tmp.XXXXXX)"
+  dd if=/dev/urandom of="$tmp_key" bs=32 count=1 status=none
+  chmod 0400 "$tmp_key"
+  chown root:root "$tmp_key"
+  mv -n "$tmp_key" /etc/miru/master.key
+  rm -f "$tmp_key"
+}
+
+_miru_render_config() {
+  python3 /usr/share/miru/render_config.py \
+    --selection /usr/share/miru/selection.json \
+    --template /usr/share/miru/config.toml.template \
+    --models-dir /var/lib/miru/models \
+    --output /etc/miru/config.toml
+  chmod 0644 /etc/miru/config.toml
+}
+
+_miru_migrate_config() {
+  [[ -f /etc/miru/config.toml ]] || return 0
+  python3 - /etc/miru/config.toml /usr/share/miru/selection.json <<'PY'
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import tomllib
+
+cfg_path = pathlib.Path(sys.argv[1])
+sel_path = pathlib.Path(sys.argv[2])
+raw = cfg_path.read_text(encoding="utf-8")
+cfg = tomllib.loads(raw)
+sel = json.loads(sel_path.read_text(encoding="utf-8"))
+
+att = sel.get("attention", {}) if isinstance(sel.get("attention"), dict) else {}
+att_model = str(att.get("model", "ocec_m") or "ocec_m")
+if not att_model.endswith(".onnx"):
+    att_model += ".onnx"
+att_sha = str(att.get("sha256", "") or "")
+req_att_default = bool(att.get("require_attention_default", True)) if att_sha else False
+eye_thr = float(att.get("eye_open_threshold", 0.50))
+max_yaw = float(att.get("max_yaw_ratio", 0.30))
+min_pitch = float(att.get("min_pitch_ratio", 0.22))
+max_pitch = float(att.get("max_pitch_ratio", 0.78))
+max_roll = float(att.get("max_roll_deg", 25.0))
+att_threads = int(att.get("intra_threads", 2) or 2)
+
+models_dir = str(cfg.get("paths", {}).get("models_dir", "/var/lib/miru/models") or "/var/lib/miru/models")
+
+need_req_att = "require_attention" not in cfg.get("recognition", {})
+need_att_sec = "attention" not in cfg
+need_att_threads = "attention_intra_threads" not in cfg.get("security", {})
+
+if not (need_req_att or need_att_sec or need_att_threads):
+    sys.exit(0)
+
+lines = raw.splitlines()
+header_re = re.compile(r"^\s*(\[\[?)([^\[\]]+?)(\]\]?)\s*(?:#.*)?$")
+
+def parse_header(line: str) -> tuple[bool, str] | None:
+    m = header_re.match(line)
+    if not m or len(m.group(1)) != len(m.group(3)):
+        return None
+    return (len(m.group(1)) == 2, m.group(2).strip())
+
+def insert_into_section(doc_lines: list[str], section_name: str, new_kv_lines: list[str]) -> list[str]:
+    in_sec = False
+    insert_idx = None
+    for idx, line in enumerate(doc_lines):
+        parsed_hdr = parse_header(line)
+        if parsed_hdr is not None:
+            is_array, hdr = parsed_hdr
+            if in_sec:
+                insert_idx = idx
+                break
+            if not is_array and hdr == section_name:
+                in_sec = True
+    if not in_sec:
+        out = list(doc_lines)
+        if out and out[-1].strip():
+            out.append("")
+        out.append(f"[{section_name}]")
+        out.extend(new_kv_lines)
+        return out
+    if insert_idx is None:
+        insert_idx = len(doc_lines)
+    while insert_idx > 0 and not doc_lines[insert_idx - 1].strip():
+        insert_idx -= 1
+    return doc_lines[:insert_idx] + new_kv_lines + doc_lines[insert_idx:]
+
+if need_req_att:
+    val = "true" if req_att_default else "false"
+    lines = insert_into_section(lines, "recognition", [f"require_attention = {val}"])
+
+if need_att_threads:
+    lines = insert_into_section(lines, "security", [f"attention_intra_threads = {att_threads}"])
+
+if need_att_sec:
+    att_block = [
+        "[attention]",
+        f'model_path = "{models_dir}/{att_model}"',
+        f'model_sha256 = "{att_sha}"',
+        f"eye_open_threshold = {eye_thr:.2f}",
+        f"max_yaw_ratio = {max_yaw:.2f}",
+        f"min_pitch_ratio = {min_pitch:.2f}",
+        f"max_pitch_ratio = {max_pitch:.2f}",
+        f"max_roll_deg = {max_roll:.1f}",
+    ]
+    pad_idx = None
+    for idx, line in enumerate(lines):
+        parsed_hdr = parse_header(line)
+        if parsed_hdr is not None:
+            is_array, hdr = parsed_hdr
+            if (not is_array and hdr == "pad") or (is_array and hdr == "pad.models"):
+                pad_idx = idx
+                break
+    if pad_idx is not None:
+        lines = lines[:pad_idx] + att_block + [""] + lines[pad_idx:]
+    else:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.extend(att_block)
+
+updated = "\n".join(lines) + "\n"
+tomllib.loads(updated)
+
+fd, tmp_name = tempfile.mkstemp(prefix=".config.toml.miru.", dir=str(cfg_path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(updated)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp_name, 0o644)
+    os.replace(tmp_name, cfg_path)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+print("[miru] Migrated /etc/miru/config.toml with [attention] settings (preserved [camera] & user config).")
+PY
+}
+
+case "${1:-}" in
+  configure)
+    _miru_ensure_dirs
+    _miru_ensure_master_key
+    if [[ ! -f /etc/miru/config.toml ]]; then
+      _miru_render_config
+    else
+      _miru_migrate_config
+    fi
+    if [[ -d /run/systemd/system ]]; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      if systemctl is-active --quiet mirud.service 2>/dev/null; then
+        systemctl try-restart mirud.service >/dev/null 2>&1 || true
+      fi
+    fi
+    if [[ -z "${2:-}" ]]; then
+      cat <<'EOF'
+[miru] Next steps:
+  1. Download & SHA-256 verify models: sudo /usr/share/miru/fetch-models.sh --dir /var/lib/miru/models
+  2. Enable daemon:                  sudo systemctl enable --now mirud.service
+  3. Wire lock-screen PAM:           sudo miru setup-pam
+  4. Enroll your face:               miru-enroll --user "$USER"
+EOF
+    fi
+    ;;
+esac
+
+exit 0

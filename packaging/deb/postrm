@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1:-}" in
+  purge)
+    rm -rf /etc/miru /var/lib/miru /run/miru
+    if [[ -d /run/systemd/system ]]; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    ;;
+  remove)
+    if [[ -d /run/systemd/system ]]; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    echo "[miru] Preserved /etc/miru/master.key and /var/lib/miru/templates. Run 'dpkg --purge miru' to delete."
+    ;;
+esac
+
+exit 0

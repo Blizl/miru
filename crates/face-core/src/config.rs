@@ -527,6 +527,10 @@ fn default_allowed_user_services() -> Vec<String> {
         "hyprlock".to_string(),
         "swaylock".to_string(),
         "gdm-password".to_string(),
+        "cinnamon-screensaver".to_string(),
+        "cosmic-greeter".to_string(),
+        "gnome-screensaver".to_string(),
+        "lightdm".to_string(),
         "sddm".to_string(),
         "kde".to_string(),
         "login".to_string(),
@@ -538,10 +542,16 @@ fn default_allowed_root_services() -> Vec<String> {
         "su".to_string(),
         "login".to_string(),
         "polkit-1".to_string(),
+        "password-auth".to_string(),
+        "system-auth".to_string(),
         "omarchy-lock-password".to_string(),
         "hyprlock".to_string(),
         "swaylock".to_string(),
         "gdm-password".to_string(),
+        "cinnamon-screensaver".to_string(),
+        "cosmic-greeter".to_string(),
+        "gnome-screensaver".to_string(),
+        "lightdm".to_string(),
         "sddm".to_string(),
         "kde".to_string(),
         "miru-test".to_string(),
@@ -640,5 +650,58 @@ impl FaceConfig {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_service_allowlists_match_multi_distro_policy() {
+        let user_svcs = default_allowed_user_services();
+        let root_svcs = default_allowed_root_services();
+
+        for required_both in [
+            "omarchy-lock-password",
+            "hyprlock",
+            "swaylock",
+            "gdm-password",
+            "cinnamon-screensaver",
+            "cosmic-greeter",
+            "gnome-screensaver",
+            "lightdm",
+            "sddm",
+            "kde",
+            "login",
+        ] {
+            assert!(
+                user_svcs.iter().any(|s| s == required_both),
+                "missing '{required_both}' from allowed_user_services"
+            );
+            assert!(
+                root_svcs.iter().any(|s| s == required_both),
+                "missing '{required_both}' from allowed_root_services"
+            );
+        }
+
+        for root_only in [
+            "sudo",
+            "su",
+            "polkit-1",
+            "password-auth",
+            "system-auth",
+            "miru-test",
+            "faceunlock-test",
+        ] {
+            assert!(
+                root_svcs.iter().any(|s| s == root_only),
+                "missing '{root_only}' from allowed_root_services"
+            );
+            assert!(
+                !user_svcs.iter().any(|s| s == root_only),
+                "root-only service '{root_only}' must not be in allowed_user_services"
+            );
+        }
     }
 }

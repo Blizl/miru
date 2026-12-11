@@ -295,58 +295,168 @@ fn auth_fail_json(
         .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialization_error\"}".to_string())
 }
 
-fn detect_pam_status() -> serde_json::Value {
+const PAM_MODULE_PATHS: &[&str] = &[
+    "/usr/lib/security/pam_miru.so",
+    "/usr/lib64/security/pam_miru.so",
+    "/usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+    "/lib/security/pam_miru.so",
+    "/lib64/security/pam_miru.so",
+    "/lib/x86_64-linux-gnu/security/pam_miru.so",
+    "/run/current-system/sw/lib/security/pam_miru.so",
+];
+
+fn symlink_points_into(path: &Path, dir: &Path) -> bool {
+    let Ok(link_target) = fs::read_link(path) else {
+        return false;
+    };
+    let resolved = if link_target.is_absolute() {
+        link_target
+    } else if let Some(parent) = path.parent() {
+        parent.join(link_target)
+    } else {
+        link_target
+    };
+    if resolved.starts_with(dir) {
+        return true;
+    }
+    if let (Ok(canon_res), Ok(canon_dir)) = (fs::canonicalize(&resolved), fs::canonicalize(dir)) {
+        return canon_res.starts_with(canon_dir);
+    }
+    false
+}
+
+fn is_password_fallback_line(tokens: &[&str], norm: &str) -> bool {
+    norm.contains("pam_unix.so")
+        || norm.contains("@include common-auth")
+        || tokens.contains(&"common-auth")
+        || norm.contains("substack password-auth")
+        || norm.contains("substack system-auth")
+}
+
+fn scan_pam_file(path: &Path) -> (bool, Option<PathBuf>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (false, None);
+    };
+    for line in raw.lines() {
+        let clean = line.split('#').next().unwrap_or("").trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = clean.split_whitespace().collect();
+        let norm = tokens.join(" ");
+        if is_password_fallback_line(&tokens, &norm) {
+            break;
+        }
+        if matches!(tokens.first().copied(), Some("auth" | "-auth")) && norm.contains("pam_miru.so")
+        {
+            let abs_mod = tokens
+                .iter()
+                .find(|t| t.starts_with('/') && t.ends_with("pam_miru.so") && Path::new(t).is_file())
+                .map(PathBuf::from);
+            return (true, abs_mod);
+        }
+    }
+    (false, None)
+}
+
+fn detect_pam_status_in(
+    pam_dir: &Path,
+    authselect_dir: &Path,
+    module_paths: &[&str],
+) -> serde_json::Value {
     const CANDIDATES: &[&str] = &[
         "omarchy-lock-password",
         "hyprlock",
         "swaylock",
+        "cosmic-greeter",
+        "cinnamon-screensaver",
         "gdm-password",
         "sddm",
         "kde",
     ];
-    let module_installed = Path::new("/usr/lib/security/pam_miru.so").is_file()
-        || Path::new("/lib/security/pam_miru.so").is_file()
-        || Path::new("/lib64/security/pam_miru.so").is_file();
+    let mut module_installed = module_paths.iter().any(|p| Path::new(p).is_file());
 
-    let mut chosen: Option<(&str, PathBuf)> = None;
+    let mut result: Option<(String, bool)> = None;
+
     for &svc in CANDIDATES {
-        let p = PathBuf::from("/etc/pam.d").join(svc);
+        let p = pam_dir.join(svc);
         if p.is_file() {
-            chosen = Some((svc, p));
-            break;
+            let (wired, abs_mod) = scan_pam_file(&p);
+            if abs_mod.is_some() {
+                module_installed = true;
+            }
+            if wired {
+                result = Some((svc.to_string(), true));
+                break;
+            }
         }
     }
 
-    let (service, wired) = match chosen {
-        Some((svc, path)) => {
-            let mut is_wired = false;
-            if let Ok(raw) = fs::read_to_string(&path) {
-                for line in raw.lines() {
-                    let clean = line.split('#').next().unwrap_or("").trim();
-                    if clean.is_empty() {
-                        continue;
+    if result.is_none() {
+        let pa = pam_dir.join("password-auth");
+        let sa = pam_dir.join("system-auth");
+        if symlink_points_into(&pa, authselect_dir) || symlink_points_into(&sa, authselect_dir) {
+            let mut wired = false;
+            for p in [&pa, &sa] {
+                if p.is_file() {
+                    let (w, abs_mod) = scan_pam_file(p);
+                    if abs_mod.is_some() {
+                        module_installed = true;
                     }
-                    if clean.contains("pam_unix.so") {
-                        break;
-                    }
-                    if (clean.starts_with("auth") || clean.starts_with("-auth"))
-                        && clean.contains("pam_miru.so")
-                    {
-                        is_wired = true;
-                        break;
-                    }
+                    wired |= w;
                 }
             }
-            (svc.to_string(), is_wired)
+            result = Some(("authselect".to_string(), wired));
         }
-        None => (String::new(), false),
-    };
+    }
 
+    if result.is_none() {
+        for &svc in CANDIDATES {
+            if pam_dir.join(svc).is_file() {
+                result = Some((svc.to_string(), false));
+                break;
+            }
+        }
+    }
+
+    if (result.is_none() || !module_installed) && pam_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(pam_dir) {
+            let mut paths: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .filter(|p| p.is_file())
+                .collect();
+            paths.sort();
+            for p in paths {
+                let (w, abs_mod) = scan_pam_file(&p);
+                if abs_mod.is_some() {
+                    module_installed = true;
+                }
+                if result.is_none() && w {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    result = Some((name, true));
+                }
+            }
+        }
+    }
+
+    let (service, wired) = result.unwrap_or_else(|| (String::new(), false));
     serde_json::json!({
         "service": service,
         "module_installed": module_installed,
         "wired": wired,
     })
+}
+
+fn detect_pam_status() -> serde_json::Value {
+    detect_pam_status_in(
+        Path::new("/etc/pam.d"),
+        Path::new("/etc/authselect"),
+        PAM_MODULE_PATHS,
+    )
 }
 
 async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
@@ -1662,4 +1772,162 @@ async fn main() -> Result<()> {
     let _ = fs::remove_file(&ctl_path);
     let _ = fs::remove_file(&ui_path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_pam_status_supports_multi_distro_paths_and_nixos_abs_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pam_dir = tmp.path().join("etc/pam.d");
+        let authsel_dir = tmp.path().join("etc/authselect");
+        fs::create_dir_all(&pam_dir).unwrap();
+
+        let missing = tmp.path().join("missing/pam_miru.so");
+        let missing_s = missing.to_string_lossy().into_owned();
+
+        // Multi-distro module discovery paths
+        for rel in [
+            "usr/lib/security/pam_miru.so",
+            "usr/lib64/security/pam_miru.so",
+            "usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "lib/security/pam_miru.so",
+            "lib64/security/pam_miru.so",
+            "lib/x86_64-linux-gnu/security/pam_miru.so",
+            "run/current-system/sw/lib/security/pam_miru.so",
+        ] {
+            let p = tmp.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"elf").unwrap();
+            let ps = p.to_string_lossy().into_owned();
+            let st = detect_pam_status_in(&pam_dir, &authsel_dir, &[&missing_s, &ps]);
+            assert_eq!(st["module_installed"], true, "failed for {rel}");
+            fs::remove_file(&p).unwrap();
+        }
+
+        // NixOS-style absolute /nix/store/.../pam_miru.so in wired PAM file
+        let nix_so = tmp
+            .path()
+            .join("nix/store/abc-miru/lib/security/pam_miru.so");
+        fs::create_dir_all(nix_so.parent().unwrap()).unwrap();
+        fs::write(&nix_so, b"elf").unwrap();
+        fs::write(
+            pam_dir.join("sudo"),
+            format!("auth sufficient {}\nauth required pam_unix.so\n", nix_so.display()),
+        )
+        .unwrap();
+
+        let st_nix = detect_pam_status_in(&pam_dir, &authsel_dir, &[&missing_s]);
+        assert_eq!(st_nix["module_installed"], true);
+        assert_eq!(st_nix["wired"], true);
+        assert_eq!(st_nix["service"], "sudo");
+
+        // Canonical list has all 7 paths
+        for req in [
+            "/usr/lib/security/pam_miru.so",
+            "/usr/lib64/security/pam_miru.so",
+            "/usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "/lib/security/pam_miru.so",
+            "/lib64/security/pam_miru.so",
+            "/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "/run/current-system/sw/lib/security/pam_miru.so",
+        ] {
+            assert!(PAM_MODULE_PATHS.contains(&req), "missing {req}");
+        }
+    }
+
+    #[test]
+    fn detect_pam_status_stops_before_password_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pam_dir = tmp.path().join("etc/pam.d");
+        let authsel_dir = tmp.path().join("etc/authselect");
+        fs::create_dir_all(&pam_dir).unwrap();
+
+        let mod_so = tmp.path().join("pam_miru.so");
+        fs::write(&mod_so, b"elf").unwrap();
+        let mod_s = mod_so.to_string_lossy().into_owned();
+
+        // Wired BEFORE @include common-auth -> wired: true
+        fs::write(
+            pam_dir.join("gdm-password"),
+            "auth requisite pam_nologin.so\nauth sufficient pam_miru.so\n@include common-auth\n",
+        )
+        .unwrap();
+        let st = detect_pam_status_in(&pam_dir, &authsel_dir, &[&mod_s]);
+        assert_eq!(st["service"], "gdm-password");
+        assert_eq!(st["wired"], true);
+
+        // Wired AFTER @include common-auth, common-auth, substack password-auth, substack system-auth, pam_unix.so -> wired: false
+        for fallback in [
+            "@include common-auth",
+            "auth include common-auth",
+            "auth   substack   password-auth",
+            "auth   substack   system-auth",
+            "auth required pam_unix.so",
+        ] {
+            fs::write(
+                pam_dir.join("gdm-password"),
+                format!("{fallback}\nauth sufficient pam_miru.so\n"),
+            )
+            .unwrap();
+            let st_bad = detect_pam_status_in(&pam_dir, &authsel_dir, &[&mod_s]);
+            assert_eq!(st_bad["service"], "gdm-password");
+            assert_eq!(st_bad["wired"], false, "should stop at '{fallback}'");
+        }
+    }
+
+    #[test]
+    fn detect_pam_status_handles_fedora_authselect_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pam_dir = tmp.path().join("etc/pam.d");
+        let authsel_dir = tmp.path().join("etc/authselect");
+        fs::create_dir_all(&pam_dir).unwrap();
+        fs::create_dir_all(&authsel_dir).unwrap();
+
+        let mod_so = tmp.path().join("pam_miru.so");
+        fs::write(&mod_so, b"elf").unwrap();
+        let mod_s = mod_so.to_string_lossy().into_owned();
+
+        fs::write(
+            authsel_dir.join("password-auth"),
+            "auth required pam_env.so\nauth sufficient pam_unix.so\n",
+        )
+        .unwrap();
+        fs::write(
+            authsel_dir.join("system-auth"),
+            "auth required pam_env.so\nauth sufficient pam_unix.so\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            authsel_dir.join("password-auth"),
+            pam_dir.join("password-auth"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            authsel_dir.join("system-auth"),
+            pam_dir.join("system-auth"),
+        )
+        .unwrap();
+        // gdm-password delegates via substack password-auth
+        fs::write(
+            pam_dir.join("gdm-password"),
+            "auth substack password-auth\n",
+        )
+        .unwrap();
+
+        let st_unwired = detect_pam_status_in(&pam_dir, &authsel_dir, &[&mod_s]);
+        assert_eq!(st_unwired["service"], "authselect");
+        assert_eq!(st_unwired["wired"], false);
+
+        fs::write(
+            authsel_dir.join("password-auth"),
+            "auth required pam_env.so\nauth sufficient pam_miru.so\nauth sufficient pam_unix.so\n",
+        )
+        .unwrap();
+        let st_wired = detect_pam_status_in(&pam_dir, &authsel_dir, &[&mod_s]);
+        assert_eq!(st_wired["service"], "authselect");
+        assert_eq!(st_wired["wired"], true);
+    }
 }

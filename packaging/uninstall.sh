@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Miru uninstaller: restores backed-up PAM & optional ChromeOS Lock files,
-# removes Miru binaries/units/hooks, and preserves master.key + templates unless --purge.
+# Miru uninstaller: restores backed-up PAM / authselect & optional ChromeOS Lock files,
+# removes Miru binaries/units/hooks across multi-distro PAM paths, and preserves
+# master.key + templates unless --purge.
 
 set -euo pipefail
 
@@ -58,13 +59,32 @@ fi
 
 BACKUP_DIR="$(stage_path /etc/miru/backup)"
 
-# 1. Restore PAM config
+# 1. Restore PAM config (including Fedora authselect if active)
 PAM_SVC="omarchy-lock-password"
-[[ -f "$BACKUP_DIR/pam.service" ]] && PAM_SVC="$(cat "$BACKUP_DIR/pam.service")"
-PAM_DST="$(stage_path "/etc/pam.d/$PAM_SVC")"
-PAM_BACKUP="$BACKUP_DIR/pam.${PAM_SVC}.pre-miru"
-if ! restore_file "$PAM_BACKUP" "$PAM_DST" 0644; then
-  log "No PAM backup found at $PAM_BACKUP; leaving $PAM_DST untouched."
+[[ -f "$BACKUP_DIR/pam.service" ]] && PAM_SVC="$(tr -d '[:space:]' < "$BACKUP_DIR/pam.service")"
+
+if [[ "$PAM_SVC" == "authselect" || -f "$BACKUP_DIR/authselect.pre-miru" ]]; then
+  if [[ "$IS_LIVE" -eq 1 ]]; then
+    MIRU_BIN="$(stage_path /usr/bin/miru)"
+    if [[ -x "$MIRU_BIN" ]]; then
+      run_cmd "$MIRU_BIN" unwire-pam >/dev/null 2>&1 || true
+      log "Restored authselect PAM profile via miru unwire-pam."
+    elif command -v authselect >/dev/null 2>&1 && [[ -f "$BACKUP_DIR/authselect.pre-miru" ]]; then
+      read -r -a orig_profile_args < "$BACKUP_DIR/authselect.pre-miru"
+      if [[ "${#orig_profile_args[@]}" -gt 0 ]]; then
+        run_cmd authselect select "${orig_profile_args[@]}" --force || true
+        log "Restored authselect profile: ${orig_profile_args[*]}"
+      fi
+    fi
+  else
+    log "Staged mode: skipping live authselect restoration."
+  fi
+else
+  PAM_DST="$(stage_path "/etc/pam.d/$PAM_SVC")"
+  PAM_BACKUP="$BACKUP_DIR/pam.${PAM_SVC}.pre-miru"
+  if ! restore_file "$PAM_BACKUP" "$PAM_DST" 0644; then
+    log "No PAM backup found at $PAM_BACKUP; leaving $PAM_DST untouched."
+  fi
 fi
 
 # 2. Restore optional ChromeOS Lock files if backed up
@@ -77,12 +97,16 @@ if [[ -d "$PLUGIN_BACKUP" ]]; then
   [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 && -d "$PLUGIN_DST" ]] && chown -R "$TARGET_USER:$TARGET_USER" "$PLUGIN_DST" || true
 fi
 
-# 3. Remove staged binaries, PAM module, libs, units, hooks, indicator
+# 3. Remove staged binaries, multi-distro PAM modules, libs, units, hooks, indicator
 remove_path "$(stage_path /usr/bin/mirud)"
 remove_path "$(stage_path /usr/bin/miru)"
 remove_path "$(stage_path /usr/bin/miru-enroll)"
 remove_path "$(stage_path /usr/bin/miru-indicator)"
 remove_path "$(stage_path /usr/lib/security/pam_miru.so)"
+remove_path "$(stage_path /usr/lib/x86_64-linux-gnu/security/pam_miru.so)"
+if [[ ! -L "$(stage_path /usr/lib64)" ]]; then
+  remove_path "$(stage_path /usr/lib64/security/pam_miru.so)"
+fi
 remove_path "$(stage_path /usr/lib/miru)"
 remove_path "$(stage_path /usr/lib/systemd/system/mirud.service)"
 remove_path "$(stage_path /usr/lib/systemd/system-sleep/miru-prewarm)"

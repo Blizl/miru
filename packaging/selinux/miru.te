@@ -1,0 +1,240 @@
+policy_module(miru, 1.0.0)
+
+########################################
+# Declarations
+########################################
+
+type mirud_t;
+type mirud_exec_t;
+init_daemon_domain(mirud_t, mirud_exec_t)
+
+type miru_etc_t;
+files_config_file(miru_etc_t)
+
+type miru_var_lib_t;
+files_type(miru_var_lib_t)
+
+type miru_var_run_t;
+files_pid_file(miru_var_run_t)
+
+########################################
+# mirud_t daemon policy
+########################################
+
+allow mirud_t self:capability { dac_override dac_read_search };
+allow mirud_t self:process { execmem signal signull getsched setsched };
+allow mirud_t self:fifo_file rw_fifo_file_perms;
+allow mirud_t self:unix_stream_socket create_stream_socket_perms;
+allow mirud_t self:unix_dgram_socket create_socket_perms;
+allow mirud_t self:netlink_kobject_uevent_socket create_socket_perms;
+
+# Configuration (/etc/miru)
+allow mirud_t miru_etc_t:dir list_dir_perms;
+allow mirud_t miru_etc_t:file rw_file_perms;
+allow mirud_t miru_etc_t:lnk_file read_lnk_file_perms;
+
+# Persistent state: models, encrypted templates, preferences (/var/lib/miru)
+manage_dirs_pattern(mirud_t, miru_var_lib_t, miru_var_lib_t)
+manage_files_pattern(mirud_t, miru_var_lib_t, miru_var_lib_t)
+manage_lnk_files_pattern(mirud_t, miru_var_lib_t, miru_var_lib_t)
+allow mirud_t miru_var_lib_t:file map;
+
+# Runtime directory & UNIX domain sockets (/run/miru/{auth,ctl,ui}.sock)
+allow mirud_t miru_var_run_t:dir { create getattr setattr search open read write remove_name add_name rmdir };
+manage_sock_files_pattern(mirud_t, miru_var_run_t, miru_var_run_t)
+manage_files_pattern(mirud_t, miru_var_run_t, miru_var_run_t)
+files_pid_filetrans(mirud_t, miru_var_run_t, { dir sock_file file })
+
+# System files, libraries, sysfs, urandom, proc, NSS, temp
+libs_use_ld_so(mirud_t)
+libs_use_shared_libs(mirud_t)
+files_read_usr_files(mirud_t)
+files_read_etc_files(mirud_t)
+files_read_etc_symlinks(mirud_t)
+files_manage_generic_tmp_dirs(mirud_t)
+files_manage_generic_tmp_files(mirud_t)
+dev_read_sysfs(mirud_t)
+dev_read_urand(mirud_t)
+kernel_read_system_state(mirud_t)
+auth_use_nsswitch(mirud_t)
+
+########################################
+# Optional device / runtime integrations
+########################################
+
+optional_policy(`
+	gen_require(`
+		type v4l_device_t;
+	')
+	allow mirud_t v4l_device_t:chr_file { getattr ioctl lock map open read write };
+')
+
+optional_policy(`
+	gen_require(`
+		type dri_device_t;
+	')
+	allow mirud_t dri_device_t:chr_file { getattr ioctl map open read write };
+')
+
+optional_policy(`
+	gen_require(`
+		type udev_var_run_t;
+	')
+	allow mirud_t udev_var_run_t:dir list_dir_perms;
+	allow mirud_t udev_var_run_t:file read_file_perms;
+	allow mirud_t udev_var_run_t:lnk_file read_lnk_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type systemd_logind_sessions_t;
+	')
+	allow mirud_t systemd_logind_sessions_t:dir list_dir_perms;
+	allow mirud_t systemd_logind_sessions_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type systemd_logind_var_run_t;
+	')
+	allow mirud_t systemd_logind_var_run_t:dir list_dir_perms;
+	allow mirud_t systemd_logind_var_run_t:file read_file_perms;
+')
+
+########################################
+# Confined PAM, CLI, and sleep-hook callers
+########################################
+
+optional_policy(`
+	gen_require(`
+		type xdm_t;
+	')
+	allow xdm_t miru_var_run_t:dir { getattr search };
+	allow xdm_t miru_var_run_t:sock_file { getattr write };
+	allow xdm_t mirud_t:unix_stream_socket connectto;
+	allow xdm_t miru_etc_t:dir list_dir_perms;
+	allow xdm_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type local_login_t;
+	')
+	allow local_login_t miru_var_run_t:dir { getattr search };
+	allow local_login_t miru_var_run_t:sock_file { getattr write };
+	allow local_login_t mirud_t:unix_stream_socket connectto;
+	allow local_login_t miru_etc_t:dir list_dir_perms;
+	allow local_login_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type remote_login_t;
+	')
+	allow remote_login_t miru_var_run_t:dir { getattr search };
+	allow remote_login_t miru_var_run_t:sock_file { getattr write };
+	allow remote_login_t mirud_t:unix_stream_socket connectto;
+	allow remote_login_t miru_etc_t:dir list_dir_perms;
+	allow remote_login_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type policykit_t;
+	')
+	allow policykit_t miru_var_run_t:dir { getattr search };
+	allow policykit_t miru_var_run_t:sock_file { getattr write };
+	allow policykit_t mirud_t:unix_stream_socket connectto;
+	allow policykit_t miru_etc_t:dir list_dir_perms;
+	allow policykit_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type policykit_auth_t;
+	')
+	allow policykit_auth_t miru_var_run_t:dir { getattr search };
+	allow policykit_auth_t miru_var_run_t:sock_file { getattr write };
+	allow policykit_auth_t mirud_t:unix_stream_socket connectto;
+	allow policykit_auth_t miru_etc_t:dir list_dir_perms;
+	allow policykit_auth_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type chkpwd_t;
+	')
+	allow chkpwd_t miru_var_run_t:dir { getattr search };
+	allow chkpwd_t miru_var_run_t:sock_file { getattr write };
+	allow chkpwd_t mirud_t:unix_stream_socket connectto;
+	allow chkpwd_t miru_etc_t:dir list_dir_perms;
+	allow chkpwd_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type systemd_sleep_t;
+	')
+	allow systemd_sleep_t miru_var_run_t:dir { getattr search };
+	allow systemd_sleep_t miru_var_run_t:sock_file { getattr write };
+	allow systemd_sleep_t mirud_t:unix_stream_socket connectto;
+	allow systemd_sleep_t miru_etc_t:dir list_dir_perms;
+	allow systemd_sleep_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type unconfined_t;
+	')
+	allow unconfined_t miru_var_run_t:dir { getattr search };
+	allow unconfined_t miru_var_run_t:sock_file { getattr write };
+	allow unconfined_t mirud_t:unix_stream_socket connectto;
+	allow unconfined_t miru_etc_t:dir list_dir_perms;
+	allow unconfined_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type init_t;
+		class process2 { nnp_transition nosuid_transition };
+	')
+	allow init_t mirud_t:process2 { nnp_transition nosuid_transition };
+	allow init_t miru_var_run_t:dir { getattr search };
+	allow init_t miru_var_run_t:sock_file { getattr write };
+	allow init_t mirud_t:unix_stream_socket connectto;
+	allow init_t miru_etc_t:dir list_dir_perms;
+	allow init_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type sshd_t;
+	')
+	allow sshd_t miru_var_run_t:dir { getattr search };
+	allow sshd_t miru_var_run_t:sock_file { getattr write };
+	allow sshd_t mirud_t:unix_stream_socket connectto;
+	allow sshd_t miru_etc_t:dir list_dir_perms;
+	allow sshd_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type su_t;
+	')
+	allow su_t miru_var_run_t:dir { getattr search };
+	allow su_t miru_var_run_t:sock_file { getattr write };
+	allow su_t mirud_t:unix_stream_socket connectto;
+	allow su_t miru_etc_t:dir list_dir_perms;
+	allow su_t miru_etc_t:file read_file_perms;
+')
+
+optional_policy(`
+	gen_require(`
+		type sudo_t;
+	')
+	allow sudo_t miru_var_run_t:dir { getattr search };
+	allow sudo_t miru_var_run_t:sock_file { getattr write };
+	allow sudo_t mirud_t:unix_stream_socket connectto;
+	allow sudo_t miru_etc_t:dir list_dir_perms;
+	allow sudo_t miru_etc_t:file read_file_perms;
+')

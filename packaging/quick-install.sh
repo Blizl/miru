@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# 1-line installer for prebuilt miru-bin Arch Linux packages.
+# Multi-distro 1-line installer for prebuilt Miru packages
+# (Arch/CachyOS/Omarchy, Debian/Ubuntu/Linux Mint/Pop!_OS, Fedora, and NixOS guidance).
+#
 # Usage:
 #   curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 #   curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash -s -- --no-pam
@@ -7,9 +9,12 @@
 set -euo pipefail
 
 REPO_URL="${MIRU_REPO_URL:-https://github.com/Blizl/miru}"
-VERSION=""
+REQUESTED_VERSION=""
 NO_PAM=0
 WITH_LOCK_INDICATOR=0
+PAM_SERVICE=""
+LOCAL_DIST=""
+SKIP_MODELS=0
 
 usage() {
   cat <<'EOF'
@@ -17,7 +22,10 @@ Usage: install-miru.sh [OPTIONS]
 
 Options:
   --version <TAG>        Install a specific release tag (e.g. v0.1.0) instead of latest
+  --local-dist <DIR>     Install from a local dist directory (offline/container testing)
+  --pam-service <NAME>   Pass --service <NAME> to `miru setup-pam`
   --no-pam               Skip automatic `miru setup-pam` lock-screen wiring
+  --skip-models          Skip downloading ONNX models into /var/lib/miru/models
   --with-lock-indicator  Confirm opt-in /usr/bin/miru-indicator scan pill readiness
   -h, --help             Show this help
 EOF
@@ -27,11 +35,25 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --version)
       [[ $# -ge 2 ]] || { echo "Error: --version requires an argument" >&2; exit 2; }
-      VERSION="$2"
+      REQUESTED_VERSION="$2"
+      shift 2
+      ;;
+    --local-dist)
+      [[ $# -ge 2 ]] || { echo "Error: --local-dist requires an argument" >&2; exit 2; }
+      LOCAL_DIST="$2"
+      shift 2
+      ;;
+    --pam-service)
+      [[ $# -ge 2 ]] || { echo "Error: --pam-service requires an argument" >&2; exit 2; }
+      PAM_SERVICE="$2"
       shift 2
       ;;
     --no-pam)
       NO_PAM=1
+      shift
+      ;;
+    --skip-models)
+      SKIP_MODELS=1
       shift
       ;;
     --with-lock-indicator)
@@ -61,28 +83,140 @@ run_root() {
   fi
 }
 
-# 1. Platform checks
+# 1. Architecture check
 arch="$(uname -m)"
 if [[ "$arch" != "x86_64" ]]; then
-  echo "Error: miru-bin prebuilt packages support x86_64 only (detected: $arch)." >&2
+  echo "Error: Miru prebuilt packages support x86_64 only (detected: $arch)." >&2
   exit 1
 fi
 
-if ! command -v pacman >/dev/null 2>&1; then
-  echo "Error: pacman not found. miru-bin targets Arch Linux / Omarchy (use packaging/install.sh on other distros)." >&2
+# 2. Detect distribution
+OS_ID=""
+OS_ID_LIKE=""
+OS_RELEASE_FILE="${MIRU_OS_RELEASE:-/etc/os-release}"
+if [[ -r "$OS_RELEASE_FILE" ]]; then
+  {
+    IFS= read -r OS_ID || true
+    IFS= read -r OS_ID_LIKE || true
+  } < <(
+    # Parse os-release in an isolated subshell so none of its keys
+    # (e.g. VERSION, NAME, ID, VERSION_ID) can clobber script variables.
+    (
+      set +u
+      # shellcheck disable=SC1090,SC1091
+      . "$OS_RELEASE_FILE"
+      printf '%s\n%s\n' "${ID:-}" "${ID_LIKE:-}"
+    )
+  )
+fi
+
+DISTRO_FAMILY=""
+if [[ "$OS_ID" == "nixos" || -f /etc/NIXOS ]]; then
+  DISTRO_FAMILY="nixos"
+elif command -v pacman >/dev/null 2>&1 || [[ "$OS_ID" =~ ^(arch|cachyos|endeavouros|manjaro)$ ]]; then
+  DISTRO_FAMILY="arch"
+elif command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; then
+  DISTRO_FAMILY="deb"
+elif command -v dnf >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1; then
+  DISTRO_FAMILY="rpm"
+else
+  echo "Error: unsupported distribution (ID=${OS_ID:-unknown}, ID_LIKE=${OS_ID_LIKE:-none})." >&2
+  echo "Supported package managers: pacman (Arch/CachyOS/Omarchy), apt-get (Debian/Ubuntu/Mint/Pop!_OS), dnf (Fedora), or NixOS." >&2
   exit 1
 fi
 
-for tool in curl sha256sum; do
+if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
+  cat <<'EOF'
+[miru-install] Detected NixOS!
+[miru-install] NixOS uses declarative flake configuration instead of mutating /usr.
+[miru-install] Add Miru to your system flake.nix:
+
+  {
+    inputs.miru.url = "github:Blizl/miru";
+
+    outputs = { nixpkgs, miru, ... }: {
+      nixosConfigurations.<host> = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          miru.nixosModules.default
+          {
+            services.miru = {
+              enable = true;
+              # Optional: enableGui = true;
+              # Optional: pamServices = [ "gdm-password" "hyprlock" "swaylock" ];
+            };
+          }
+        ];
+      };
+    };
+  }
+
+Then run:
+  sudo nixos-rebuild switch --flake .#<host>
+  sudo /run/current-system/sw/share/miru/fetch-models.sh --dir /var/lib/miru/models
+EOF
+  exit 0
+fi
+
+for tool in sha256sum; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "Error: required tool '$tool' not found." >&2
     exit 1
   fi
 done
+if [[ -z "$LOCAL_DIST" ]] && ! command -v curl >/dev/null 2>&1; then
+  echo "Error: required tool 'curl' not found." >&2
+  exit 1
+fi
 
-# 2. Resolve release tag via GitHub HTTP redirect Location (avoids GitHub API rate limits)
-if [[ -n "$VERSION" ]]; then
-  TAG="v${VERSION#v}"
+# 3. Resolve version / package names
+resolve_local_version() {
+  local dir="$1"
+  local family="$2"
+  local f base
+  case "$family" in
+    arch)
+      f="$(find "$dir" -maxdepth 1 -name 'miru-bin-*-1-x86_64.pkg.tar.zst' | sort -V | tail -n1 || true)"
+      base="$(basename "$f")"
+      if [[ "$base" =~ ^miru-bin-(.+)-1-x86_64\.pkg\.tar\.zst$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+      fi
+      ;;
+    deb)
+      f="$(find "$dir" -maxdepth 1 -name 'miru_*-1_amd64.deb' | sort -V | tail -n1 || true)"
+      base="$(basename "$f")"
+      if [[ "$base" =~ ^miru_(.+)-1_amd64\.deb$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+      fi
+      ;;
+    rpm)
+      f="$(find "$dir" -maxdepth 1 -name 'miru-*-1.x86_64.rpm' ! -name 'miru-enroll-*' | sort -V | tail -n1 || true)"
+      base="$(basename "$f")"
+      if [[ "$base" =~ ^miru-(.+)-1\.x86_64\.rpm$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+      fi
+      ;;
+  esac
+  return 1
+}
+
+if [[ -n "$REQUESTED_VERSION" ]]; then
+  TAG="v${REQUESTED_VERSION#v}"
+elif [[ -n "$LOCAL_DIST" ]]; then
+  if [[ ! -d "$LOCAL_DIST" ]]; then
+    echo "Error: --local-dist directory not found: $LOCAL_DIST" >&2
+    exit 1
+  fi
+  LOCAL_DIST="$(cd "$LOCAL_DIST" && pwd)"
+  PKG_VER_FOUND="$(resolve_local_version "$LOCAL_DIST" "$DISTRO_FAMILY" || true)"
+  if [[ -z "$PKG_VER_FOUND" ]]; then
+    echo "Error: could not resolve Miru package version for '$DISTRO_FAMILY' in $LOCAL_DIST" >&2
+    exit 1
+  fi
+  TAG="v${PKG_VER_FOUND#v}"
 else
   log "Resolving latest Miru release tag..."
   effective_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "${REPO_URL%/}/releases/latest")"
@@ -96,32 +230,114 @@ if [[ -z "$TAG" || "$TAG" == "latest" || "$TAG" == "releases" || ! "$TAG" =~ ^v?
 fi
 
 PKG_VER="${TAG#v}"
-PKG_FILE="miru-bin-${PKG_VER}-1-x86_64.pkg.tar.zst"
-SHA_FILE="${PKG_FILE}.sha256"
 BASE_DL="${REPO_URL%/}/releases/download/${TAG}"
 
-# 3. Download & SHA-256 verify package (fail closed)
+case "$DISTRO_FAMILY" in
+  arch)
+    PKG_FILE="miru-bin-${PKG_VER}-1-x86_64.pkg.tar.zst"
+    ENROLL_FILE=""
+    ;;
+  deb)
+    PKG_FILE="miru_${PKG_VER}-1_amd64.deb"
+    ENROLL_FILE="miru-enroll_${PKG_VER}-1_amd64.deb"
+    ;;
+  rpm)
+    PKG_FILE="miru-${PKG_VER}-1.x86_64.rpm"
+    ENROLL_FILE="miru-enroll-${PKG_VER}-1.x86_64.rpm"
+    ;;
+esac
+
 TMP_DIR="$(mktemp -d)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
-log "Downloading $PKG_FILE ($TAG)..."
-curl -fL --retry 3 --progress-bar "${BASE_DL}/${PKG_FILE}" -o "${TMP_DIR}/${PKG_FILE}"
-curl -fsSL --retry 3 "${BASE_DL}/${SHA_FILE}" -o "${TMP_DIR}/${SHA_FILE}"
+fetch_and_verify() {
+  local fname="$1"
+  local optional="${2:-0}"
+  local sha_file="${fname}.sha256"
 
-log "Verifying SHA-256 checksum..."
-(
-  cd "$TMP_DIR"
-  sha256sum -c "$SHA_FILE"
-)
+  if [[ -n "$LOCAL_DIST" ]]; then
+    if [[ ! -f "${LOCAL_DIST}/${fname}" ]]; then
+      [[ "$optional" -eq 1 ]] && return 1
+      echo "Error: missing package ${LOCAL_DIST}/${fname}" >&2
+      exit 1
+    fi
+    cp -f "${LOCAL_DIST}/${fname}" "${TMP_DIR}/${fname}"
+    if [[ -f "${LOCAL_DIST}/${sha_file}" ]]; then
+      cp -f "${LOCAL_DIST}/${sha_file}" "${TMP_DIR}/${sha_file}"
+      (cd "$TMP_DIR" && sha256sum -c "$sha_file")
+    elif [[ -f "${LOCAL_DIST}/SHA256SUMS.txt" ]] && grep -qE "[[:space:]]${fname}$" "${LOCAL_DIST}/SHA256SUMS.txt"; then
+      grep -E "[[:space:]]${fname}$" "${LOCAL_DIST}/SHA256SUMS.txt" > "${TMP_DIR}/${sha_file}"
+      (cd "$TMP_DIR" && sha256sum -c "$sha_file")
+    else
+      echo "Error: missing checksum (${sha_file} or SHA256SUMS.txt entry) in ${LOCAL_DIST}" >&2
+      exit 1
+    fi
+    return 0
+  fi
 
-# 4. Install Arch package
-log "Installing ${PKG_FILE} via pacman..."
-run_root pacman -U --noconfirm "${TMP_DIR}/${PKG_FILE}"
+  log "Downloading ${fname} (${TAG})..."
+  if ! curl -fL --retry 3 --progress-bar "${BASE_DL}/${fname}" -o "${TMP_DIR}/${fname}"; then
+    [[ "$optional" -eq 1 ]] && return 1
+    exit 1
+  fi
+  if ! curl -fsSL --retry 3 "${BASE_DL}/${sha_file}" -o "${TMP_DIR}/${sha_file}"; then
+    [[ "$optional" -eq 1 ]] && return 1
+    exit 1
+  fi
+  log "Verifying SHA-256 checksum for ${fname}..."
+  (cd "$TMP_DIR" && sha256sum -c "$sha_file")
+  return 0
+}
 
-# 5. Download & SHA-256 verify the 7 ONNX models
-log "Fetching & verifying ONNX models into /var/lib/miru/models..."
-run_root /usr/share/miru/fetch-models.sh --dir /var/lib/miru/models
+# 4. Stage & verify package(s), then install with distro package manager
+fetch_and_verify "$PKG_FILE" 0
+HAS_ENROLL=0
+if [[ -n "$ENROLL_FILE" ]] && fetch_and_verify "$ENROLL_FILE" 1; then
+  HAS_ENROLL=1
+fi
+
+case "$DISTRO_FAMILY" in
+  arch)
+    log "Installing ${PKG_FILE} via pacman..."
+    run_root pacman -U --noconfirm "${TMP_DIR}/${PKG_FILE}"
+    ;;
+  deb)
+    log "Installing ${PKG_FILE} via apt-get..."
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get update
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${TMP_DIR}/${PKG_FILE}"
+    if [[ "$HAS_ENROLL" -eq 1 ]]; then
+      if apt-cache show libqt6quickcontrols2-6 >/dev/null 2>&1; then
+        log "Installing companion GUI ${ENROLL_FILE}..."
+        if ! run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${TMP_DIR}/${ENROLL_FILE}"; then
+          warn "Could not install ${ENROLL_FILE} (Qt 6 dependencies unavailable); CLI 'miru enroll' remains ready."
+        fi
+      else
+        log "Qt 6 runtime packages not in apt cache; skipping optional ${ENROLL_FILE}."
+      fi
+    fi
+    ;;
+  rpm)
+    log "Installing ${PKG_FILE} via dnf..."
+    run_root dnf install -y "${TMP_DIR}/${PKG_FILE}"
+    if [[ "$HAS_ENROLL" -eq 1 ]]; then
+      if dnf -q list qt6-qtdeclarative >/dev/null 2>&1; then
+        log "Installing companion GUI ${ENROLL_FILE}..."
+        if ! run_root dnf install -y "${TMP_DIR}/${ENROLL_FILE}"; then
+          warn "Could not install ${ENROLL_FILE} (Qt 6 dependencies unavailable); CLI 'miru enroll' remains ready."
+        fi
+      fi
+    fi
+    ;;
+esac
+
+# 5. Download & SHA-256 verify the 7 ONNX models unless --skip-models
+if [[ "$SKIP_MODELS" -eq 0 ]]; then
+  log "Fetching & verifying ONNX models into /var/lib/miru/models..."
+  run_root /usr/share/miru/fetch-models.sh --dir /var/lib/miru/models
+else
+  log "Skipping model fetch (--skip-models)."
+fi
 
 # 6. Ensure /etc/miru/config.toml exists with live USB pin
 if [[ ! -f /etc/miru/config.toml ]]; then
@@ -143,10 +359,21 @@ else
 fi
 
 # 8. Wire lock-screen PAM unless --no-pam
+PAM_WIRED=0
 if [[ "$NO_PAM" -eq 0 ]]; then
   log "Wiring lock-screen PAM (miru setup-pam)..."
-  if ! run_root /usr/bin/miru setup-pam; then
-    warn "miru setup-pam did not auto-wire a PAM file (pass: sudo miru setup-pam --service <name>)."
+  if [[ -n "$PAM_SERVICE" ]]; then
+    if run_root /usr/bin/miru setup-pam --service "$PAM_SERVICE"; then
+      PAM_WIRED=1
+    else
+      warn "miru setup-pam --service $PAM_SERVICE failed."
+    fi
+  else
+    if run_root /usr/bin/miru setup-pam; then
+      PAM_WIRED=1
+    else
+      warn "miru setup-pam did not auto-wire a PAM file (pass: sudo miru setup-pam --service <name>)."
+    fi
   fi
 else
   log "Skipping PAM wiring (--no-pam). Run 'sudo miru setup-pam' later to enable lock-screen unlock."
@@ -157,5 +384,24 @@ if [[ "$WITH_LOCK_INDICATOR" -eq 1 ]]; then
 fi
 
 target_user="${SUDO_USER:-${USER:-$(id -un)}}"
-log "Miru ${TAG} installed! Next: enroll your face with:"
-printf '  miru-enroll --user %q\n' "$target_user"
+printf -v quoted_user '%q' "$target_user"
+log "Miru ${TAG} installed!"
+printf '\n'
+printf 'Next steps:\n'
+if [[ "$PAM_WIRED" -eq 1 ]]; then
+  printf '  - Lock-screen PAM: wired into your existing lock screen (check with: miru status)\n'
+elif [[ "$NO_PAM" -eq 1 ]]; then
+  printf '  - Lock-screen PAM: skipped (--no-pam). Enable later with: sudo miru setup-pam\n'
+else
+  printf '  - Lock-screen PAM: not auto-wired. Enable with: sudo miru setup-pam --service <name>\n'
+fi
+if command -v miru-enroll >/dev/null 2>&1; then
+  printf '  - Enroll your face: miru-enroll --user %s\n' "$quoted_user"
+  printf '    (CLI alternative: sudo miru enroll --user %s)\n' "$quoted_user"
+else
+  printf '  - Enroll your face: sudo miru enroll --user %s\n' "$quoted_user"
+fi
+printf '  - Lock-screen unlock: wake your lock screen (or press Enter with an empty password\n'
+printf '    field if prompted). Typing your password works anytime as an instant fallback.\n'
+printf '  - Optional scan pill: miru-indicator &  (for desktops without a built-in ring)\n'
+printf '  - Verify or undo: miru status  |  sudo miru unwire-pam\n'

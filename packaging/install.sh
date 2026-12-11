@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Miru installer: supports live root installation across Linux distributions
-# (Omarchy stock lock, ChromeOS Lock, Hyprlock, Swaylock, GDM, SDDM, KDE)
+# (Omarchy stock lock, ChromeOS Lock, Hyprlock, Swaylock, COSMIC, Cinnamon, GDM, SDDM, KDE, LightDM)
 # as well as staged (--stage-dir) and --dry-run testing.
 
 set -euo pipefail
@@ -29,7 +29,8 @@ Options:
   --yes                  Non-interactive (stop conflicting daemons if active)
   --user <USER>          Target desktop user (default: $SUDO_USER or current user)
   --pam-service <NAME>   PAM service in /etc/pam.d/ to wire (default: auto-detect
-                         omarchy-lock-password, hyprlock, swaylock, gdm-password, sddm, kde)
+                         omarchy-lock-password, hyprlock, swaylock, cosmic-greeter,
+                         cinnamon-screensaver, gdm-password, sddm, kde, lightdm)
   --with-chromeos-lock   Force-install ChromeOS Lock plugin integration
   --no-chromeos-lock     Skip ChromeOS Lock plugin integration
   --with-lock-indicator  Install /usr/bin/miru-indicator opt-in scan indicator
@@ -136,12 +137,22 @@ install_file() {
   run_cmd install -D -m "$mode" "$src" "$dst"
 }
 
+detect_pam_security_dir() {
+  if [[ -d /usr/lib/x86_64-linux-gnu/security ]]; then
+    printf '%s' "/usr/lib/x86_64-linux-gnu/security"
+  elif [[ ! -L /usr/lib64 && -d /usr/lib64/security ]]; then
+    printf '%s' "/usr/lib64/security"
+  else
+    printf '%s' "/usr/lib/security"
+  fi
+}
+
 detect_pam_service() {
   if [[ -n "$PAM_SERVICE" ]]; then
     printf '%s' "$PAM_SERVICE"
     return 0
   fi
-  for svc in omarchy-lock-password hyprlock swaylock gdm-password sddm kde; do
+  for svc in omarchy-lock-password hyprlock swaylock cosmic-greeter cinnamon-screensaver gdm-password sddm kde lightdm; do
     if [[ -f "/etc/pam.d/$svc" ]]; then
       printf '%s' "$svc"
       return 0
@@ -162,23 +173,36 @@ filtered = [
     ln for ln in lines
     if not re.search(r"\bpam_(miru|faceunlock|glance)\.so\b", ln)
 ]
+miru_line = "auth       sufficient                  pam_miru.so"
 out = []
 inserted = False
-for ln in filtered:
-    out.append(ln)
-    if not inserted and ln.strip().startswith("#%PAM"):
-        out.append("auth       sufficient                  pam_miru.so")
-        inserted = True
-if not inserted:
-    out.insert(0, "auth       sufficient                  pam_miru.so")
+
+has_common_auth = any(re.match(r"^\s*@include\s+common-auth\b", ln) for ln in filtered)
+if has_common_auth:
+    for ln in filtered:
+        if not inserted and re.match(r"^\s*@include\s+common-auth\b", ln):
+            out.append(miru_line)
+            inserted = True
+        out.append(ln)
+else:
+    for ln in filtered:
+        out.append(ln)
+        if not inserted and ln.strip().startswith("#%PAM"):
+            out.append(miru_line)
+            inserted = True
+    if not inserted:
+        out.insert(0, miru_line)
+
 pathlib.Path(sys.argv[2]).write_text("\n".join(out) + "\n", encoding="utf-8")
 PY
   install -D -m 0644 "$tmp" "$pam_file"
   rm -f "$tmp"
 }
 
+PAM_SECURITY_DIR="$(detect_pam_security_dir)"
 log "Repo root: $REPO_ROOT"
 log "Stage root: ${STAGE_DIR:-/}"
+log "PAM security dir: $PAM_SECURITY_DIR"
 log "Target user: $TARGET_USER (home: $TARGET_HOME)"
 
 # 0. Optional build
@@ -204,7 +228,7 @@ for b in mirud miru libpam_miru.so; do
     case "$b" in
       mirud) install_file 0755 "$BUILD_DIR/$b" "$(stage_path /usr/bin/mirud)" ;;
       miru) install_file 0755 "$BUILD_DIR/$b" "$(stage_path /usr/bin/miru)" ;;
-      libpam_miru.so) install_file 0755 "$BUILD_DIR/$b" "$(stage_path /usr/lib/security/pam_miru.so)" ;;
+      libpam_miru.so) install_file 0755 "$BUILD_DIR/$b" "$(stage_path "$PAM_SECURITY_DIR/pam_miru.so")" ;;
     esac
   else
     if [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
