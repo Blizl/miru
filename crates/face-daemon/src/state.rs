@@ -1,0 +1,676 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use face_core::capture::{CameraSession, CaptureError};
+use face_core::config::FaceConfig;
+use face_core::inference::InferenceEngine;
+use face_core::liveness_flash::FlashChallenge;
+use face_core::pipeline::FlashCoordinator;
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
+use tracing::{info, warn};
+
+use crate::protocol::{ui_flash_challenge_event, ui_state_event};
+
+pub struct RuntimeEnv {
+    pub config: FaceConfig,
+    pub engine: Arc<InferenceEngine>,
+}
+
+pub enum CameraSlot {
+    Idle,
+    OpeningPrewarm,
+    Prewarmed {
+        camera: CameraSession,
+        #[allow(dead_code)]
+        opened_at: Instant,
+        expires_at: Instant,
+    },
+    Scanning,
+}
+
+#[derive(Debug, Clone)]
+pub struct UiClient {
+    pub conn_id: u64,
+    pub uid: u32,
+    pub subscribed_user: Option<String>,
+    pub locked: bool,
+    pub display_ready: bool,
+    pub tx: mpsc::UnboundedSender<String>,
+}
+
+pub struct ActiveScan {
+    pub user: String,
+    pub started_while_locked: bool,
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
+pub struct ActiveFlashBinding {
+    pub conn_id: u64,
+    pub challenge_id: u64,
+    pub next_expected_step: usize,
+    pub num_steps: usize,
+    pub acks: Vec<(usize, u64)>,
+    pub disconnected: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct LockoutEntry {
+    pub consecutive_failures: u32,
+    pub locked_until: Option<Instant>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LastVerdict {
+    pub outcome: String,
+    pub similarity: Option<f32>,
+    pub pad_score: Option<f32>,
+    pub latency_ms: u64,
+    pub timestamp_unix: u64,
+}
+
+pub struct DaemonState {
+    pub config_path: PathBuf,
+    pub runtime: RwLock<Arc<RuntimeEnv>>,
+    pub camera_slot: Mutex<CameraSlot>,
+    pub camera_notify: Notify,
+    pub scan_lock: AsyncMutex<()>,
+    pub ui_clients: Mutex<HashMap<u64, UiClient>>,
+    pub display_ready_notify: Notify,
+    pub active_scan: Mutex<Option<ActiveScan>>,
+    pub active_flash: Mutex<Option<ActiveFlashBinding>>,
+    pub skip_next_auth: Mutex<HashMap<String, Instant>>,
+    pub lockouts: Mutex<HashMap<String, LockoutEntry>>,
+    pub last_verdicts: Mutex<HashMap<String, LastVerdict>>,
+    pub paused_users: Mutex<HashSet<String>>,
+    pub next_conn_id: AtomicU64,
+    pub next_challenge_id: AtomicU64,
+}
+
+impl DaemonState {
+    pub fn new(config_path: PathBuf, config: FaceConfig, engine: InferenceEngine) -> Arc<Self> {
+        Arc::new(Self {
+            config_path,
+            runtime: RwLock::new(Arc::new(RuntimeEnv {
+                config,
+                engine: Arc::new(engine),
+            })),
+            camera_slot: Mutex::new(CameraSlot::Idle),
+            camera_notify: Notify::new(),
+            scan_lock: AsyncMutex::new(()),
+            ui_clients: Mutex::new(HashMap::new()),
+            display_ready_notify: Notify::new(),
+            active_scan: Mutex::new(None),
+            active_flash: Mutex::new(None),
+            skip_next_auth: Mutex::new(HashMap::new()),
+            lockouts: Mutex::new(HashMap::new()),
+            last_verdicts: Mutex::new(HashMap::new()),
+            paused_users: Mutex::new(HashSet::new()),
+            next_conn_id: AtomicU64::new(1),
+            next_challenge_id: AtomicU64::new(1),
+        })
+    }
+
+    pub fn record_verdict(
+        &self,
+        user: &str,
+        outcome: &str,
+        similarity: Option<f32>,
+        pad_score: Option<f32>,
+        latency_ms: u64,
+    ) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut guard = self.last_verdicts.lock().expect("last_verdicts mutex poisoned");
+        guard.insert(
+            user.to_string(),
+            LastVerdict {
+                outcome: outcome.to_string(),
+                similarity,
+                pad_score,
+                latency_ms,
+                timestamp_unix: ts,
+            },
+        );
+    }
+
+    pub fn last_verdict_for(&self, user: &str) -> Option<LastVerdict> {
+        self.last_verdicts
+            .lock()
+            .expect("last_verdicts mutex poisoned")
+            .get(user)
+            .cloned()
+    }
+
+    pub fn set_user_paused(&self, user: &str, paused: bool) {
+        let mut guard = self.paused_users.lock().expect("paused_users mutex poisoned");
+        if paused {
+            guard.insert(user.to_string());
+        } else {
+            guard.remove(user);
+        }
+    }
+
+    pub fn is_user_paused(&self, user: &str) -> bool {
+        self.paused_users
+            .lock()
+            .expect("paused_users mutex poisoned")
+            .contains(user)
+    }
+
+    pub fn any_user_paused(&self) -> bool {
+        !self
+            .paused_users
+            .lock()
+            .expect("paused_users mutex poisoned")
+            .is_empty()
+    }
+
+    pub fn env(&self) -> Arc<RuntimeEnv> {
+        self.runtime.read().expect("runtime rwlock poisoned").clone()
+    }
+
+    pub fn camera_state_name(&self) -> &'static str {
+        let guard = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+        match *guard {
+            CameraSlot::Idle => "idle",
+            CameraSlot::OpeningPrewarm | CameraSlot::Prewarmed { .. } => "prewarmed",
+            CameraSlot::Scanning => "scanning",
+        }
+    }
+
+    pub fn is_locked(&self) -> bool {
+        let guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        guard.values().any(|c| c.locked)
+    }
+
+    pub fn any_display_ready(&self) -> bool {
+        let guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        guard.values().any(|c| c.display_ready)
+    }
+
+    pub fn register_ui_client(&self, uid: u32, tx: mpsc::UnboundedSender<String>) -> u64 {
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+        let mut guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        guard.insert(
+            conn_id,
+            UiClient {
+                conn_id,
+                uid,
+                subscribed_user: None,
+                locked: false,
+                display_ready: false,
+                tx,
+            },
+        );
+        conn_id
+    }
+
+    pub fn remove_ui_client(&self, conn_id: u64) {
+        let was_locked;
+        let now_locked;
+        {
+            let mut guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+            was_locked = guard.values().any(|c| c.locked);
+            guard.remove(&conn_id);
+            now_locked = guard.values().any(|c| c.locked);
+        }
+        {
+            let mut flash_guard = self.active_flash.lock().expect("active_flash mutex poisoned");
+            if let Some(binding) = flash_guard.as_mut()
+                && binding.conn_id == conn_id
+            {
+                binding.disconnected = true;
+            }
+        }
+        if was_locked && !now_locked {
+            self.on_session_unlocked();
+        }
+    }
+
+    pub fn set_ui_subscribe(&self, conn_id: u64, user: String) {
+        let mut guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        if let Some(c) = guard.get_mut(&conn_id) {
+            c.subscribed_user = Some(user);
+        }
+        self.display_ready_notify.notify_waiters();
+    }
+
+    pub fn set_ui_lock_state(&self, conn_id: u64, locked: bool) {
+        let was_locked;
+        let now_locked;
+        {
+            let mut guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+            was_locked = guard.values().any(|c| c.locked);
+            if let Some(c) = guard.get_mut(&conn_id) {
+                c.locked = locked;
+                if !locked {
+                    c.display_ready = false;
+                }
+            }
+            now_locked = guard.values().any(|c| c.locked);
+        }
+        if was_locked && !now_locked {
+            self.on_session_unlocked();
+        }
+    }
+
+    pub fn set_ui_display_ready(&self, conn_id: u64, ready: bool) {
+        {
+            let mut guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+            if let Some(c) = guard.get_mut(&conn_id) {
+                c.display_ready = ready;
+            }
+        }
+        self.display_ready_notify.notify_waiters();
+    }
+
+    fn on_session_unlocked(&self) {
+        info!("authoritative lock_state transitioned to unlocked; tearing down prewarmed camera");
+        self.teardown_prewarm();
+        let active_guard = self.active_scan.lock().expect("active_scan mutex poisoned");
+        if let Some(active) = active_guard.as_ref()
+            && active.started_while_locked
+        {
+            active.cancel_flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn teardown_prewarm(&self) {
+        let cam_opt = {
+            let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+            match std::mem::replace(&mut *slot, CameraSlot::Idle) {
+                CameraSlot::Prewarmed { camera, .. } => Some(camera),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        };
+        if let Some(cam) = cam_opt {
+            cam.close();
+            self.camera_notify.notify_waiters();
+        }
+    }
+
+    pub fn reap_expired_prewarm(&self) {
+        let cam_opt = {
+            let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+            match &*slot {
+                CameraSlot::Prewarmed { expires_at, .. }
+                    if Instant::now() >= *expires_at || !self.is_locked() =>
+                {
+                    match std::mem::replace(&mut *slot, CameraSlot::Idle) {
+                        CameraSlot::Prewarmed { camera, .. } => Some(camera),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        };
+        if let Some(cam) = cam_opt {
+            info!("prewarm TTL expired or session unlocked; closing camera");
+            cam.close();
+            self.camera_notify.notify_waiters();
+        }
+    }
+
+    pub async fn try_prewarm(&self) -> Result<u64, &'static str> {
+        if !self.is_locked() {
+            return Err("session_unlocked");
+        }
+        let env = self.env();
+        if !env.config.prewarm.enabled {
+            return Err("prewarm_disabled");
+        }
+        let ttl_ms = env.config.prewarm.ttl_ms;
+
+        {
+            let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+            match &*slot {
+                CameraSlot::Idle => {
+                    *slot = CameraSlot::OpeningPrewarm;
+                }
+                CameraSlot::Prewarmed { expires_at, .. } => {
+                    // Hard non-extendable TTL: never reset `expires_at`.
+                    let remaining = expires_at
+                        .saturating_duration_since(Instant::now())
+                        .as_millis() as u64;
+                    return Ok(remaining);
+                }
+                CameraSlot::OpeningPrewarm => {
+                    return Ok(ttl_ms);
+                }
+                CameraSlot::Scanning => {
+                    return Err("camera_busy");
+                }
+            }
+        }
+
+        let cam_cfg = env.config.camera.clone();
+        let open_res = tokio::task::spawn_blocking(move || CameraSession::open(&cam_cfg)).await;
+        let cam = match open_res {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => {
+                warn!(error = %e, "prewarm camera open failed");
+                let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+                if matches!(*slot, CameraSlot::OpeningPrewarm) {
+                    *slot = CameraSlot::Idle;
+                }
+                self.camera_notify.notify_waiters();
+                return Err("device_error");
+            }
+            Err(_) => {
+                let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+                if matches!(*slot, CameraSlot::OpeningPrewarm) {
+                    *slot = CameraSlot::Idle;
+                }
+                self.camera_notify.notify_waiters();
+                return Err("device_error");
+            }
+        };
+
+        // Re-check lock state while holding `camera_slot` mutex so a concurrent unlock
+        // (`on_session_unlocked` -> `teardown_prewarm`) cannot race between check and transition.
+        let reject_cam = {
+            let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+            if !self.is_locked() || !matches!(*slot, CameraSlot::OpeningPrewarm) {
+                if matches!(*slot, CameraSlot::OpeningPrewarm) {
+                    *slot = CameraSlot::Idle;
+                }
+                Some(cam)
+            } else {
+                let now = Instant::now();
+                let expires_at = now + Duration::from_millis(ttl_ms);
+                *slot = CameraSlot::Prewarmed {
+                    camera: cam,
+                    opened_at: now,
+                    expires_at,
+                };
+                None
+            }
+        };
+        if let Some(cam_to_close) = reject_cam {
+            let _ = tokio::task::spawn_blocking(move || cam_to_close.close()).await;
+            self.camera_notify.notify_waiters();
+            return Err("session_unlocked");
+        }
+        self.camera_notify.notify_waiters();
+        Ok(ttl_ms)
+    }
+
+    pub async fn acquire_camera_for_scan(
+        &self,
+        cam_cfg: &face_core::config::CameraConfig,
+    ) -> Result<(CameraSession, bool), CaptureError> {
+        loop {
+            let notified = self.camera_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let prewarm_taken = {
+                let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+                match &*slot {
+                    CameraSlot::OpeningPrewarm => None, // wait below
+                    CameraSlot::Idle => {
+                        *slot = CameraSlot::Scanning;
+                        Some(None)
+                    }
+                    CameraSlot::Prewarmed { .. } => {
+                        let old = std::mem::replace(&mut *slot, CameraSlot::Scanning);
+                        Some(Some(old))
+                    }
+                    CameraSlot::Scanning => {
+                        return Err(CaptureError::Replay(
+                            "camera already scanning".to_string(),
+                        ));
+                    }
+                }
+            };
+
+            match prewarm_taken {
+                None => {
+                    notified.await;
+                    continue;
+                }
+                Some(Some(CameraSlot::Prewarmed {
+                    camera,
+                    expires_at,
+                    ..
+                })) => {
+                    if Instant::now() < expires_at {
+                        return Ok((camera, true));
+                    }
+                    let _ = tokio::task::spawn_blocking(move || camera.close()).await;
+                    let cfg_clone = cam_cfg.clone();
+                    match tokio::task::spawn_blocking(move || CameraSession::open(&cfg_clone)).await
+                    {
+                        Ok(Ok(cam)) => return Ok((cam, false)),
+                        Ok(Err(e)) => {
+                            self.release_scan_slot();
+                            return Err(e);
+                        }
+                        Err(_) => {
+                            self.release_scan_slot();
+                            return Err(CaptureError::Closed);
+                        }
+                    }
+                }
+                Some(_) => {
+                    let cfg_clone = cam_cfg.clone();
+                    match tokio::task::spawn_blocking(move || CameraSession::open(&cfg_clone)).await
+                    {
+                        Ok(Ok(cam)) => return Ok((cam, false)),
+                        Ok(Err(e)) => {
+                            self.release_scan_slot();
+                            return Err(e);
+                        }
+                        Err(_) => {
+                            self.release_scan_slot();
+                            return Err(CaptureError::Closed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn release_scan_slot(&self) {
+        {
+            let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
+            if matches!(*slot, CameraSlot::Scanning) {
+                *slot = CameraSlot::Idle;
+            }
+        }
+        self.camera_notify.notify_waiters();
+    }
+
+    pub fn cancel_active_auth(&self, user: &str) -> bool {
+        let guard = self.active_scan.lock().expect("active_scan mutex poisoned");
+        if let Some(active) = guard.as_ref()
+            && active.user == user
+        {
+            active.cancel_flag.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
+    pub fn set_skip_next_auth(&self, user: String, ttl_ms: u64) {
+        let bounded = ttl_ms.clamp(100, 10_000);
+        let mut guard = self
+            .skip_next_auth
+            .lock()
+            .expect("skip_next_auth mutex poisoned");
+        guard.insert(user, Instant::now() + Duration::from_millis(bounded));
+    }
+
+    pub fn take_skip_next_auth(&self, user: &str) -> bool {
+        let mut guard = self
+            .skip_next_auth
+            .lock()
+            .expect("skip_next_auth mutex poisoned");
+        if let Some(exp) = guard.remove(user) {
+            return Instant::now() < exp;
+        }
+        false
+    }
+
+    pub fn check_lockout(&self, user: &str) -> Option<u64> {
+        let mut guard = self.lockouts.lock().expect("lockouts mutex poisoned");
+        if let Some(entry) = guard.get_mut(user)
+            && let Some(until) = entry.locked_until
+        {
+            let now = Instant::now();
+            if now < until {
+                return Some(until.duration_since(now).as_secs().max(1));
+            }
+            entry.locked_until = None;
+            entry.consecutive_failures = 0;
+        }
+        None
+    }
+
+    pub fn record_auth_success(&self, user: &str) {
+        let mut guard = self.lockouts.lock().expect("lockouts mutex poisoned");
+        guard.remove(user);
+    }
+
+    pub fn record_auth_face_failure(&self, user: &str, max_failures: u32, lockout_seconds: u64) {
+        let mut guard = self.lockouts.lock().expect("lockouts mutex poisoned");
+        let entry = guard.entry(user.to_string()).or_default();
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if max_failures > 0 && entry.consecutive_failures >= max_failures {
+            entry.locked_until = Some(Instant::now() + Duration::from_secs(lockout_seconds));
+        }
+    }
+
+    pub fn broadcast_ui_state(&self, target_user: &str, target_uid: Option<u32>, state_str: &str) {
+        let msg = ui_state_event(state_str);
+        let guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        for c in guard.values() {
+            if client_matches_target(c, target_user, target_uid) {
+                let _ = c.tx.send(msg.clone());
+            }
+        }
+    }
+
+    pub fn find_attached_ui_client(
+        &self,
+        target_user: &str,
+        target_uid: Option<u32>,
+    ) -> (bool, Option<u64>) {
+        let guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        let mut any_attached = false;
+        let mut ready_conn = None;
+        for c in guard.values() {
+            if client_matches_target(c, target_user, target_uid) {
+                any_attached = true;
+                if c.display_ready {
+                    ready_conn = Some(c.conn_id);
+                    break;
+                }
+            }
+        }
+        (any_attached, ready_conn)
+    }
+
+    pub fn handle_flash_ack(
+        &self,
+        conn_id: u64,
+        challenge_id: u64,
+        step_idx: usize,
+        t_ack_mono_ns: u64,
+    ) -> Result<(), &'static str> {
+        let mut guard = self.active_flash.lock().expect("active_flash mutex poisoned");
+        let Some(binding) = guard.as_mut() else {
+            return Err("no_active_challenge");
+        };
+        if binding.conn_id != conn_id {
+            return Err("connection_mismatch");
+        }
+        if binding.challenge_id != challenge_id {
+            return Err("challenge_id_mismatch");
+        }
+        if step_idx != binding.next_expected_step || step_idx >= binding.num_steps {
+            return Err("invalid_step_idx");
+        }
+        binding.acks.push((step_idx, t_ack_mono_ns));
+        binding.next_expected_step += 1;
+        Ok(())
+    }
+}
+
+fn client_matches_target(c: &UiClient, target_user: &str, target_uid: Option<u32>) -> bool {
+    if let Some(sub) = c.subscribed_user.as_deref() {
+        return sub == target_user;
+    }
+    if c.uid == 0 {
+        return true;
+    }
+    target_uid == Some(c.uid)
+}
+
+pub struct DaemonFlashCoordinator {
+    pub state: Arc<DaemonState>,
+    pub conn_id: u64,
+}
+
+impl FlashCoordinator for DaemonFlashCoordinator {
+    fn start_challenge(&mut self, challenge: &FlashChallenge) -> Result<(), String> {
+        let tx = {
+            let guard = self
+                .state
+                .ui_clients
+                .lock()
+                .expect("ui_clients mutex poisoned");
+            let Some(c) = guard.get(&self.conn_id) else {
+                return Err("ui.sock subscriber disconnected".to_string());
+            };
+            if !c.display_ready {
+                return Err("ui.sock display_ready is false".to_string());
+            }
+            c.tx.clone()
+        };
+
+        {
+            let mut flash_guard = self
+                .state
+                .active_flash
+                .lock()
+                .expect("active_flash mutex poisoned");
+            *flash_guard = Some(ActiveFlashBinding {
+                conn_id: self.conn_id,
+                challenge_id: challenge.challenge_id,
+                next_expected_step: 0,
+                num_steps: challenge.steps.len(),
+                acks: Vec::new(),
+                disconnected: false,
+            });
+        }
+
+        let event = ui_flash_challenge_event(challenge);
+        tx.send(event)
+            .map_err(|_| "failed to send flash_challenge to ui.sock".to_string())?;
+        Ok(())
+    }
+
+    fn poll_acks(&mut self) -> Result<Vec<(usize, u64)>, String> {
+        let mut flash_guard = self
+            .state
+            .active_flash
+            .lock()
+            .expect("active_flash mutex poisoned");
+        let Some(binding) = flash_guard.as_mut() else {
+            return Err("active flash binding disappeared".to_string());
+        };
+        if binding.disconnected {
+            return Err("ui.sock subscriber disconnected during flash challenge".to_string());
+        }
+        Ok(std::mem::take(&mut binding.acks))
+    }
+}

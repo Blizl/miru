@@ -1,0 +1,572 @@
+--- a/FaceUnlockModel.js
++++ b/FaceUnlockModel.js
+@@ -1,9 +1,11 @@
+ // Engine-agnostic PAM helpers for face-unlock modules wired ahead of pam_unix
+-// in /etc/pam.d/omarchy-lock-password (Glance, Howdy, pam_face*, or custom).
++// in /etc/pam.d/omarchy-lock-password (FaceUnlock, Glance, Howdy, pam_face*, or custom).
+ 
+ var SILENT_SCAN_DELAY_MS = 120
++var FACEUNLOCK_INFO_MESSAGE = "FaceUnlock: look at the camera"
+ 
+ var KNOWN_PAM_PATTERNS = [
++  /pam_faceunlock\.so\b/i,
+   /pam_glance\.so\b/i,
+   /pam_howdy\.so\b/i,
+   /howdy\/pam\.py\b/i,
+@@ -50,18 +52,41 @@
+ }
+ 
+ // Any non-error info message sent before PAM requests a password comes from
+-// the pre-password face module (Glance, Howdy, etc.). Silent modules that emit
+-// no info text are handled by SILENT_SCAN_DELAY_MS while PAM stays busy.
++// the pre-password face module ("FaceUnlock: look at the camera", Glance, Howdy, etc.).
++// Silent modules that emit no info text are handled by SILENT_SCAN_DELAY_MS while PAM stays busy.
+ function isFaceInfoMessage(message, responseRequired, isError) {
+   if (responseRequired || isError) return false
+-  return String(message || "").trim().length > 0
++  var trimmed = String(message || "").trim()
++  if (trimmed.length === 0) return false
++  if (trimmed === FACEUNLOCK_INFO_MESSAGE) return true
++  return true
++}
++
++function isFaceUnlockInfoMessage(message, responseRequired, isError) {
++  if (responseRequired || isError) return false
++  return String(message || "").trim().indexOf("FaceUnlock:") === 0
++}
++
++function parseUiEvent(rawLine) {
++  var text = String(rawLine || "").trim()
++  if (text.length === 0) return null
++  try {
++    var parsed = JSON.parse(text)
++    if (parsed && typeof parsed === "object") return parsed
++  } catch (e) {
++    return null
++  }
++  return null
+ }
+ 
+ if (typeof module !== "undefined") {
+   module.exports = {
+     SILENT_SCAN_DELAY_MS: SILENT_SCAN_DELAY_MS,
++    FACEUNLOCK_INFO_MESSAGE: FACEUNLOCK_INFO_MESSAGE,
+     KNOWN_PAM_PATTERNS: KNOWN_PAM_PATTERNS,
+     detectPamFaceModule: detectPamFaceModule,
+-    isFaceInfoMessage: isFaceInfoMessage
++    isFaceInfoMessage: isFaceInfoMessage,
++    isFaceUnlockInfoMessage: isFaceUnlockInfoMessage,
++    parseUiEvent: parseUiEvent
+   }
+ }
+--- a/Service.qml
++++ b/Service.qml
+@@ -81,8 +81,18 @@
+   property bool facePasswordPrompt: false
+   property bool faceUnlockPending: false
+   property bool faceAutoStartArmed: false
+-  readonly property int faceMinScanMs: faceDropStyle === "top" ? 500 : 350
++  readonly property int faceMinScanMs: faceDropStyle === "top" ? 200 : 150
+   property double faceScanStartedAt: 0
++  readonly property string faceUiSocketPath: Quickshell.env("FACEUNLOCK_UI_SOCKET") || "/run/faceunlock/ui.sock"
++  property bool faceUiSubscribed: false
++  property var faceUiLastLockState: null
++  property var faceUiLastDisplayReady: null
++  property bool displayFrameRendered: false
++  property bool faceDisplayBlanked: false
++  property double faceLastFailureAtMs: 0
++  readonly property int faceRetryCooldownMs: 2500
++  property var activeFlashChallenge: null
++  readonly property bool displayReadyForFlash: currentlyLocked() && sessionLock.secure && hasRealScreen() && displayFrameRendered && !faceDisplayBlanked
+   property bool fingerprintAuthenticating: false
+   property bool passwordPamConfigured: false
+   property bool fingerprintConfigured: false
+@@ -265,12 +275,70 @@
+     faceSuccessTimer.stop()
+   }
+ 
++  function faceInFailureCooldown() {
++    return faceLastFailureAtMs > 0 && (Date.now() - faceLastFailureAtMs) < faceRetryCooldownMs
++  }
++
++  function sendFaceUiCommand(verb, payload) {
++    if (!faceUiSocket.connected) {
++      if (faceUnlockAvailable) faceUiSocket.connected = true
++      return false
++    }
++    faceUiSocket.write(JSON.stringify({ verb: verb, payload: payload || {} }) + "\n")
++    faceUiSocket.flush()
++    return true
++  }
++
++  function syncFaceLockState(force) {
++    if (!faceUiSocket.connected) return
++    var lockedNow = currentlyLocked()
++    if (!force && faceUiLastLockState === lockedNow) return
++    if (sendFaceUiCommand("lock_state", { locked: lockedNow })) faceUiLastLockState = lockedNow
++  }
++
++  function syncFaceDisplayReady(force) {
++    if (!faceUiSocket.connected) return
++    var readyNow = displayReadyForFlash
++    if (!force && faceUiLastDisplayReady === readyNow) return
++    if (sendFaceUiCommand("display_ready", { ready: readyNow })) faceUiLastDisplayReady = readyNow
++  }
++
++  function sendFaceFlashAck(challengeId, stepIdx) {
++    sendFaceUiCommand("flash_ack", {
++      challenge_id: challengeId,
++      step_idx: stepIdx,
++      ts_ms: Date.now()
++    })
++  }
++
++  function handleFaceUiLine(rawLine) {
++    var msg = FaceUnlockModel.parseUiEvent(rawLine)
++    if (!msg) return
++    if (msg.event === "state") {
++      if (msg.state === "scanning" && lockRequested && passwordPam.active && !passwordPam.responseRequired && pendingPassword.length === 0) {
++        beginFaceScan()
++      } else if (msg.state === "idle" || msg.state === "unlocked" || msg.state === "failed") {
++        activeFlashChallenge = null
++      }
++    } else if (msg.event === "flash_challenge") {
++      if (!currentlyLocked() || !sessionLock.secure) return
++      if (msg.challenge_id === undefined || !Array.isArray(msg.steps)) return
++      activeFlashChallenge = {
++        challenge_id: Number(msg.challenge_id),
++        steps: msg.steps
++      }
++    }
++  }
++
+   function faceScanMissed() {
++    var wasScanning = (faceState === "scanning" || faceScanStarting)
+     faceScanStartDelayTimer.stop()
+     faceScanStarting = false
+     faceUnlockPending = false
++    activeFlashChallenge = null
+     faceUnlockTimer.stop()
+     faceSuccessTimer.stop()
++    if (wasScanning && pendingPassword.length === 0) faceLastFailureAtMs = Date.now()
+     if (faceState !== "scanning") return
+     faceState = "failure"
+     faceHideTimer.restart()
+@@ -278,6 +346,8 @@
+ 
+   function faceScanSucceeded() {
+     faceUnlockPending = true
++    activeFlashChallenge = null
++    faceLastFailureAtMs = 0
+     var wait = faceMinScanMs - (Date.now() - faceScanStartedAt)
+     if (wait > 0) {
+       faceSuccessTimer.interval = wait
+@@ -300,6 +370,7 @@
+     facePasswordPrompt = false
+     faceUnlockPending = false
+     faceAutoStartArmed = false
++    activeFlashChallenge = null
+     faceHideTimer.stop()
+     faceUnlockTimer.stop()
+     faceSuccessTimer.stop()
+@@ -318,6 +389,7 @@
+ 
+   function handlePamMessage() {
+     if (root.faceUnlockAvailable
++        && pendingPassword.length === 0
+         && FaceUnlockModel.isFaceInfoMessage(passwordPam.message, passwordPam.responseRequired, passwordPam.messageIsError)) {
+       beginFaceScan()
+     } else if (passwordPam.responseRequired) {
+@@ -362,7 +434,12 @@
+     }
+ 
+     resetAuthenticationState()
++    faceLastFailureAtMs = 0
++    faceDisplayBlanked = false
++    displayFrameRendered = false
+     lockRequested = true
++    syncFaceLockState(false)
++    syncFaceDisplayReady(false)
+     armBlankTimer()
+     faceAutoStartArmed = faceUnlockAvailable && faceAutoStart
+     logEvent("lock-requested")
+@@ -381,11 +458,16 @@
+ 
+     lockRequested = false
+     pendingSessionLock = false
++    faceLastFailureAtMs = 0
++    faceDisplayBlanked = false
++    displayFrameRendered = false
+     sessionLockStabilizeTimer.stop()
+     pendingSessionLockTimer.stop()
+     resetAuthenticationState()
+     idleBlankTimer.stop()
+     sessionLock.locked = false
++    syncFaceLockState(false)
++    syncFaceDisplayReady(false)
+     logEvent("unlocked")
+     runWake()
+   }
+@@ -404,19 +486,23 @@
+   }
+ 
+   function runWake(delayMs) {
+-    var wasPaused = fingerprintPaused
+     if (lockRequested && fingerprintPaused && fingerprintResumeTimer.running
+         && FingerprintModel.spannedSleep(Date.now() - fingerprintResumeTimer.lastTickMs, fingerprintResumeTimer.interval)) {
+       fingerprintResumeTimer.stop()
+       fingerprintSleptWhilePaused = true
+       delayMs = Math.max(delayMs || 0, idleBlankTimer.resumeMs)
+     }
++    faceDisplayBlanked = false
+     if (!wakeProcess.running) wakeProcess.running = true
+-    if (lockRequested) armBlankTimer(delayMs)
++    if (lockRequested) {
++      armBlankTimer(delayMs)
++      if (faceUnlockAvailable) sendFaceUiCommand("prewarm", { reason: "lid_open" })
++    }
+     resumeFingerprint()
+     nudgeFingerprint()
+-    if (wasPaused && lockRequested && faceUnlockAvailable && faceAutoStart
+-        && enteredPassword.length === 0 && !authenticatingPassword && !faceUnlockPending) {
++    if (lockRequested && faceUnlockAvailable && faceAutoStart
++        && enteredPassword.length === 0 && !authenticatingPassword && !faceUnlockPending
++        && !faceInFailureCooldown()) {
+       faceAutoStartTimer.restart()
+     }
+   }
+@@ -512,6 +598,9 @@
+     // With keepScreenOnAC (the default) the lock stays lit on AC power and
+     // only blanks on battery.
+     if (root.keepScreenOnAC && !UPower.onBattery) return
++    faceDisplayBlanked = true
++    displayFrameRendered = false
++    syncFaceDisplayReady(false)
+     pauseFingerprint()
+     if (!blankProcess.running) blankProcess.running = true
+   }
+@@ -522,14 +611,24 @@
+ 
+     if (password.length === 0) {
+       if (!faceUnlockAvailable || authenticatingPassword) return
++      faceLastFailureAtMs = 0
+       runWake()
+       startFaceScan()
+       return
+     }
+ 
+     // If a face scan is currently running and the user typed a password and hit
+-    // Enter, store pendingPassword so handlePamMessage() submits it the moment
+-    // PAM reaches responseRequired (or abort if already waiting at prompt).
++    // Enter, store pendingPassword and immediately send cancel_auth over ui.sock
++    // so faceunlockd aborts scanning and advances straight to pam_unix.
++    if (passwordPam.active && !passwordPam.responseRequired) {
++      runWake()
++      failureMessage = ""
++      pendingPassword = password
++      passwordAttemptHadPassword = true
++      sendFaceUiCommand("cancel_auth", { user: userName })
++      return
++    }
++
+     if (authenticatingPassword && (faceState === "scanning" || faceScanStarting)) {
+       runWake()
+       failureMessage = ""
+@@ -567,6 +666,9 @@
+ 
+   function startPasswordPam() {
+     passwordAttemptSettled = false
++    if (faceUnlockAvailable && pendingPassword.length > 0) {
++      sendFaceUiCommand("skip_next_auth", { user: userName, ttl_ms: 2000 })
++    }
+     if (!passwordPam.start()) {
+       settlePasswordAttempt(false)
+       return
+@@ -574,7 +676,7 @@
+     // Support silent PAM face engines that emit no info message before opening
+     // the camera: if PAM stays busy without asking for a password, enter the
+     // scanning UI automatically after SILENT_SCAN_DELAY_MS.
+-    if (faceUnlockAvailable && !passwordPam.responseRequired) {
++    if (faceUnlockAvailable && !passwordPam.responseRequired && pendingPassword.length === 0) {
+       faceScanStartDelayTimer.restart()
+     }
+     Qt.callLater(handlePamMessage)
+@@ -733,7 +835,11 @@
+           root.faceAutoStartArmed = false
+           faceAutoStartTimer.restart()
+         }
+-      }
++      } else {
++        root.displayFrameRendered = false
++      }
++      root.syncFaceLockState(false)
++      root.syncFaceDisplayReady(false)
+     }
+ 
+     onLockStateChanged: {
+@@ -748,11 +854,14 @@
+       if (!locked && root.lockRequested) {
+         root.lockRequested = false
+         root.pendingSessionLock = false
++        root.displayFrameRendered = false
+         sessionLockStabilizeTimer.stop()
+         pendingSessionLockTimer.stop()
+         root.resetAuthenticationState()
+         root.runWake()
+       }
++      root.syncFaceLockState(false)
++      root.syncFaceDisplayReady(false)
+     }
+ 
+     WlSessionLockSurface {
+@@ -785,11 +894,23 @@
+         faceUnlockAvailable: root.faceUnlockAvailable
+         facePasswordPrompt: root.facePasswordPrompt
+         faceDropStyle: root.faceDropStyle
++        flashChallenge: root.activeFlashChallenge
++        awaitingFrameAck: root.currentlyLocked() && sessionLock.secure && root.hasRealScreen() && !root.faceDisplayBlanked && !root.displayFrameRendered
+         onPasswordTextEdited: function(password) { root.enteredPassword = password }
+         onSubmitPassword: function(password) { root.submitPassword(password) }
+         onFaceScanRequested: {
++          root.faceLastFailureAtMs = 0
+           root.runWake()
+           root.startFaceScan()
++        }
++        onFlashStepRendered: function(challengeId, stepIdx) {
++          root.sendFaceFlashAck(challengeId, stepIdx)
++        }
++        onFramePresented: {
++          if (root.currentlyLocked() && sessionLock.secure && root.hasRealScreen() && !root.faceDisplayBlanked && !root.displayFrameRendered) {
++            root.displayFrameRendered = true
++            root.syncFaceDisplayReady(false)
++          }
+         }
+         onClearFailureRequested: root.failureMessage = ""
+         onWakeRequested: root.runWake()
+@@ -864,7 +985,7 @@
+ 
+   Timer {
+     id: faceUnlockTimer
+-    interval: 260
++    interval: 120
+     repeat: false
+     onTriggered: {
+       root.authenticatingPassword = false
+@@ -896,7 +1017,7 @@
+     repeat: false
+     onTriggered: {
+       if (root.lockRequested && root.faceUnlockAvailable && passwordPam.active
+-          && !passwordPam.responseRequired && root.faceState !== "scanning") {
++          && !passwordPam.responseRequired && root.pendingPassword.length === 0 && root.faceState !== "scanning") {
+         root.beginFaceScan()
+       }
+     }
+@@ -907,9 +1028,43 @@
+     interval: 100
+     repeat: false
+     onTriggered: {
+-      if (!root.faceAutoStart || root.fingerprintPaused || root.enteredPassword.length > 0) return
++      if (!root.lockRequested || !root.faceUnlockAvailable || !root.faceAutoStart
++          || root.enteredPassword.length > 0 || root.authenticatingPassword
++          || root.faceUnlockPending || root.faceInFailureCooldown()) return
+       root.startFaceScan()
+     }
++  }
++
++  Socket {
++    id: faceUiSocket
++    path: root.faceUiSocketPath
++    parser: SplitParser {
++      splitMarker: "\n"
++      onRead: function(line) { root.handleFaceUiLine(line) }
++    }
++    onConnectionStateChanged: {
++      if (connected) {
++        root.faceUiSubscribed = true
++        root.faceUiLastLockState = null
++        root.faceUiLastDisplayReady = null
++        root.sendFaceUiCommand("subscribe", { user: root.userName })
++        root.syncFaceLockState(true)
++        root.syncFaceDisplayReady(true)
++      } else {
++        root.faceUiSubscribed = false
++        root.faceUiLastLockState = null
++        root.faceUiLastDisplayReady = null
++        root.activeFlashChallenge = null
++      }
++    }
++  }
++
++  Timer {
++    id: faceUiReconnectTimer
++    interval: root.currentlyLocked() ? 500 : 2500
++    repeat: true
++    running: root.faceUnlockAvailable && !faceUiSocket.connected
++    onTriggered: faceUiSocket.connected = true
+   }
+ 
+   PamContext {
+@@ -1180,6 +1335,11 @@
+     else armBlankTimer()
+   }
+ 
++  onDisplayReadyForFlashChanged: syncFaceDisplayReady(false)
++  onFaceUnlockAvailableChanged: {
++    if (faceUnlockAvailable && !faceUiSocket.connected) faceUiSocket.connected = true
++  }
++
+   FileView {
+     path: "/etc/pam.d/omarchy-lock-password"
+     watchChanges: true
+@@ -1211,6 +1371,7 @@
+     refreshBackground()
+     refreshFingerprintStatus()
+     checkStrandedLock()
++    if (faceUnlockAvailable) faceUiSocket.connected = true
+   }
+ 
+   ShellIpc {
+--- a/LockView.qml
++++ b/LockView.qml
+@@ -30,6 +30,8 @@
+   property bool faceUnlockAvailable: false
+   property bool facePasswordPrompt: false
+   property string faceDropStyle: "subtle"
++  property var flashChallenge: null
++  property bool awaitingFrameAck: false
+   property string failureMessage: ""
+   property int failedAttempts: 0
+   property bool inputEnabled: true
+@@ -132,6 +134,8 @@
+   signal passwordTextEdited(string password)
+   signal clearFailureRequested()
+   signal wakeRequested()
++  signal flashStepRendered(int challengeId, int stepIdx)
++  signal framePresented()
+ 
+   function resetAmbient() {
+     recentActivity = false
+@@ -282,6 +286,8 @@
+       refreshWeather()
+     }
+   }
++
++  onFlashChallengeChanged: flashOverlay.applyChallenge(flashChallenge)
+   onWeatherEnabledChanged: {
+     if (!weatherEnabled) {
+       weatherTemp = ""
+@@ -1316,5 +1322,114 @@
+         }
+       }
+     }
++
++    // ---- Active Photometric Screen-Flash Liveness Overlay ----
++    Connections {
++      target: root.Window.window ? root.Window.window : null
++      function onFrameSwapped() {
++        if (root.loadBackground) root.framePresented()
++        flashOverlay.ackCurrentStep()
++      }
++    }
++
++    FrameAnimation {
++      running: root.loadBackground && root.awaitingFrameAck
++      onTriggered: root.framePresented()
++    }
++
++    Item {
++      id: flashOverlay
++      objectName: "faceFlashOverlay"
++      anchors.fill: parent
++      z: 100
++      enabled: false
++      visible: activeStep !== null
++
++      property int currentChallengeId: -1
++      property int currentStepIndex: -1
++      property var activeSteps: []
++      property var activeStep: null
++      property bool stepAcked: false
++      readonly property string activePattern: activeStep ? String(activeStep.pattern || "") : ""
++      readonly property real activeOpacity: activeStep && activeStep.opacity !== undefined
++        ? Math.max(0.0, Math.min(1.0, Number(activeStep.opacity)))
++        : 0.48
++
++      function applyChallenge(challenge) {
++        flashStepTimer.stop()
++        flashAckFallbackTimer.stop()
++        if (!challenge || !Array.isArray(challenge.steps) || challenge.steps.length === 0) {
++          currentChallengeId = -1
++          currentStepIndex = -1
++          activeSteps = []
++          activeStep = null
++          stepAcked = false
++          return
++        }
++        currentChallengeId = Number(challenge.challenge_id)
++        activeSteps = challenge.steps
++        showStep(0)
++      }
++
++      function showStep(idx) {
++        flashStepTimer.stop()
++        flashAckFallbackTimer.stop()
++        if (idx < 0 || idx >= activeSteps.length) {
++          currentStepIndex = -1
++          activeStep = null
++          stepAcked = false
++          return
++        }
++        currentStepIndex = idx
++        stepAcked = false
++        activeStep = activeSteps[idx]
++        var dur = activeStep && activeStep.duration_ms ? Number(activeStep.duration_ms) : 100
++        flashStepTimer.interval = Math.max(40, dur)
++        flashStepTimer.restart()
++        flashAckFallbackTimer.restart()
++      }
++
++      function ackCurrentStep() {
++        if (!visible || !activeStep || stepAcked || currentChallengeId < 0 || currentStepIndex < 0) return
++        stepAcked = true
++        flashAckFallbackTimer.stop()
++        root.flashStepRendered(currentChallengeId, currentStepIndex)
++      }
++
++      Timer {
++        id: flashStepTimer
++        repeat: false
++        onTriggered: flashOverlay.showStep(flashOverlay.currentStepIndex + 1)
++      }
++
++      Timer {
++        id: flashAckFallbackTimer
++        interval: 16
++        repeat: false
++        onTriggered: flashOverlay.ackCurrentStep()
++      }
++
++      Rectangle {
++        id: flashLeftHalf
++        x: 0
++        y: 0
++        width: parent.width / 2
++        height: parent.height
++        color: flashOverlay.activePattern === "left_bright"
++          ? Qt.rgba(1.0, 250.0 / 255.0, 245.0 / 255.0, flashOverlay.activeOpacity)
++          : Qt.rgba(0.0, 0.0, 0.0, Math.min(0.45, flashOverlay.activeOpacity * 0.5))
++      }
++
++      Rectangle {
++        id: flashRightHalf
++        x: parent.width / 2
++        y: 0
++        width: parent.width - x
++        height: parent.height
++        color: flashOverlay.activePattern === "right_bright"
++          ? Qt.rgba(1.0, 250.0 / 255.0, 245.0 / 255.0, flashOverlay.activeOpacity)
++          : Qt.rgba(0.0, 0.0, 0.0, Math.min(0.45, flashOverlay.activeOpacity * 0.5))
++      }
++    }
+   }
+ }

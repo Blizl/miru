@@ -1,0 +1,126 @@
+{
+  "mode": "smoke",
+  "camera_pin": {
+    "device": "/dev/video0",
+    "driver": "uvcvideo",
+    "vendor_id": "32ac",
+    "product_id": "001c",
+    "serial": "<redacted>",
+    "pinned_ok": true
+  },
+  "pre_open_contention": {
+    "uncontended": true,
+    "holders": []
+  },
+  "post_close_contention": {
+    "uncontended": true,
+    "holders": []
+  },
+  "pipeline": {
+    "detector": "scrfd_2.5g_bnkps.onnx",
+    "recognizer": "w600k_r50.onnx"
+  },
+  "capture": {
+    "resolution": "640x480@30 MJPG",
+    "frames_captured": 12,
+    "open_ms": 203.99,
+    "cold_f1_ms": 1331.26,
+    "steady_f2_f12_capture_p50_ms": 100.02,
+    "steady_f2_f12_capture_p95_ms": 104.13
+  },
+  "inference": {
+    "live_faces_detected": 0,
+    "steady_f2_f12_inf_p50_ms": 21.35,
+    "steady_f2_f12_inf_p95_ms": 22.11,
+    "e2e_face_probe_fallback": {
+      "face_detected": true,
+      "embedding_norm": 1.0,
+      "s_v2": 0.9648308753967285,
+      "s_v1": 0.4784510135650635,
+      "s_fast": 0.721640944480896,
+      "s_dino": 0.9999992847442627,
+      "s_mobvit": 0.8298911452293396,
+      "pad_score": 5.2652166433448615,
+      "pad_ms": 55.35107299510855,
+      "det_ms": 9.580113000993151,
+      "rec_ms": 39.971562997379806,
+      "total_inf_ms": 65.90922699979274
+    }
+  },
+  "cold_total_open_to_f1_decision_ms": 1559.62,
+  "prewarmed_3frame_decision_ms": 363.09,
+  "frames": [
+    {
+      "face_detected": false,
+      "det_ms": 24.370502993406262,
+      "total_inf_ms": 24.370502993406262,
+      "step_ms": 24.37934799672803
+    },
+    {
+      "face_detected": false,
+      "det_ms": 21.294277998094913,
+      "total_inf_ms": 21.294277998094913,
+      "step_ms": 21.300606000295375
+    },
+    {
+      "face_detected": false,
+      "det_ms": 21.422943995276,
+      "total_inf_ms": 21.422943995276,
+      "step_ms": 21.426966006401926
+    },
+    {
+      "face_detected": false,
+      "det_ms": 20.551326000713743,
+      "total_inf_ms": 20.551326000713743,
+      "step_ms": 20.554490001813974
+    },
+    {
+      "face_detected": false,
+      "det_ms": 20.737194005050696,
+      "total_inf_ms": 20.737194005050696,
+      "step_ms": 20.74143099889625
+    },
+    {
+      "face_detected": false,
+      "det_ms": 20.815709998714738,
+      "total_inf_ms": 20.815709998714738,
+      "step_ms": 20.81899000040721
+    },
+    {
+      "face_detected": false,
+      "det_ms": 22.241991995542776,
+      "total_inf_ms": 22.241991995542776,
+      "step_ms": 22.244969994062558
+    },
+    {
+      "face_detected": false,
+      "det_ms": 21.418078998976853,
+      "total_inf_ms": 21.418078998976853,
+      "step_ms": 21.42082999489503
+    },
+    {
+      "face_detected": false,
+      "det_ms": 21.971428002871107,
+      "total_inf_ms": 21.971428002871107,
+      "step_ms": 21.97362799779512
+    },
+    {
+      "face_detected": false,
+      "det_ms": 21.35174199793255,
+      "total_inf_ms": 21.35174199793255,
+      "step_ms": 21.354374999646097
+    },
+    {
+      "face_detected": false,
+      "det_ms": 21.401878002507146,
+      "total_inf_ms": 21.401878002507146,
+      "step_ms": 21.403725004347507
+    },
+    {
+      "face_detected": false,
+      "det_ms": 19.268111005658284,
+      "total_inf_ms": 19.268111005658284,
+      "step_ms": 19.27012200030731
+    }
+  ]
+}

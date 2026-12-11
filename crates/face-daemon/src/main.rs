@@ -1,0 +1,1474 @@
+mod guided_enroll;
+mod peercred;
+mod protocol;
+mod state;
+
+use std::fs;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use face_core::config::{FaceConfig, FlashMode};
+use face_core::inference::InferenceEngine;
+use face_core::pipeline::{
+    FlashCoordinator, ScanDecision, capture_enrollment_embeddings, run_verification_scan,
+};
+use face_core::store::{
+    StoreError, build_enrolled_template, delete_template, list_enrolled_users, load_master_key,
+    load_template, save_template, validate_username,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
+use tracing::{error, info, warn};
+
+use peercred::{PeerCred, get_peer_cred, is_ui_peer_allowed, passwd_uid};
+use protocol::{
+    AuthFailurePayload, AuthPayload, AuthSuccessPayload, DisplayReadyPayload, EnrollPayload,
+    FlashAckPayload, LockStatePayload, PrewarmPayload, SkipNextAuthPayload, SocketRequest,
+    UserPayload, error_json, ok_json,
+};
+use state::{ActiveScan, DaemonFlashCoordinator, DaemonState, RuntimeEnv};
+
+#[derive(Parser, Debug)]
+#[command(name = "mirud", about = "Miru root biometric authentication daemon")]
+struct Cli {
+    #[arg(long, default_value = face_core::config::DEFAULT_CONFIG_PATH)]
+    config: PathBuf,
+}
+
+fn bind_unix_socket_atomic(path: &Path, mode: u32) -> Result<UnixListener> {
+    if path.exists() {
+        fs::remove_file(path)
+            .with_context(|| format!("failed to remove stale socket {}", path.display()))?;
+    }
+    let umask_val: libc::mode_t = ((!mode) & 0o777) as libc::mode_t;
+    // SAFETY: called sequentially at daemon startup before spawning tasks.
+    let prev = unsafe { libc::umask(umask_val) };
+    let bind_res = std::os::unix::net::UnixListener::bind(path);
+    // SAFETY: restores previous process umask immediately.
+    unsafe {
+        libc::umask(prev);
+    }
+    let std_listener = bind_res
+        .with_context(|| format!("failed to bind unix socket {}", path.display()))?;
+    std_listener
+        .set_nonblocking(true)
+        .with_context(|| format!("failed to set nonblocking on {}", path.display()))?;
+    Ok(UnixListener::from_std(std_listener)?)
+}
+
+fn daemon_euid() -> u32 {
+    // SAFETY: `geteuid()` is thread-safe and infallible.
+    unsafe { libc::geteuid() }
+}
+
+fn ctl_peer_allowed(cred: PeerCred) -> bool {
+    let euid = daemon_euid();
+    if euid == 0 {
+        cred.uid == 0
+    } else {
+        cred.uid == euid || cred.uid == 0
+    }
+}
+
+fn ui_user_allowed(cred: PeerCred, user: &str) -> bool {
+    if validate_username(user).is_err() {
+        return false;
+    }
+    if cred.uid == 0 {
+        return true;
+    }
+    if let Some(pw_uid) = passwd_uid(user) {
+        return pw_uid == cred.uid;
+    }
+    // Allow synthetic usernames only in unprivileged test mode where daemon itself runs as `cred.uid`.
+    let euid = daemon_euid();
+    euid != 0 && cred.uid == euid
+}
+
+struct ScanCleanupGuard {
+    state: Arc<DaemonState>,
+}
+
+impl Drop for ScanCleanupGuard {
+    fn drop(&mut self) {
+        {
+            let mut active = self
+                .state
+                .active_scan
+                .lock()
+                .expect("active_scan mutex poisoned");
+            *active = None;
+        }
+        {
+            let mut flash = self
+                .state
+                .active_flash
+                .lock()
+                .expect("active_flash mutex poisoned");
+            *flash = None;
+        }
+        self.state.release_scan_slot();
+    }
+}
+
+const MAX_LINE_BYTES: usize = 16 * 1024;
+const LINE_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum LineReadError {
+    TooLarge,
+    Timeout,
+    InvalidUtf8,
+    Io,
+}
+
+struct BoundedLineReader<R> {
+    inner: R,
+    buf: Vec<u8>,
+    eof: bool,
+}
+
+impl<R: AsyncRead + Unpin> BoundedLineReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            buf: Vec::new(),
+            eof: false,
+        }
+    }
+
+    async fn read_line(
+        &mut self,
+        total_timeout: Option<Duration>,
+        incomplete_timeout: Option<Duration>,
+    ) -> Result<Option<String>, LineReadError> {
+        if let Some(nl_pos) = self.buf.iter().position(|&b| b == b'\n') {
+            if nl_pos > MAX_LINE_BYTES {
+                return Err(LineReadError::TooLarge);
+            }
+            let mut line_bytes: Vec<u8> = self.buf.drain(..=nl_pos).collect();
+            line_bytes.pop();
+            let s = String::from_utf8(line_bytes).map_err(|_| LineReadError::InvalidUtf8)?;
+            return Ok(Some(s));
+        }
+
+        if self.buf.len() > MAX_LINE_BYTES {
+            return Err(LineReadError::TooLarge);
+        }
+
+        if self.eof {
+            if self.buf.is_empty() {
+                return Ok(None);
+            }
+            let leftover = std::mem::take(&mut self.buf);
+            let s = String::from_utf8(leftover).map_err(|_| LineReadError::InvalidUtf8)?;
+            return Ok(Some(s));
+        }
+
+        let mut deadline = total_timeout.map(|d| tokio::time::Instant::now() + d);
+        if deadline.is_none() && !self.buf.is_empty() {
+            deadline = incomplete_timeout.map(|d| tokio::time::Instant::now() + d);
+        }
+
+        let mut tmp = [0u8; 4096];
+        loop {
+            let remaining_cap = (MAX_LINE_BYTES + 1).saturating_sub(self.buf.len());
+            if remaining_cap == 0 {
+                return Err(LineReadError::TooLarge);
+            }
+            let to_read = remaining_cap.min(tmp.len());
+            let read_fut = self.inner.read(&mut tmp[..to_read]);
+            let n = match deadline {
+                Some(dl) => match tokio::time::timeout_at(dl, read_fut).await {
+                    Ok(res) => res.map_err(|_| LineReadError::Io)?,
+                    Err(_) => return Err(LineReadError::Timeout),
+                },
+                None => read_fut.await.map_err(|_| LineReadError::Io)?,
+            };
+
+            if n == 0 {
+                self.eof = true;
+                if self.buf.is_empty() {
+                    return Ok(None);
+                }
+                let leftover = std::mem::take(&mut self.buf);
+                let s = String::from_utf8(leftover).map_err(|_| LineReadError::InvalidUtf8)?;
+                return Ok(Some(s));
+            }
+
+            let old_len = self.buf.len();
+            self.buf.extend_from_slice(&tmp[..n]);
+            if let Some(rel_nl) = tmp[..n].iter().position(|&b| b == b'\n') {
+                let nl_pos = old_len + rel_nl;
+                if nl_pos > MAX_LINE_BYTES {
+                    return Err(LineReadError::TooLarge);
+                }
+                let mut line_bytes: Vec<u8> = self.buf.drain(..=nl_pos).collect();
+                line_bytes.pop();
+                let s = String::from_utf8(line_bytes).map_err(|_| LineReadError::InvalidUtf8)?;
+                return Ok(Some(s));
+            }
+
+            if self.buf.len() > MAX_LINE_BYTES {
+                return Err(LineReadError::TooLarge);
+            }
+
+            if deadline.is_none() {
+                deadline = incomplete_timeout.map(|d| tokio::time::Instant::now() + d);
+            }
+        }
+    }
+}
+
+async fn wait_client_disconnect(stream: &UnixStream) {
+    let mut discard = [0u8; 64];
+    loop {
+        match stream.ready(Interest::READABLE | Interest::ERROR).await {
+            Ok(ready) => {
+                if ready.is_write_closed() || ready.is_error() {
+                    return;
+                }
+                if ready.is_readable() {
+                    match stream.try_read(&mut discard) {
+                        Ok(0) => {
+                            let mut pfd = libc::pollfd {
+                                fd: stream.as_raw_fd(),
+                                events: 0,
+                                revents: 0,
+                            };
+                            // SAFETY: `stream` holds an open valid Unix socket fd.
+                            let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+                            if rc > 0 && (pfd.revents & (libc::POLLHUP | libc::POLLERR)) != 0 {
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                        Ok(_) => continue,
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        Err(_) => return,
+                    }
+                }
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+async fn write_line_and_flush(stream: &mut UnixStream, line: &str) {
+    let mut framed = String::with_capacity(line.len() + 1);
+    framed.push_str(line);
+    framed.push('\n');
+    let _ = stream.write_all(framed.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+fn auth_fail_json(
+    outcome: &'static str,
+    user: &str,
+    similarity: Option<f32>,
+    pad_score: Option<f32>,
+    frames: Option<usize>,
+    latency_ms: u64,
+    reason: Option<String>,
+) -> String {
+    let payload = AuthFailurePayload {
+        outcome,
+        user: user.to_string(),
+        similarity,
+        pad_score,
+        frames,
+        latency_ms,
+        reason: reason.clone(),
+    };
+    let resp = protocol::ApiResponse::failure_with_payload(
+        reason.unwrap_or_else(|| outcome.to_string()),
+        payload,
+    );
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialization_error\"}".to_string())
+}
+
+fn detect_pam_status() -> serde_json::Value {
+    const CANDIDATES: &[&str] = &[
+        "omarchy-lock-password",
+        "hyprlock",
+        "swaylock",
+        "gdm-password",
+        "sddm",
+        "kde",
+    ];
+    let module_installed = Path::new("/usr/lib/security/pam_miru.so").is_file()
+        || Path::new("/lib/security/pam_miru.so").is_file()
+        || Path::new("/lib64/security/pam_miru.so").is_file();
+
+    let mut chosen: Option<(&str, PathBuf)> = None;
+    for &svc in CANDIDATES {
+        let p = PathBuf::from("/etc/pam.d").join(svc);
+        if p.is_file() {
+            chosen = Some((svc, p));
+            break;
+        }
+    }
+
+    let (service, wired) = match chosen {
+        Some((svc, path)) => {
+            let mut is_wired = false;
+            if let Ok(raw) = fs::read_to_string(&path) {
+                for line in raw.lines() {
+                    let clean = line.split('#').next().unwrap_or("").trim();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    if clean.contains("pam_unix.so") {
+                        break;
+                    }
+                    if (clean.starts_with("auth") || clean.starts_with("-auth"))
+                        && clean.contains("pam_miru.so")
+                    {
+                        is_wired = true;
+                        break;
+                    }
+                }
+            }
+            (svc.to_string(), is_wired)
+        }
+        None => (String::new(), false),
+    };
+
+    serde_json::json!({
+        "service": service,
+        "module_installed": module_installed,
+        "wired": wired,
+    })
+}
+
+async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
+    let cred = match get_peer_cred(&stream) {
+        Ok(c) => c,
+        Err(e) => {
+            warn!(error = %e, "auth.sock SO_PEERCRED failed");
+            return;
+        }
+    };
+
+    let line = {
+        let mut reader = BoundedLineReader::new(&mut stream);
+        match reader.read_line(Some(LINE_READ_TIMEOUT), None).await {
+            Ok(Some(l)) if !l.trim().is_empty() => l,
+            Err(LineReadError::TooLarge) => {
+                write_line_and_flush(&mut stream, &error_json("line_too_large")).await;
+                return;
+            }
+            _ => {
+                write_line_and_flush(&mut stream, &error_json("invalid_request")).await;
+                return;
+            }
+        }
+    };
+
+    let req: SocketRequest = match serde_json::from_str(line.trim()) {
+        Ok(r) => r,
+        Err(_) => {
+            write_line_and_flush(&mut stream, &error_json("invalid_json")).await;
+            return;
+        }
+    };
+    if req.verb == "status" {
+        let env = state.env();
+        let all_enrolled =
+            list_enrolled_users(&env.config.paths.templates_dir).unwrap_or_default();
+        let req_user = req
+            .payload
+            .get("user")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        let (visible_users, last_verdict, paused) = if cred.uid == 0 {
+            let lv = req_user.as_deref().and_then(|u| state.last_verdict_for(u));
+            let p = req_user
+                .as_deref()
+                .map(|u| state.is_user_paused(u))
+                .unwrap_or_else(|| state.any_user_paused());
+            (all_enrolled, lv, p)
+        } else {
+            let own_users: Vec<String> = all_enrolled
+                .into_iter()
+                .filter(|u| passwd_uid(u) == Some(cred.uid))
+                .collect();
+            let own_name = req_user
+                .as_deref()
+                .filter(|u| passwd_uid(u) == Some(cred.uid))
+                .or_else(|| own_users.first().map(|s| s.as_str()));
+            let lv = own_name.and_then(|u| state.last_verdict_for(u));
+            let p = own_name.map(|u| state.is_user_paused(u)).unwrap_or(false);
+            (own_users, lv, p)
+        };
+
+        let resp = ok_json(serde_json::json!({
+            "state": state.camera_state_name(),
+            "locked": state.is_locked(),
+            "display_ready": state.any_display_ready(),
+            "enrolled_users": visible_users,
+            "paused": paused,
+            "prewarm_enabled": env.config.prewarm.enabled,
+            "prewarm_ttl_ms": env.config.prewarm.ttl_ms,
+            "flash_mode": env.config.flash.mode,
+            "pad_models": env.config.pad.models.len(),
+            "pad_threshold": env.config.pad.threshold,
+            "execution_provider": env.config.security.execution_provider,
+            "device": env.config.security.device,
+            "pam": detect_pam_status(),
+            "last_verdict": last_verdict,
+        }));
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    if req.verb == "set_paused" {
+        let user = req
+            .payload
+            .get("user")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let paused = req
+            .payload
+            .get("paused")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if validate_username(&user).is_err() {
+            write_line_and_flush(&mut stream, &error_json("invalid_username")).await;
+            return;
+        }
+        let allowed = cred.uid == 0 || passwd_uid(&user) == Some(cred.uid);
+        if !allowed {
+            warn!(peer_uid = cred.uid, target_user = %user, "auth.sock set_paused permission_denied");
+            write_line_and_flush(&mut stream, &error_json("permission_denied")).await;
+            return;
+        }
+        state.set_user_paused(&user, paused);
+        if paused {
+            state.teardown_prewarm();
+        }
+        info!(user = %user, paused, "updated per-user pause state");
+        let resp = ok_json(serde_json::json!({
+            "user": user,
+            "paused": paused,
+        }));
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    if req.verb != "authenticate" {
+        write_line_and_flush(&mut stream, &error_json("unsupported_verb")).await;
+        return;
+    }
+
+    let payload: AuthPayload = match serde_json::from_value(req.payload) {
+        Ok(p) => p,
+        Err(_) => {
+            write_line_and_flush(&mut stream, &error_json("invalid_payload")).await;
+            return;
+        }
+    };
+
+    let t_start = Instant::now();
+    let env = state.env();
+
+    if validate_username(&payload.user).is_err() {
+        let resp = auth_fail_json(
+            "permission_denied",
+            &payload.user,
+            None,
+            None,
+            None,
+            0,
+            Some("invalid username".to_string()),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    let target_uid = passwd_uid(&payload.user);
+
+    // SO_PEERCRED authorization
+    if cred.uid != 0 {
+        let same_user = target_uid == Some(cred.uid);
+        let svc_allowed = env
+            .config
+            .security
+            .allowed_user_services
+            .iter()
+            .any(|s| s == &payload.service);
+        if !same_user || !svc_allowed {
+            warn!(
+                peer_uid = cred.uid,
+                target_user = %payload.user,
+                service = %payload.service,
+                "auth.sock permission_denied for unprivileged peer"
+            );
+            let resp = auth_fail_json(
+                "permission_denied",
+                &payload.user,
+                None,
+                None,
+                None,
+                t_start.elapsed().as_millis() as u64,
+                Some("unauthorized user or service".to_string()),
+            );
+            write_line_and_flush(&mut stream, &resp).await;
+            return;
+        }
+    } else {
+        let svc_allowed = env
+            .config
+            .security
+            .allowed_root_services
+            .iter()
+            .any(|s| s == &payload.service);
+        if !svc_allowed {
+            warn!(
+                service = %payload.service,
+                "auth.sock permission_denied for root service"
+            );
+            let resp = auth_fail_json(
+                "permission_denied",
+                &payload.user,
+                None,
+                None,
+                None,
+                t_start.elapsed().as_millis() as u64,
+                Some("service not in allowed_root_services".to_string()),
+            );
+            write_line_and_flush(&mut stream, &resp).await;
+            return;
+        }
+    }
+
+    // Respect per-user pause toggle before touching camera
+    if state.is_user_paused(&payload.user) {
+        info!(user = %payload.user, "face unlock paused for user; skipping camera");
+        let resp = auth_fail_json(
+            "paused",
+            &payload.user,
+            None,
+            None,
+            Some(0),
+            t_start.elapsed().as_millis() as u64,
+            Some("face unlock is paused".to_string()),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    // Consume skip_next_auth before touching camera
+    if state.take_skip_next_auth(&payload.user) {
+        info!(user = %payload.user, "skip_next_auth active; returning no_face without opening camera");
+        let resp = auth_fail_json(
+            "no_face",
+            &payload.user,
+            None,
+            None,
+            Some(0),
+            t_start.elapsed().as_millis() as u64,
+            Some("skipped by skip_next_auth".to_string()),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    // Check per-user lockout
+    if let Some(rem_secs) = state.check_lockout(&payload.user) {
+        let resp = auth_fail_json(
+            "locked_out",
+            &payload.user,
+            None,
+            None,
+            Some(0),
+            t_start.elapsed().as_millis() as u64,
+            Some(format!("locked out for {rem_secs}s")),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    // Load master key and enrolled template
+    let master_key = match load_master_key(&env.config.paths.master_key_path) {
+        Ok(k) => k,
+        Err(e) => {
+            error!(error = %e, "failed to load master key");
+            let resp = auth_fail_json(
+                "device_error",
+                &payload.user,
+                None,
+                None,
+                None,
+                t_start.elapsed().as_millis() as u64,
+                Some(e.to_string()),
+            );
+            write_line_and_flush(&mut stream, &resp).await;
+            return;
+        }
+    };
+
+    let template = match load_template(
+        &env.config.paths.templates_dir,
+        &master_key,
+        &payload.user,
+        &env.config.recognition.model_sha256,
+    ) {
+        Ok(t) => t,
+        Err(StoreError::TemplateNotFound(_)) => {
+            let resp = auth_fail_json(
+                "no_face",
+                &payload.user,
+                None,
+                None,
+                Some(0),
+                t_start.elapsed().as_millis() as u64,
+                Some("user has no enrolled face template".to_string()),
+            );
+            write_line_and_flush(&mut stream, &resp).await;
+            return;
+        }
+        Err(e) => {
+            warn!(user = %payload.user, error = %e, "template load error");
+            let resp = auth_fail_json(
+                "device_error",
+                &payload.user,
+                None,
+                None,
+                None,
+                t_start.elapsed().as_millis() as u64,
+                Some(e.to_string()),
+            );
+            write_line_and_flush(&mut stream, &resp).await;
+            return;
+        }
+    };
+
+    // Serialize active camera scans
+    let _scan_guard = state.scan_lock.lock().await;
+
+    // Re-check skip_next_auth and lockout after waiting on scan_lock
+    if state.take_skip_next_auth(&payload.user) {
+        let resp = auth_fail_json(
+            "no_face",
+            &payload.user,
+            None,
+            None,
+            Some(0),
+            t_start.elapsed().as_millis() as u64,
+            Some("skipped by skip_next_auth".to_string()),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+    if let Some(rem_secs) = state.check_lockout(&payload.user) {
+        let resp = auth_fail_json(
+            "locked_out",
+            &payload.user,
+            None,
+            None,
+            Some(0),
+            t_start.elapsed().as_millis() as u64,
+            Some(format!("locked out for {rem_secs}s")),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    // Resolve active screen-flash UI subscriber & display_ready gate
+    let flash_conn_id: Option<u64> = match env.config.flash.mode {
+        FlashMode::Off => None,
+        FlashMode::Auto if !payload.flash_capable => None,
+        mode => {
+            let (any_attached, mut ready_conn) =
+                state.find_attached_ui_client(&payload.user, target_uid);
+            if mode == FlashMode::Auto && !any_attached {
+                None
+            } else {
+                if ready_conn.is_none() && env.config.flash.ready_wait_ms > 0 {
+                    let deadline = tokio::time::Instant::now()
+                        + Duration::from_millis(env.config.flash.ready_wait_ms);
+                    loop {
+                        let notified = state.display_ready_notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+
+                        let (_, rc) = state.find_attached_ui_client(&payload.user, target_uid);
+                        if rc.is_some() {
+                            ready_conn = rc;
+                            break;
+                        }
+                        let now = tokio::time::Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        let _ = tokio::time::timeout_at(deadline, notified).await;
+                    }
+                }
+                if ready_conn.is_none() && mode == FlashMode::Required {
+                    let resp = auth_fail_json(
+                        "flash_failed",
+                        &payload.user,
+                        None,
+                        None,
+                        Some(0),
+                        t_start.elapsed().as_millis() as u64,
+                        Some("ui.sock display_ready is false".to_string()),
+                    );
+                    write_line_and_flush(&mut stream, &resp).await;
+                    return;
+                }
+                ready_conn
+            }
+        }
+    };
+
+    // Acquire camera (from Prewarmed or fresh open)
+    let (mut camera, was_prewarmed) = match state.acquire_camera_for_scan(&env.config.camera).await {
+        Ok(res) => res,
+        Err(e) => {
+            warn!(error = %e, "failed to acquire camera for authentication");
+            let resp = auth_fail_json(
+                "device_error",
+                &payload.user,
+                None,
+                None,
+                None,
+                t_start.elapsed().as_millis() as u64,
+                Some(e.to_string()),
+            );
+            write_line_and_flush(&mut stream, &resp).await;
+            return;
+        }
+    };
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = state.active_scan.lock().expect("active_scan mutex poisoned");
+        *active = Some(ActiveScan {
+            user: payload.user.clone(),
+            started_while_locked: state.is_locked(),
+            cancel_flag: cancel_flag.clone(),
+        });
+    }
+    let _cleanup = ScanCleanupGuard {
+        state: state.clone(),
+    };
+
+    state.broadcast_ui_state(&payload.user, target_uid, "scanning");
+
+    let challenge_id = state.next_challenge_id.fetch_add(1, Ordering::Relaxed);
+    let flash_active = flash_conn_id.is_some();
+    let state_clone = state.clone();
+    let env_clone = env.clone();
+    let cancel_clone = cancel_flag.clone();
+
+    let mut scan_handle = tokio::task::spawn_blocking(move || {
+        let mut coord_opt = flash_conn_id.map(|conn_id| DaemonFlashCoordinator {
+            state: state_clone,
+            conn_id,
+        });
+        let coord_dyn: Option<&mut dyn FlashCoordinator> = match coord_opt.as_mut() {
+            Some(c) => Some(c),
+            None => None,
+        };
+        let decision = run_verification_scan(
+            &mut camera,
+            &env_clone.engine,
+            &env_clone.config,
+            &template,
+            challenge_id,
+            flash_active,
+            coord_dyn,
+            Some(cancel_clone.as_ref()),
+        );
+        // LED-off invariant: synchronously execute VIDIOC_STREAMOFF + close(fd) BEFORE returning.
+        camera.close();
+        decision
+    });
+
+    let scan_res = tokio::select! {
+        res = &mut scan_handle => res,
+        _ = wait_client_disconnect(&stream) => {
+            warn!(user = %payload.user, "auth.sock client disconnected during scan; cancelling");
+            cancel_flag.store(true, Ordering::Relaxed);
+            scan_handle.await
+        }
+    };
+
+    let latency_ms = t_start.elapsed().as_millis() as u64;
+    drop(_cleanup);
+
+    let resp_json = match scan_res {
+        Ok(Ok(decision)) => match decision {
+            ScanDecision::Unlocked {
+                similarity,
+                pad_score,
+                flash_verified,
+                frames,
+            } => {
+                state.record_auth_success(&payload.user);
+                state.record_verdict(
+                    &payload.user,
+                    "unlocked",
+                    Some(similarity),
+                    Some(pad_score),
+                    latency_ms,
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "unlocked");
+                info!(
+                    user = %payload.user,
+                    similarity,
+                    pad_score,
+                    flash_verified,
+                    frames,
+                    was_prewarmed,
+                    latency_ms,
+                    "authentication unlocked"
+                );
+                ok_json(AuthSuccessPayload {
+                    outcome: "unlocked",
+                    user: payload.user.clone(),
+                    similarity,
+                    pad_score,
+                    flash_verified,
+                    frames,
+                    latency_ms,
+                })
+            }
+            ScanDecision::NoMatch {
+                best_similarity,
+                pad_score,
+                frames,
+            } => {
+                info!(
+                    user = %payload.user,
+                    best_similarity,
+                    pad_score,
+                    frames,
+                    latency_ms,
+                    "authentication no_match"
+                );
+                state.record_auth_face_failure(
+                    &payload.user,
+                    env.config.security.max_failures,
+                    env.config.security.lockout_seconds,
+                );
+                state.record_verdict(
+                    &payload.user,
+                    "no_match",
+                    Some(best_similarity),
+                    Some(pad_score),
+                    latency_ms,
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                auth_fail_json(
+                    "no_match",
+                    &payload.user,
+                    Some(best_similarity),
+                    Some(pad_score),
+                    Some(frames),
+                    latency_ms,
+                    Some("face embedding did not match template".to_string()),
+                )
+            }
+            ScanDecision::SpoofDenied { pad_score, frames } => {
+                info!(
+                    user = %payload.user,
+                    pad_score,
+                    frames,
+                    latency_ms,
+                    "authentication spoof_denied"
+                );
+                state.record_auth_face_failure(
+                    &payload.user,
+                    env.config.security.max_failures,
+                    env.config.security.lockout_seconds,
+                );
+                state.record_verdict(
+                    &payload.user,
+                    "spoof_denied",
+                    None,
+                    Some(pad_score),
+                    latency_ms,
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                auth_fail_json(
+                    "spoof_denied",
+                    &payload.user,
+                    None,
+                    Some(pad_score),
+                    Some(frames),
+                    latency_ms,
+                    Some("presentation attack detected".to_string()),
+                )
+            }
+            ScanDecision::FlashFailed { reason, frames } => {
+                info!(
+                    user = %payload.user,
+                    reason = %reason,
+                    frames,
+                    latency_ms,
+                    "authentication flash_failed"
+                );
+                state.record_auth_face_failure(
+                    &payload.user,
+                    env.config.security.max_failures,
+                    env.config.security.lockout_seconds,
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                auth_fail_json(
+                    "flash_failed",
+                    &payload.user,
+                    None,
+                    None,
+                    Some(frames),
+                    latency_ms,
+                    Some(reason),
+                )
+            }
+            ScanDecision::TimedOut { frames } => {
+                info!(
+                    user = %payload.user,
+                    frames,
+                    latency_ms,
+                    "authentication timed_out"
+                );
+                state.record_auth_face_failure(
+                    &payload.user,
+                    env.config.security.max_failures,
+                    env.config.security.lockout_seconds,
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                auth_fail_json(
+                    "timed_out",
+                    &payload.user,
+                    None,
+                    None,
+                    Some(frames),
+                    latency_ms,
+                    Some("scan timed out".to_string()),
+                )
+            }
+            ScanDecision::NoFace { frames } => {
+                state.broadcast_ui_state(&payload.user, target_uid, "idle");
+                auth_fail_json(
+                    "no_face",
+                    &payload.user,
+                    None,
+                    None,
+                    Some(frames),
+                    latency_ms,
+                    Some("no face detected".to_string()),
+                )
+            }
+            ScanDecision::Cancelled { frames } => {
+                state.broadcast_ui_state(&payload.user, target_uid, "idle");
+                auth_fail_json(
+                    "no_face",
+                    &payload.user,
+                    None,
+                    None,
+                    Some(frames),
+                    latency_ms,
+                    Some("cancelled".to_string()),
+                )
+            }
+        },
+        Ok(Err(e)) => {
+            state.broadcast_ui_state(&payload.user, target_uid, "failed");
+            auth_fail_json(
+                "device_error",
+                &payload.user,
+                None,
+                None,
+                None,
+                latency_ms,
+                Some(e.to_string()),
+            )
+        }
+        Err(_) => {
+            state.broadcast_ui_state(&payload.user, target_uid, "failed");
+            auth_fail_json(
+                "device_error",
+                &payload.user,
+                None,
+                None,
+                None,
+                latency_ms,
+                Some("scan worker panicked".to_string()),
+            )
+        }
+    };
+
+    write_line_and_flush(&mut stream, &resp_json).await;
+}
+
+async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
+    let cred = match get_peer_cred(&stream) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    if !ctl_peer_allowed(cred) {
+        warn!(peer_uid = cred.uid, "ctl.sock permission_denied");
+        write_line_and_flush(&mut stream, &error_json("permission_denied")).await;
+        return;
+    }
+
+    let line = {
+        let mut reader = BoundedLineReader::new(&mut stream);
+        match reader.read_line(Some(LINE_READ_TIMEOUT), None).await {
+            Ok(Some(l)) if !l.trim().is_empty() => l,
+            Err(LineReadError::TooLarge) => {
+                write_line_and_flush(&mut stream, &error_json("line_too_large")).await;
+                return;
+            }
+            _ => {
+                write_line_and_flush(&mut stream, &error_json("invalid_request")).await;
+                return;
+            }
+        }
+    };
+
+    let req: SocketRequest = match serde_json::from_str(line.trim()) {
+        Ok(r) => r,
+        Err(_) => {
+            write_line_and_flush(&mut stream, &error_json("invalid_json")).await;
+            return;
+        }
+    };
+
+    if req.verb == "enroll_guided" {
+        let payload: guided_enroll::GuidedEnrollPayload = match serde_json::from_value(req.payload)
+        {
+            Ok(p) => p,
+            Err(_) => {
+                write_line_and_flush(&mut stream, &error_json("invalid_payload")).await;
+                return;
+            }
+        };
+        guided_enroll::handle_enroll_guided(stream, state, payload).await;
+        return;
+    }
+
+    let resp = match req.verb.as_str() {
+        "prewarm" => {
+            let payload: PrewarmPayload =
+                serde_json::from_value(req.payload).unwrap_or(PrewarmPayload { reason: None });
+            info!(reason = ?payload.reason, "ctl.sock prewarm requested");
+            match state.try_prewarm().await {
+                Ok(ttl_ms) => ok_json(serde_json::json!({
+                    "state": "prewarmed",
+                    "ttl_ms": ttl_ms,
+                })),
+                Err(err) => error_json(err),
+            }
+        }
+        "status" => {
+            let env = state.env();
+            let enrolled =
+                list_enrolled_users(&env.config.paths.templates_dir).unwrap_or_default();
+            ok_json(serde_json::json!({
+                "state": state.camera_state_name(),
+                "locked": state.is_locked(),
+                "display_ready": state.any_display_ready(),
+                "enrolled_users": enrolled,
+                "prewarm_enabled": env.config.prewarm.enabled,
+                "prewarm_ttl_ms": env.config.prewarm.ttl_ms,
+                "flash_mode": env.config.flash.mode,
+                "execution_provider": env.config.security.execution_provider,
+                "device": env.config.security.device,
+                "model_sha256": env.config.recognition.model_sha256,
+            }))
+        }
+        "list" => {
+            let env = state.env();
+            match list_enrolled_users(&env.config.paths.templates_dir) {
+                Ok(users) => ok_json(serde_json::json!({ "users": users })),
+                Err(e) => error_json(&e.to_string()),
+            }
+        }
+        "delete" => {
+            let payload: UserPayload = match serde_json::from_value(req.payload) {
+                Ok(p) => p,
+                Err(_) => {
+                    write_line_and_flush(&mut stream, &error_json("invalid_payload")).await;
+                    return;
+                }
+            };
+            let env = state.env();
+            match delete_template(&env.config.paths.templates_dir, &payload.user) {
+                Ok(()) => ok_json(serde_json::json!({ "deleted": payload.user })),
+                Err(StoreError::TemplateNotFound(_)) => error_json("template_not_found"),
+                Err(e) => error_json(&e.to_string()),
+            }
+        }
+        "enroll" => {
+            let payload: EnrollPayload = match serde_json::from_value(req.payload) {
+                Ok(p) => p,
+                Err(_) => {
+                    write_line_and_flush(&mut stream, &error_json("invalid_payload")).await;
+                    return;
+                }
+            };
+            if validate_username(&payload.user).is_err() {
+                write_line_and_flush(&mut stream, &error_json("invalid_username")).await;
+                return;
+            }
+            let captures = payload.captures.clamp(1, 20);
+            let env = state.env();
+            let master_key = match load_master_key(&env.config.paths.master_key_path) {
+                Ok(k) => k,
+                Err(e) => {
+                    write_line_and_flush(&mut stream, &error_json(&format!("device_error: {e}")))
+                        .await;
+                    return;
+                }
+            };
+
+            let _scan_guard = state.scan_lock.lock().await;
+            let (mut cam, _) = match state.acquire_camera_for_scan(&env.config.camera).await {
+                Ok(c) => c,
+                Err(e) => {
+                    write_line_and_flush(&mut stream, &error_json(&format!("device_error: {e}")))
+                        .await;
+                    return;
+                }
+            };
+            let _cleanup = ScanCleanupGuard {
+                state: state.clone(),
+            };
+
+            let env_clone = env.clone();
+            let user_clone = payload.user.clone();
+            let enroll_res = tokio::task::spawn_blocking(move || {
+                let cap_res = capture_enrollment_embeddings(&mut cam, &env_clone.engine, captures, 15_000);
+                // Synchronously close camera before returning
+                cam.close();
+                let embs = cap_res.map_err(|e| format!("device_error: {e}"))?;
+                if embs.len() < captures.min(3) && embs.is_empty() {
+                    return Err("no_face: failed to capture face embeddings".to_string());
+                }
+                let tmpl = build_enrolled_template(
+                    &user_clone,
+                    &env_clone.config.recognition.model_sha256,
+                    &embs,
+                )
+                .map_err(|e| format!("enrollment_quality: {e}"))?;
+                let path = save_template(&env_clone.config.paths.templates_dir, &master_key, &tmpl)
+                    .map_err(|e| format!("store_error: {e}"))?;
+                Ok((tmpl.embeddings.len(), path))
+            })
+            .await;
+
+            match enroll_res {
+                Ok(Ok((kept, path))) => ok_json(serde_json::json!({
+                    "user": payload.user,
+                    "captures": kept,
+                    "path": path.display().to_string(),
+                })),
+                Ok(Err(e)) => error_json(&e),
+                Err(_) => error_json("enroll_worker_panicked"),
+            }
+        }
+        "reload" => {
+            let cfg_path = state.config_path.clone();
+            let reload_res = tokio::task::spawn_blocking(move || -> anyhow::Result<RuntimeEnv> {
+                let cfg = FaceConfig::load(&cfg_path)?;
+                let eng = InferenceEngine::from_config(&cfg)?;
+                Ok(RuntimeEnv {
+                    config: cfg,
+                    engine: Arc::new(eng),
+                })
+            })
+            .await;
+            match reload_res {
+                Ok(Ok(new_env)) => {
+                    let mut guard = state.runtime.write().expect("runtime rwlock poisoned");
+                    *guard = Arc::new(new_env);
+                    info!("reloaded configuration and inference engine");
+                    ok_json(serde_json::json!({ "reloaded": true }))
+                }
+                Ok(Err(e)) => error_json(&format!("reload_failed: {e}")),
+                Err(_) => error_json("reload_worker_panicked"),
+            }
+        }
+        _ => error_json("unsupported_verb"),
+    };
+
+    write_line_and_flush(&mut stream, &resp).await;
+}
+
+async fn handle_ui_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
+    let cred = match get_peer_cred(&stream) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    if !is_ui_peer_allowed(cred) {
+        warn!(peer_uid = cred.uid, "ui.sock permission_denied");
+        write_line_and_flush(&mut stream, &error_json("permission_denied")).await;
+        return;
+    }
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let conn_id = state.register_ui_client(cred.uid, tx.clone());
+    let (read_half, mut write_half) = stream.into_split();
+
+    let writer_task = tokio::spawn(async move {
+        while let Some(mut line) = rx.recv().await {
+            line.push('\n');
+            if write_half.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            if write_half.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut reader = BoundedLineReader::new(read_half);
+    loop {
+        let line = match reader.read_line(None, Some(LINE_READ_TIMEOUT)).await {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(LineReadError::TooLarge) => {
+                let _ = tx.send(error_json("line_too_large"));
+                break;
+            }
+            Err(LineReadError::Timeout) | Err(LineReadError::InvalidUtf8) => {
+                let _ = tx.send(error_json("invalid_request"));
+                break;
+            }
+            Err(LineReadError::Io) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: SocketRequest = match serde_json::from_str(trimmed) {
+            Ok(r) => r,
+            Err(_) => {
+                let _ = tx.send(error_json("invalid_json"));
+                continue;
+            }
+        };
+
+        match req.verb.as_str() {
+            "subscribe" => {
+                let Ok(payload) = serde_json::from_value::<UserPayload>(req.payload) else {
+                    let _ = tx.send(error_json("invalid_payload"));
+                    continue;
+                };
+                if !ui_user_allowed(cred, &payload.user) {
+                    let _ = tx.send(error_json("permission_denied"));
+                    continue;
+                }
+                state.set_ui_subscribe(conn_id, payload.user.clone());
+                let _ = tx.send(ok_json(serde_json::json!({ "subscribed": payload.user })));
+            }
+            "lock_state" => {
+                let Ok(payload) = serde_json::from_value::<LockStatePayload>(req.payload) else {
+                    let _ = tx.send(error_json("invalid_payload"));
+                    continue;
+                };
+                state.set_ui_lock_state(conn_id, payload.locked);
+                let _ = tx.send(ok_json(serde_json::json!({ "locked": payload.locked })));
+            }
+            "display_ready" => {
+                let Ok(payload) = serde_json::from_value::<DisplayReadyPayload>(req.payload) else {
+                    let _ = tx.send(error_json("invalid_payload"));
+                    continue;
+                };
+                state.set_ui_display_ready(conn_id, payload.ready);
+                let _ = tx.send(ok_json(serde_json::json!({ "ready": payload.ready })));
+            }
+            "prewarm" => {
+                let payload: PrewarmPayload = serde_json::from_value(req.payload)
+                    .unwrap_or(PrewarmPayload { reason: None });
+                info!(reason = ?payload.reason, "ui.sock prewarm requested");
+                match state.try_prewarm().await {
+                    Ok(ttl_ms) => {
+                        let _ = tx.send(ok_json(serde_json::json!({
+                            "state": "prewarmed",
+                            "ttl_ms": ttl_ms,
+                        })));
+                    }
+                    Err(err) => {
+                        let _ = tx.send(error_json(err));
+                    }
+                }
+            }
+            "cancel_auth" => {
+                let Ok(payload) = serde_json::from_value::<UserPayload>(req.payload) else {
+                    let _ = tx.send(error_json("invalid_payload"));
+                    continue;
+                };
+                if !ui_user_allowed(cred, &payload.user) {
+                    let _ = tx.send(error_json("permission_denied"));
+                    continue;
+                }
+                let cancelled = state.cancel_active_auth(&payload.user);
+                let _ = tx.send(ok_json(serde_json::json!({ "cancelled": cancelled })));
+            }
+            "skip_next_auth" => {
+                let Ok(payload) = serde_json::from_value::<SkipNextAuthPayload>(req.payload) else {
+                    let _ = tx.send(error_json("invalid_payload"));
+                    continue;
+                };
+                if !ui_user_allowed(cred, &payload.user) {
+                    let _ = tx.send(error_json("permission_denied"));
+                    continue;
+                }
+                state.set_skip_next_auth(payload.user, payload.ttl_ms);
+                let _ = tx.send(ok_json(serde_json::json!({ "skipped_armed": true })));
+            }
+            "flash_ack" => {
+                let t_ack_mono_ns = face_core::monotonic_ns();
+                let Ok(payload) = serde_json::from_value::<FlashAckPayload>(req.payload) else {
+                    let _ = tx.send(error_json("invalid_payload"));
+                    continue;
+                };
+                match state.handle_flash_ack(
+                    conn_id,
+                    payload.challenge_id,
+                    payload.step_idx,
+                    t_ack_mono_ns,
+                ) {
+                    Ok(()) => {
+                        let _ = tx.send(ok_json(serde_json::json!({
+                            "challenge_id": payload.challenge_id,
+                            "step_idx": payload.step_idx,
+                        })));
+                    }
+                    Err(err) => {
+                        let _ = tx.send(error_json(err));
+                    }
+                }
+            }
+            _ => {
+                let _ = tx.send(error_json("unsupported_verb"));
+            }
+        }
+    }
+
+    state.remove_ui_client(conn_id);
+    drop(tx);
+    let _ = writer_task.await;
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,ort=warn")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let config = FaceConfig::load(&cli.config)
+        .with_context(|| format!("failed to load config {}", cli.config.display()))?;
+    let engine = InferenceEngine::from_config(&config)
+        .context("failed to initialize face-core InferenceEngine")?;
+
+    let sock_dir = config.paths.socket_dir.clone();
+    fs::create_dir_all(&sock_dir)
+        .with_context(|| format!("failed to create socket_dir {}", sock_dir.display()))?;
+    fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("failed to chmod 0755 {}", sock_dir.display()))?;
+
+    let auth_path = sock_dir.join("auth.sock");
+    let ctl_path = sock_dir.join("ctl.sock");
+    let ui_path = sock_dir.join("ui.sock");
+
+    let auth_listener = bind_unix_socket_atomic(&auth_path, 0o666)?;
+    let ctl_listener = bind_unix_socket_atomic(&ctl_path, 0o600)?;
+    let ui_listener = bind_unix_socket_atomic(&ui_path, 0o666)?;
+
+    info!(
+        auth_sock = %auth_path.display(),
+        ctl_sock = %ctl_path.display(),
+        ui_sock = %ui_path.display(),
+        "mirud listening"
+    );
+
+    let state = DaemonState::new(cli.config.clone(), config, engine);
+
+    // Prewarm TTL & unlock-state reaper loop
+    let reaper_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(50));
+        loop {
+            interval.tick().await;
+            let st = reaper_state.clone();
+            let _ = tokio::task::spawn_blocking(move || st.reap_expired_prewarm()).await;
+        }
+    });
+
+    // Accept loops
+    let auth_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            match auth_listener.accept().await {
+                Ok((stream, _)) => {
+                    let st = auth_state.clone();
+                    tokio::spawn(handle_auth_conn(stream, st));
+                }
+                Err(e) => warn!(error = %e, "auth.sock accept error"),
+            }
+        }
+    });
+
+    let ctl_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            match ctl_listener.accept().await {
+                Ok((stream, _)) => {
+                    let st = ctl_state.clone();
+                    tokio::spawn(handle_ctl_conn(stream, st));
+                }
+                Err(e) => warn!(error = %e, "ctl.sock accept error"),
+            }
+        }
+    });
+
+    let ui_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            match ui_listener.accept().await {
+                Ok((stream, _)) => {
+                    let st = ui_state.clone();
+                    tokio::spawn(handle_ui_conn(stream, st));
+                }
+                Err(e) => warn!(error = %e, "ui.sock accept error"),
+            }
+        }
+    });
+
+    // Wait for SIGINT / SIGTERM
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {
+            info!("received SIGINT; shutting down");
+        }
+        _ = sigterm.recv() => {
+            info!("received SIGTERM; shutting down");
+        }
+    }
+
+    state.teardown_prewarm();
+    let _ = fs::remove_file(&auth_path);
+    let _ = fs::remove_file(&ctl_path);
+    let _ = fs::remove_file(&ui_path);
+    Ok(())
+}

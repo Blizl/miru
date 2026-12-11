@@ -1,0 +1,533 @@
+{
+  "datasets": {
+    "celeba_spoof": {
+      "val_count": 811,
+      "test_count": 1139,
+      "scrfd_detect_rate": 0.9816,
+      "models": {
+        "MiniFASNetV2": {
+          "threshold": 0.99228,
+          "apcer_by_species": {
+            "mask": 0.20339,
+            "print": 0.03879,
+            "screen_photo": 0.0166
+          },
+          "apcer_max": 0.20339,
+          "bpcer": 0.4814,
+          "acer": 0.34239,
+          "auc": 0.85179
+        },
+        "MiniFASNetV1SE": {
+          "threshold": 0.99178,
+          "apcer_by_species": {
+            "mask": 0.24153,
+            "print": 0.01724,
+            "screen_photo": 0.0332
+          },
+          "apcer_max": 0.24153,
+          "bpcer": 0.53488,
+          "acer": 0.38821,
+          "auc": 0.8167
+        },
+        "MiniFASNetV2+V1SE": {
+          "threshold": 0.98756,
+          "apcer_by_species": {
+            "mask": 0.21186,
+            "print": 0.01293,
+            "screen_photo": 0.01245
+          },
+          "apcer_max": 0.21186,
+          "bpcer": 0.54419,
+          "acer": 0.37802,
+          "auc": 0.8457
+        },
+        "MobileViTv2-Liveness": {
+          "threshold": 0.96198,
+          "apcer_by_species": {
+            "mask": 0.14831,
+            "print": 0.10345,
+            "screen_photo": 0.10373
+          },
+          "apcer_max": 0.14831,
+          "bpcer": 0.91395,
+          "acer": 0.53113,
+          "auc": 0.44673
+        },
+        "DINOv2-Liveness": {
+          "threshold": 0.99813,
+          "apcer_by_species": {
+            "mask": 0.02966,
+            "print": 0.01293,
+            "screen_photo": 0.16598
+          },
+          "apcer_max": 0.16598,
+          "bpcer": 0.05116,
+          "acer": 0.10857,
+          "auc": 0.98501
+        },
+        "ViT-Base-Liveness": {
+          "threshold": 0.99985,
+          "apcer_by_species": {
+            "mask": 0.0,
+            "print": 0.0431,
+            "screen_photo": 0.15353
+          },
+          "apcer_max": 0.15353,
+          "bpcer": 0.00465,
+          "acer": 0.07909,
+          "auc": 0.9954
+        },
+        "LogitFusion(MiniFASNet+MobileViTv2)": {
+          "threshold": 3.61865,
+          "apcer_by_species": {
+            "mask": 0.18644,
+            "print": 0.00862,
+            "screen_photo": 0.0083
+          },
+          "apcer_max": 0.18644,
+          "bpcer": 0.5814,
+          "acer": 0.38392,
+          "auc": 0.82631,
+          "w_fast": 0.7,
+          "score_space": "logit"
+        },
+        "LogitFusion(MiniFASNet+DINOv2)": {
+          "threshold": 1.78092,
+          "apcer_by_species": {
+            "mask": 0.11864,
+            "print": 0.03448,
+            "screen_photo": 0.13278
+          },
+          "apcer_max": 0.13278,
+          "bpcer": 0.04419,
+          "acer": 0.08848,
+          "auc": 0.98424,
+          "w_fast": 0.7,
+          "score_space": "logit"
+        },
+        "LogitFusion(MiniFASNet+ViT-Base)": {
+          "threshold": 5.83106,
+          "apcer_by_species": {
+            "mask": 0.0,
+            "print": 0.06466,
+            "screen_photo": 0.16183
+          },
+          "apcer_max": 0.16183,
+          "bpcer": 0.00233,
+          "acer": 0.08208,
+          "auc": 0.99745,
+          "w_fast": 0.3,
+          "score_space": "logit"
+        },
+        "LogitFusion(MiniFASNetV2+V1SE+DINOv2+MobileViTv2)": {
+          "threshold": 2.75986,
+          "apcer_by_species": {
+            "mask": 0.04237,
+            "print": 0.0,
+            "screen_photo": 0.11618
+          },
+          "apcer_max": 0.11618,
+          "bpcer": 0.07442,
+          "acer": 0.0953,
+          "auc": 0.98247,
+          "weights": {
+            "2.7_80x80_MiniFASNetV2": 0.2,
+            "4_0_0_80x80_MiniFASNetV1SE": 0.2,
+            "dinov2_liveness": 0.3,
+            "mobilevitv2_liveness": 0.3
+          },
+          "score_space": "logit"
+        },
+        "LogitFusion(Selected@3.2653)": {
+          "threshold": 3.2653,
+          "apcer_by_species": {
+            "mask": 0.0339,
+            "print": 0.0,
+            "screen_photo": 0.09544
+          },
+          "apcer_max": 0.09544,
+          "bpcer": 0.09302,
+          "acer": 0.09423,
+          "auc": 0.98247,
+          "weights": {
+            "2.7_80x80_MiniFASNetV2": 0.2,
+            "4_0_0_80x80_MiniFASNetV1SE": 0.2,
+            "dinov2_liveness": 0.3,
+            "mobilevitv2_liveness": 0.3
+          },
+          "score_space": "logit"
+        },
+        "Cascade(MiniFASNet->DINOv2)": {
+          "threshold": 0.74,
+          "gate_low": 0.35,
+          "gate_high": 0.995,
+          "w_fast": 0.5,
+          "stage2_trigger_rate": 0.5136,
+          "apcer_by_species": {
+            "mask": 0.19492,
+            "print": 0.03017,
+            "screen_photo": 0.12863
+          },
+          "apcer_max": 0.19492,
+          "bpcer": 0.08372,
+          "acer": 0.13932,
+          "auc": 0.91807
+        },
+        "Cascade(MiniFASNet->MobileViTv2)": {
+          "threshold": 0.94,
+          "gate_low": 0.35,
+          "gate_high": 0.995,
+          "w_fast": 0.4,
+          "stage2_trigger_rate": 0.5136,
+          "apcer_by_species": {
+            "mask": 0.18644,
+            "print": 0.01293,
+            "screen_photo": 0.0166
+          },
+          "apcer_max": 0.18644,
+          "bpcer": 0.54419,
+          "acer": 0.36531,
+          "auc": 0.80361
+        }
+      },
+      "glance_5cue": {
+        "light_apcer_by_species": {
+          "mask": 0.98305,
+          "print": 0.98707,
+          "screen_photo": 0.9668
+        },
+        "light_apcer_max": 0.98707,
+        "light_bpcer": 0.02558,
+        "light_acer": 0.50633,
+        "light_auc": 0.49138,
+        "heavy_cue_unavailable_rate": 0.97717
+      }
+    },
+    "lcc_fasd": {
+      "val_count": 1830,
+      "test_count": 3766,
+      "scrfd_detect_rate": 0.9955,
+      "models": {
+        "MiniFASNetV2": {
+          "threshold": 0.85169,
+          "apcer_by_species": {
+            "eval_spoof": 0.18705,
+            "screen_replay": 0.30515
+          },
+          "apcer_max": 0.30515,
+          "bpcer": 0.10283,
+          "acer": 0.20399,
+          "auc": 0.9027
+        },
+        "MiniFASNetV1SE": {
+          "threshold": 0.8136,
+          "apcer_by_species": {
+            "eval_spoof": 0.16667,
+            "screen_replay": 0.26858
+          },
+          "apcer_max": 0.26858,
+          "bpcer": 0.10026,
+          "acer": 0.18442,
+          "auc": 0.91967
+        },
+        "MiniFASNetV2+V1SE": {
+          "threshold": 0.74144,
+          "apcer_by_species": {
+            "eval_spoof": 0.19185,
+            "screen_replay": 0.33071
+          },
+          "apcer_max": 0.33071,
+          "bpcer": 0.07969,
+          "acer": 0.2052,
+          "auc": 0.92139
+        },
+        "MobileViTv2-Liveness": {
+          "threshold": 0.95215,
+          "apcer_by_species": {
+            "eval_spoof": 0.09472,
+            "screen_replay": 0.11168
+          },
+          "apcer_max": 0.11168,
+          "bpcer": 0.57584,
+          "acer": 0.34376,
+          "auc": 0.78899
+        },
+        "DINOv2-Liveness": {
+          "threshold": 0.99147,
+          "apcer_by_species": {
+            "eval_spoof": 0.06835,
+            "screen_replay": 0.22297
+          },
+          "apcer_max": 0.22297,
+          "bpcer": 0.22622,
+          "acer": 0.2246,
+          "auc": 0.86301
+        },
+        "ViT-Base-Liveness": {
+          "threshold": 0.99932,
+          "apcer_by_species": {
+            "eval_spoof": 0.07314,
+            "screen_replay": 0.2442
+          },
+          "apcer_max": 0.2442,
+          "bpcer": 0.22879,
+          "acer": 0.2365,
+          "auc": 0.87393
+        },
+        "LogitFusion(MiniFASNet+MobileViTv2)": {
+          "threshold": 1.28048,
+          "apcer_by_species": {
+            "eval_spoof": 0.14988,
+            "screen_replay": 0.29021
+          },
+          "apcer_max": 0.29021,
+          "bpcer": 0.09254,
+          "acer": 0.19138,
+          "auc": 0.93801,
+          "w_fast": 0.7,
+          "score_space": "logit"
+        },
+        "LogitFusion(MiniFASNet+DINOv2)": {
+          "threshold": 1.27583,
+          "apcer_by_species": {
+            "eval_spoof": 0.09353,
+            "screen_replay": 0.28313
+          },
+          "apcer_max": 0.28313,
+          "bpcer": 0.13625,
+          "acer": 0.20969,
+          "auc": 0.91036,
+          "w_fast": 0.6,
+          "score_space": "logit"
+        },
+        "LogitFusion(MiniFASNet+ViT-Base)": {
+          "threshold": 1.48545,
+          "apcer_by_species": {
+            "eval_spoof": 0.13549,
+            "screen_replay": 0.37593
+          },
+          "apcer_max": 0.37593,
+          "bpcer": 0.01799,
+          "acer": 0.19696,
+          "auc": 0.94079,
+          "w_fast": 0.7,
+          "score_space": "logit"
+        },
+        "LogitFusion(MiniFASNetV2+V1SE+DINOv2+MobileViTv2)": {
+          "threshold": 1.58918,
+          "apcer_by_species": {
+            "eval_spoof": 0.07554,
+            "screen_replay": 0.24105
+          },
+          "apcer_max": 0.24105,
+          "bpcer": 0.12339,
+          "acer": 0.18222,
+          "auc": 0.91968,
+          "weights": {
+            "2.7_80x80_MiniFASNetV2": 0.2,
+            "4_0_0_80x80_MiniFASNetV1SE": 0.2,
+            "dinov2_liveness": 0.3,
+            "mobilevitv2_liveness": 0.3
+          },
+          "score_space": "logit"
+        },
+        "LogitFusion(Selected@3.2653)": {
+          "threshold": 3.2653,
+          "apcer_by_species": {
+            "eval_spoof": 0.02398,
+            "screen_replay": 0.1569
+          },
+          "apcer_max": 0.1569,
+          "bpcer": 0.20308,
+          "acer": 0.17999,
+          "auc": 0.91968,
+          "weights": {
+            "2.7_80x80_MiniFASNetV2": 0.2,
+            "4_0_0_80x80_MiniFASNetV1SE": 0.2,
+            "dinov2_liveness": 0.3,
+            "mobilevitv2_liveness": 0.3
+          },
+          "score_space": "logit"
+        },
+        "Cascade(MiniFASNet->DINOv2)": {
+          "threshold": 0.88,
+          "gate_low": 0.35,
+          "gate_high": 0.995,
+          "w_fast": 0.5,
+          "stage2_trigger_rate": 0.4944,
+          "apcer_by_species": {
+            "eval_spoof": 0.04796,
+            "screen_replay": 0.16201
+          },
+          "apcer_max": 0.16201,
+          "bpcer": 0.20308,
+          "acer": 0.18255,
+          "auc": 0.92467
+        },
+        "Cascade(MiniFASNet->MobileViTv2)": {
+          "threshold": 0.76,
+          "gate_low": 0.25,
+          "gate_high": 0.96,
+          "w_fast": 0.6,
+          "stage2_trigger_rate": 0.4469,
+          "apcer_by_species": {
+            "eval_spoof": 0.13789,
+            "screen_replay": 0.2847
+          },
+          "apcer_max": 0.2847,
+          "bpcer": 0.0874,
+          "acer": 0.18605,
+          "auc": 0.93349
+        }
+      },
+      "glance_5cue": {
+        "light_apcer_by_species": {
+          "eval_spoof": 0.95564,
+          "screen_replay": 0.98152
+        },
+        "light_apcer_max": 0.98152,
+        "light_bpcer": 0.01542,
+        "light_acer": 0.49847,
+        "light_auc": 0.50892,
+        "heavy_cue_unavailable_rate": 0.9761
+      }
+    }
+  },
+  "locked_selection": {
+    "threshold": 3.2653,
+    "score_space": "logit",
+    "weights": {
+      "2.7_80x80_MiniFASNetV2": 0.2,
+      "4_0_0_80x80_MiniFASNetV1SE": 0.2,
+      "dinov2_liveness": 0.3,
+      "mobilevitv2_liveness": 0.3
+    },
+    "by_dataset": {
+      "celeba_spoof": {
+        "threshold": 3.2653,
+        "apcer_by_species": {
+          "mask": 0.0339,
+          "print": 0.0,
+          "screen_photo": 0.09544
+        },
+        "apcer_max": 0.09544,
+        "bpcer": 0.09302,
+        "acer": 0.09423,
+        "auc": 0.98247
+      },
+      "lcc_fasd": {
+        "threshold": 3.2653,
+        "apcer_by_species": {
+          "eval_spoof": 0.02398,
+          "screen_replay": 0.1569
+        },
+        "apcer_max": 0.1569,
+        "bpcer": 0.20308,
+        "acer": 0.17999,
+        "auc": 0.91968
+      }
+    },
+    "joint_val_calibrated": {
+      "threshold": 2.77197,
+      "by_dataset": {
+        "celeba_spoof": {
+          "threshold": 2.77197,
+          "apcer_by_species": {
+            "mask": 0.04237,
+            "print": 0.0,
+            "screen_photo": 0.11618
+          },
+          "apcer_max": 0.11618,
+          "bpcer": 0.07442,
+          "acer": 0.0953,
+          "auc": 0.98247
+        },
+        "lcc_fasd": {
+          "threshold": 2.77197,
+          "apcer_by_species": {
+            "eval_spoof": 0.04077,
+            "screen_replay": 0.18482
+          },
+          "apcer_max": 0.18482,
+          "bpcer": 0.18509,
+          "acer": 0.18495,
+          "auc": 0.91968
+        }
+      }
+    }
+  },
+  "latency": {
+    "openvino_devices": [
+      "CPU"
+    ],
+    "models": {
+      "minifasnet_v2": {
+        "ort_cpu": {
+          "p50_ms": 1.3199864988564514,
+          "p95_ms": 1.3727281460887752,
+          "mean_ms": 1.3268763830031578
+        },
+        "ov_cpu": {
+          "p50_ms": 0.5418339969764929,
+          "p95_ms": 0.5961037015367765,
+          "mean_ms": 0.5412044671781283
+        }
+      },
+      "minifasnet_v1se": {
+        "ort_cpu": {
+          "p50_ms": 1.338999001745833,
+          "p95_ms": 1.5144786986638792,
+          "mean_ms": 1.3871796670476517
+        },
+        "ov_cpu": {
+          "p50_ms": 0.5954794978606515,
+          "p95_ms": 0.690714751908672,
+          "mean_ms": 0.5910193668872429
+        }
+      },
+      "mobilevitv2": {
+        "ort_cpu": {
+          "p50_ms": 17.78981949973968,
+          "p95_ms": 18.528553596843267,
+          "mean_ms": 17.602477100202425
+        },
+        "ov_cpu": {
+          "p50_ms": 17.85731699783355,
+          "p95_ms": 18.23897044741898,
+          "mean_ms": 17.891198499395006
+        }
+      },
+      "dinov2": {
+        "ort_cpu": {
+          "p50_ms": 17.377191499690525,
+          "p95_ms": 18.683078204048797,
+          "mean_ms": 17.605225200532004
+        },
+        "ov_cpu": {
+          "p50_ms": 10.75842199861654,
+          "p95_ms": 11.868147200584644,
+          "mean_ms": 10.749455816403497
+        }
+      },
+      "vit_base": {
+        "ort_cpu": {
+          "p50_ms": 83.7757014996896,
+          "p95_ms": 85.35997544895508,
+          "mean_ms": 83.71728158284289
+        },
+        "ov_cpu": {
+          "p50_ms": 108.32839900103863,
+          "p95_ms": 112.88175290392246,
+          "mean_ms": 108.13954506678176
+        }
+      },
+      "glance_5cue_still": {
+        "cpu_python": {
+          "p50_ms": 8.790839499852154,
+          "p95_ms": 8.964343797197216,
+          "mean_ms": 8.806061524228426
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,106 @@
+{
+  "detector": {
+    "model": "scrfd_2.5g_bnkps",
+    "input_size": [480, 480],
+    "sha256": "bc24bb349491481c3ca793cf89306723162c280cb284c5a5e49df3760bf5c2ce"
+  },
+  "recognizer": {
+    "model": "w600k_r50",
+    "sha256": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
+    "match_strategy": "centroid",
+    "cosine_threshold": 0.42,
+    "calibrated_far_upper_95": 1.8306943707766074e-05,
+    "measured_frr": 0.01991,
+    "frr_by_dataset": {
+      "lfw": 0.00047,
+      "agedb30": 0.03388,
+      "cfp_fp": 0.02539
+    },
+    "far_upper_95_by_dataset": {
+      "lfw": 5.991446598320117e-06,
+      "agedb30": 1.8306943707766074e-05,
+      "cfp_fp": 9.487693516120046e-06
+    },
+    "channel_order": "RGB",
+    "norm": "arcface"
+  },
+  "pad": {
+    "models": [
+      {
+        "name": "2.7_80x80_MiniFASNetV2",
+        "scale": 2.7,
+        "input_size": [80, 80],
+        "channel_order": "BGR",
+        "norm": "raw_0_255",
+        "live_index": 1,
+        "weight": 0.25,
+        "sha256": "ef8d885eec8c0799ca856e051bedbd9c551ad58620dc1f856f9463e73c560fc8"
+      },
+      {
+        "name": "4_0_0_80x80_MiniFASNetV1SE",
+        "scale": 4.0,
+        "input_size": [80, 80],
+        "channel_order": "BGR",
+        "norm": "raw_0_255",
+        "live_index": 1,
+        "weight": 0.25,
+        "sha256": "4ec7ec93d9f8f90dff596fe56456226b01e38f91d3bf5d1f538a3dd86d1e7008"
+      },
+      {
+        "name": "vit_liveness",
+        "scale": 1.2,
+        "input_size": [224, 224],
+        "channel_order": "RGB",
+        "norm": "imagenet",
+        "live_index": 0,
+        "weight": 0.35,
+        "sha256": "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf"
+      },
+      {
+        "name": "mobilevitv2_liveness",
+        "scale": 1.2,
+        "input_size": [256, 256],
+        "channel_order": "RGB",
+        "norm": "imagenet",
+        "live_index": 0,
+        "weight": 0.15,
+        "sha256": "f0e5d06366c49e78a6117369f6703e53294798840ef77742811b1eedd8c8ed30"
+      }
+    ],
+    "score_space": "logit",
+    "threshold": 3.5,
+    "apcer_print": 0.052,
+    "apcer_screen": 0.089,
+    "apcer_replay": 0.170,
+    "apcer_mask": 0.004,
+    "apcer_eval_spoof": 0.055,
+    "bpcer": 0.0438,
+    "bpcer_by_dataset": {
+      "celeba_spoof": 0.0438,
+      "lcc_fasd": 0.1239
+    },
+    "pad_p95_ms": 24.94,
+    "cascade_p95_ms": 24.94
+  },
+  "execution_provider": {
+    "backend": "onnxruntime",
+    "device": "CPU",
+    "fallback_device": "CPU",
+    "allow_spinning": false,
+    "ort_dylib_sha256": "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
+    "parallel_branches": {
+      "detector_intra_threads": 8,
+      "recognizer_intra_threads": 5,
+      "pad_intra_threads": 3
+    },
+    "per_frame_ms_p50": 62.29,
+    "per_frame_ms_p95": 63.45
+  },
+  "active_flash": {
+    "enabled_default": false,
+    "steps": ["left_bright", "right_bright"],
+    "step_ms": 100,
+    "min_correlation": 0.55,
+    "min_shading_asymmetry": 0.08
+  }
+}

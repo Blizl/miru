@@ -1,0 +1,58 @@
+[paths]
+socket_dir = "/run/miru"
+templates_dir = "/var/lib/miru/templates"
+master_key_path = "/etc/miru/master.key"
+models_dir = "/var/lib/miru/models"
+
+[camera]
+device = "/dev/video0"
+# Auto-populated by packaging/install.sh from /sys/class/video4linux/video0/device
+# vendor_id = "0000"
+# product_id = "0000"
+# serial = ""
+width = 640
+height = 480
+fps = 30
+reject_v4l2loopback = true
+
+[prewarm]
+enabled = true
+ttl_ms = 2500
+unlock_grace_ms = 500
+
+[recognition]
+model_path = "/var/lib/faceunlock/models/backbone.onnx"
+model_sha256 = ""
+detector_path = "/var/lib/faceunlock/models/scrfd.onnx"
+detector_sha256 = ""
+detector_input_size = [480, 480]
+channel_order = "RGB"
+norm = "arcface"
+match_strategy = "centroid"
+cosine_threshold = 0.50
+min_consecutive_frames = 2
+scan_timeout_ms = 5000
+no_face_timeout_ms = 2500
+
+[pad]
+models = []
+threshold = 0.50
+
+[flash]
+mode = "off"
+step_ms = 100
+opacity = 0.48
+ready_wait_ms = 300
+exposure_settle_ms = 20
+exposure_tail_ms = 50
+min_correlation = 0.55
+min_shading_asymmetry = 0.08
+
+[security]
+max_failures = 5
+lockout_seconds = 300
+allowed_user_services = ["omarchy-lock-password", "hyprlock", "swaylock", "gdm-password", "sddm", "kde", "login"]
+allowed_root_services = ["sudo", "su", "login", "polkit-1", "omarchy-lock-password", "hyprlock", "swaylock", "gdm-password", "sddm", "kde", "miru-test", "faceunlock-test"]
+execution_provider = "onnxruntime"
+device = "CPU"
+ort_dylib_sha256 = ""

@@ -1,0 +1,58 @@
+[Unit]
+Description=Miru Root Biometric Face Authentication Daemon
+Documentation=https://github.com/Blizl/miru
+After=systemd-udev-settle.service local-fs.target
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/mirud --config /etc/miru/config.toml
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+
+# Runtime, state, and configuration directories
+RuntimeDirectory=miru
+RuntimeDirectoryMode=0755
+StateDirectory=miru
+StateDirectoryMode=0755
+ConfigurationDirectory=miru
+ConfigurationDirectoryMode=0755
+
+# Pinned runtime libraries (ONNX Runtime / OpenVINO) staged in /usr/lib/miru
+Environment=ORT_DYLIB_PATH=/usr/lib/miru/libonnxruntime.so
+Environment=LD_LIBRARY_PATH=/usr/lib/miru
+
+# Camera & accelerator device access (physical USB webcam + iGPU/NPU)
+SupplementaryGroups=video render
+DevicePolicy=closed
+DeviceAllow=char-video4linux rw
+DeviceAllow=char-drm rw
+DeviceAllow=char-accel rw
+DeviceAllow=/dev/urandom r
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/miru /run/miru
+ReadOnlyPaths=/etc/miru /sys
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+# ORT / OpenVINO JIT/runtime backends may allocate executable code pages
+MemoryDenyWriteExecute=false
+
+[Install]
+WantedBy=multi-user.target

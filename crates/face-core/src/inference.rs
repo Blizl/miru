@@ -1,0 +1,1176 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use ndarray::Array4;
+use ort::environment::Environment;
+use ort::ep;
+use ort::session::Session;
+use ort::session::builder::GraphOptimizationLevel;
+use ort::value::TensorRef;
+use thiserror::Error;
+use tracing::{info, warn};
+
+use crate::config::{
+    ChannelOrder, FaceConfig, PadNorm, PadScoreSpace, RecNorm, ResolvedPadModel, SecurityConfig,
+};
+use crate::sha256_file;
+
+/// Canonical ArcFace 5-point destination template for 112x112 crop.
+pub const ARCFACE_TEMPLATE: [[f32; 2]; 5] = [
+    [38.2946, 51.6963],
+    [73.5318, 51.5014],
+    [56.0252, 71.7366],
+    [41.5493, 92.3655],
+    [70.7299, 92.2041],
+];
+
+static ORT_ENV: OnceLock<Environment> = OnceLock::new();
+
+#[derive(Debug, Error)]
+pub enum InferenceError {
+    #[error("model verification failed for {path}: missing expected SHA-256")]
+    MissingModelSha256 { path: PathBuf },
+    #[error("model SHA-256 mismatch for {path}: expected {expected}, got {actual}")]
+    ModelSha256Mismatch {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+    #[error("failed to read model file {path}: {source}")]
+    ModelIo {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("ONNX Runtime shared library not found (checked ORT_DYLIB_PATH and /usr/lib/miru/libonnxruntime.so)")]
+    OrtLibraryNotFound,
+    #[error("ONNX Runtime library verification failed for {path}: missing expected SHA-256")]
+    MissingOrtDylibSha256 { path: PathBuf },
+    #[error("ONNX Runtime library verification failed for {path}: invalid SHA-256 hex '{expected}'")]
+    InvalidOrtDylibSha256 { path: PathBuf, expected: String },
+    #[error("ONNX Runtime library SHA-256 mismatch for {path}: expected {expected}, got {actual}")]
+    OrtDylibSha256Mismatch {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+    #[error("ONNX Runtime error: {0}")]
+    Ort(String),
+    #[error("failed to load ONNX Runtime dynamic library: {0}")]
+    OrtLoad(String),
+    #[error("invalid model output shape: {0}")]
+    InvalidOutput(String),
+    #[error("invalid image or buffer input: {0}")]
+    InvalidInput(String),
+    #[error("face alignment failed (degenerate landmarks)")]
+    AlignmentFailed,
+}
+
+impl<R> From<ort::Error<R>> for InferenceError {
+    fn from(err: ort::Error<R>) -> Self {
+        Self::Ort(err.to_string())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DetectedFace {
+    /// `[x1, y1, x2, y2]` in source image coordinates.
+    pub bbox_xyxy: [f32; 4],
+    pub score: f32,
+    /// 5 keypoints `[left_eye, right_eye, nose, left_mouth, right_mouth]` as `[x, y]`.
+    pub kps5: [[f32; 2]; 5],
+}
+
+impl DetectedFace {
+    pub fn bbox_xywh(&self) -> [f32; 4] {
+        let [x1, y1, x2, y2] = self.bbox_xyxy;
+        [
+            x1.max(0.0),
+            y1.max(0.0),
+            (x2 - x1).max(4.0),
+            (y2 - y1).max(4.0),
+        ]
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FrameInference {
+    pub detection: DetectedFace,
+    pub embedding: [f32; 512],
+    pub pad_score: f32,
+    pub pad_model_probs: Vec<(String, f32)>,
+    pub det_ms: f64,
+    pub rec_ms: f64,
+    pub pad_ms: f64,
+    pub total_ms: f64,
+}
+
+pub fn verify_model_sha256(path: &Path, expected_hex: &str) -> Result<(), InferenceError> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.is_empty() {
+        return Err(InferenceError::MissingModelSha256 {
+            path: path.to_path_buf(),
+        });
+    }
+    let actual = sha256_file(path).map_err(|source| InferenceError::ModelIo {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if actual != expected {
+        return Err(InferenceError::ModelSha256Mismatch {
+            path: path.to_path_buf(),
+            expected,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+fn find_venv_ort_dylib(workspace_root: &Path) -> Option<PathBuf> {
+    let lib_dir = workspace_root.join("benchmarks/.venv/lib");
+    let entries = std::fs::read_dir(&lib_dir).ok()?;
+    let mut py_dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("python"))
+        })
+        .collect();
+    py_dirs.sort();
+
+    for py_dir in py_dirs {
+        let capi_dir = py_dir.join("site-packages/onnxruntime/capi");
+        if !capi_dir.is_dir() {
+            continue;
+        }
+        let exact = capi_dir.join("libonnxruntime.so");
+        if exact.is_file() {
+            return Some(exact);
+        }
+        if let Ok(capi_entries) = std::fs::read_dir(&capi_dir) {
+            let mut so_candidates: Vec<PathBuf> = capi_entries
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n == "libonnxruntime.so" || n.starts_with("libonnxruntime.so."))
+                })
+                .collect();
+            so_candidates.sort();
+            if let Some(found) = so_candidates.into_iter().next() {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_ort_dylib_path(security: &SecurityConfig) -> Result<PathBuf, InferenceError> {
+    if let Some(p) = security.ort_dylib_path.as_ref() {
+        return Ok(p.clone());
+    }
+    if let Some(env_p) = std::env::var_os("ORT_DYLIB_PATH") {
+        let p = PathBuf::from(env_p);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let system_p = Path::new("/usr/lib/miru/libonnxruntime.so");
+    if system_p.is_file() {
+        return Ok(system_p.to_path_buf());
+    }
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap_or(manifest_dir);
+    if let Some(venv_so) = find_venv_ort_dylib(workspace_root) {
+        return Ok(venv_so);
+    }
+    let cache_so = workspace_root.join(".cache/ort/libonnxruntime.so");
+    if cache_so.is_file() {
+        return Ok(cache_so);
+    }
+    Err(InferenceError::OrtLibraryNotFound)
+}
+
+pub fn verify_ort_dylib_sha256(path: &Path, expected_hex: &str) -> Result<PathBuf, InferenceError> {
+    let canonical = std::fs::canonicalize(path).map_err(|source| InferenceError::ModelIo {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.is_empty() {
+        return Err(InferenceError::MissingOrtDylibSha256 { path: canonical });
+    }
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(InferenceError::InvalidOrtDylibSha256 {
+            path: canonical,
+            expected,
+        });
+    }
+    let actual = sha256_file(&canonical).map_err(|source| InferenceError::ModelIo {
+        path: canonical.clone(),
+        source,
+    })?;
+    if actual != expected {
+        return Err(InferenceError::OrtDylibSha256Mismatch {
+            path: canonical,
+            expected,
+            actual,
+        });
+    }
+    Ok(canonical)
+}
+
+fn get_or_init_ort_env(security: &SecurityConfig) -> Result<Environment, InferenceError> {
+    let dylib_path = resolve_ort_dylib_path(security)?;
+    let canonical_path = verify_ort_dylib_sha256(&dylib_path, &security.ort_dylib_sha256)?;
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env.clone());
+    }
+    info!(path = %canonical_path.display(), "initializing ONNX Runtime dynamic library");
+    let env = ort::init_from(&canonical_path)
+        .map_err(|e| InferenceError::OrtLoad(e.to_string()))?
+        .with_name("miru")
+        .build()?;
+    let _ = ORT_ENV.set(env.clone());
+    Ok(ORT_ENV.get().cloned().unwrap_or(env))
+}
+
+fn build_session(
+    env: &Environment,
+    model_path: &Path,
+    intra_threads: usize,
+    security: &SecurityConfig,
+) -> Result<Session, InferenceError> {
+    let threads = intra_threads.max(1);
+    let allow_spinning = if security.allow_spinning { "1" } else { "0" };
+    let mut builder = Session::builder(env)?
+        .with_optimization_level(GraphOptimizationLevel::All)?
+        .with_intra_threads(threads)?
+        .with_inter_threads(1)?
+        .with_config_entry("session.intra_op.allow_spinning", allow_spinning)?;
+
+    let req_dev = security.device.trim().to_ascii_uppercase();
+    let req_ep = security.execution_provider.trim().to_ascii_lowercase();
+    if req_dev != "CPU" && req_ep == "openvino" {
+        warn!(
+            device = %security.device,
+            "requested non-CPU OpenVINO EP in ORT; attempting CPU fallback if unavailable"
+        );
+    }
+    builder = builder.with_execution_providers([ep::CPU::default().build()])?;
+    Ok(builder.commit_from_file(model_path)?)
+}
+
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom <= 1e-12 {
+        0.0
+    } else {
+        dot / denom
+    }
+}
+
+pub fn l2_normalize_512(raw: &[f32]) -> Result<[f32; 512], InferenceError> {
+    if raw.len() != 512 {
+        return Err(InferenceError::InvalidOutput(format!(
+            "expected 512-d embedding, got {}",
+            raw.len()
+        )));
+    }
+    let norm_sq: f32 = raw.iter().map(|v| v * v).sum();
+    let norm = norm_sq.sqrt().max(1e-12);
+    let mut out = [0.0f32; 512];
+    for (i, &v) in raw.iter().enumerate() {
+        out[i] = v / norm;
+    }
+    Ok(out)
+}
+
+fn softmax_slice(logits: &[f32]) -> Vec<f32> {
+    let max_v = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut exps: Vec<f32> = logits.iter().map(|&v| (v - max_v).exp()).collect();
+    let sum: f32 = exps.iter().sum::<f32>().max(1e-12);
+    for v in &mut exps {
+        *v /= sum;
+    }
+    exps
+}
+
+fn prob_to_logit(p: f32) -> f32 {
+    let pc = p.clamp(1e-6, 1.0 - 1e-6);
+    (pc / (1.0 - pc)).ln()
+}
+
+fn validate_rgb_buffer(rgb: &[u8], w: usize, h: usize) -> Result<(), InferenceError> {
+    if w == 0 || h == 0 {
+        return Err(InferenceError::InvalidInput(format!(
+            "image dimensions must be positive, got {w}x{h}"
+        )));
+    }
+    let expected = w
+        .checked_mul(h)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| {
+            InferenceError::InvalidInput(format!("image dimensions overflow: {w}x{h}"))
+        })?;
+    if rgb.len() < expected {
+        return Err(InferenceError::InvalidInput(format!(
+            "RGB buffer too small for {w}x{h}: expected at least {expected} bytes, got {}",
+            rgb.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Bilinear resize matching `cv2.resize(..., INTER_LINEAR)` on tightly packed RGB24 image.
+fn resize_rgb_bilinear(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Result<Vec<u8>, InferenceError> {
+    validate_rgb_buffer(src, src_w, src_h)?;
+    if dst_w == 0 || dst_h == 0 {
+        return Err(InferenceError::InvalidInput(format!(
+            "target resize dimensions must be positive, got {dst_w}x{dst_h}"
+        )));
+    }
+    let dst_bytes = dst_w
+        .checked_mul(dst_h)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| {
+            InferenceError::InvalidInput(format!("target dimensions overflow: {dst_w}x{dst_h}"))
+        })?;
+    if src_w == dst_w && src_h == dst_h {
+        return Ok(src[..dst_bytes].to_vec());
+    }
+    let mut dst = vec![0u8; dst_bytes];
+    let scale_x = src_w as f64 / dst_w as f64;
+    let scale_y = src_h as f64 / dst_h as f64;
+
+    for dy in 0..dst_h {
+        let fy_raw = (dy as f64 + 0.5) * scale_y - 0.5;
+        let y0_i = fy_raw.floor() as isize;
+        let wy = (fy_raw - y0_i as f64).clamp(0.0, 1.0) as f32;
+        let y0 = y0_i.clamp(0, (src_h - 1) as isize) as usize;
+        let y1 = (y0_i + 1).clamp(0, (src_h - 1) as isize) as usize;
+
+        for dx in 0..dst_w {
+            let fx_raw = (dx as f64 + 0.5) * scale_x - 0.5;
+            let x0_i = fx_raw.floor() as isize;
+            let wx = (fx_raw - x0_i as f64).clamp(0.0, 1.0) as f32;
+            let x0 = x0_i.clamp(0, (src_w - 1) as isize) as usize;
+            let x1 = (x0_i + 1).clamp(0, (src_w - 1) as isize) as usize;
+
+            let i00 = (y0 * src_w + x0) * 3;
+            let i10 = (y0 * src_w + x1) * 3;
+            let i01 = (y1 * src_w + x0) * 3;
+            let i11 = (y1 * src_w + x1) * 3;
+            let out_i = (dy * dst_w + dx) * 3;
+
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+
+            for c in 0..3 {
+                let v = src[i00 + c] as f32 * w00
+                    + src[i10 + c] as f32 * w10
+                    + src[i01 + c] as f32 * w01
+                    + src[i11 + c] as f32 * w11;
+                dst[out_i + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Ok(dst)
+}
+
+fn crop_rgb_inclusive(
+    src: &[u8],
+    src_w: usize,
+    _src_h: usize,
+    ix1: usize,
+    iy1: usize,
+    ix2: usize,
+    iy2: usize,
+) -> (Vec<u8>, usize, usize) {
+    let cw = ix2 - ix1 + 1;
+    let ch = iy2 - iy1 + 1;
+    let mut out = vec![0u8; cw * ch * 3];
+    for row in 0..ch {
+        let src_off = ((iy1 + row) * src_w + ix1) * 3;
+        let dst_off = row * cw * 3;
+        out[dst_off..dst_off + cw * 3].copy_from_slice(&src[src_off..src_off + cw * 3]);
+    }
+    (out, cw, ch)
+}
+
+/// Exact port of `Silent-Face-Anti-Spoofing` `CropImage.crop()`.
+pub fn silent_face_crop_rgb(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    bbox_xywh: [f32; 4],
+    scale: f32,
+    out_w: usize,
+    out_h: usize,
+) -> Result<Vec<u8>, InferenceError> {
+    validate_rgb_buffer(src, src_w, src_h)?;
+    if out_w == 0 || out_h == 0 {
+        return Err(InferenceError::InvalidInput(format!(
+            "output crop dimensions must be positive, got {out_w}x{out_h}"
+        )));
+    }
+    let x = bbox_xywh[0] as f64;
+    let y = bbox_xywh[1] as f64;
+    let box_w = (bbox_xywh[2] as f64).max(1.0);
+    let box_h = (bbox_xywh[3] as f64).max(1.0);
+
+    let eff_scale = ((src_h - 1) as f64 / box_h)
+        .min((src_w - 1) as f64 / box_w)
+        .min(scale as f64);
+    let new_w = box_w * eff_scale;
+    let new_h = box_h * eff_scale;
+    let cx = box_w / 2.0 + x;
+    let cy = box_h / 2.0 + y;
+
+    let mut x1 = cx - new_w / 2.0;
+    let mut y1 = cy - new_h / 2.0;
+    let mut x2 = cx + new_w / 2.0;
+    let mut y2 = cy + new_h / 2.0;
+
+    if x1 < 0.0 {
+        x2 -= x1;
+        x1 = 0.0;
+    }
+    if y1 < 0.0 {
+        y2 -= y1;
+        y1 = 0.0;
+    }
+    if x2 > (src_w - 1) as f64 {
+        x1 -= x2 - (src_w - 1) as f64;
+        x2 = (src_w - 1) as f64;
+    }
+    if y2 > (src_h - 1) as f64 {
+        y1 -= y2 - (src_h - 1) as f64;
+        y2 = (src_h - 1) as f64;
+    }
+
+    let ix1 = (x1 as isize).max(0).min((src_w - 1) as isize) as usize;
+    let iy1 = (y1 as isize).max(0).min((src_h - 1) as isize) as usize;
+    let ix2 = (x2 as isize).max(0).min((src_w - 1) as isize) as usize;
+    let iy2 = (y2 as isize).max(0).min((src_h - 1) as isize) as usize;
+
+    if ix2 < ix1 || iy2 < iy1 {
+        return resize_rgb_bilinear(src, src_w, src_h, out_w, out_h);
+    }
+
+    let (patch, cw, ch) = crop_rgb_inclusive(src, src_w, src_h, ix1, iy1, ix2, iy2);
+    resize_rgb_bilinear(&patch, cw, ch, out_w, out_h)
+}
+
+/// Solves 2D similarity transform mapping `src` -> `dst`, returning 2x3 matrix `[[a, c, tx], [b, d, ty]]`.
+pub fn solve_similarity_transform(src: &[[f32; 2]; 5], dst: &[[f32; 2]; 5]) -> Option<[[f64; 3]; 2]> {
+    let n = 5.0f64;
+    let (mut sx, mut sy, mut dx, mut dy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for i in 0..5 {
+        sx += src[i][0] as f64;
+        sy += src[i][1] as f64;
+        dx += dst[i][0] as f64;
+        dy += dst[i][1] as f64;
+    }
+    let src_mx = sx / n;
+    let src_my = sy / n;
+    let dst_mx = dx / n;
+    let dst_my = dy / n;
+
+    let (mut num_r, mut num_i, mut den) = (0.0f64, 0.0f64, 0.0f64);
+    for i in 0..5 {
+        let px = src[i][0] as f64 - src_mx;
+        let py = src[i][1] as f64 - src_my;
+        let qx = dst[i][0] as f64 - dst_mx;
+        let qy = dst[i][1] as f64 - dst_my;
+        num_r += qx * px + qy * py;
+        num_i += qy * px - qx * py;
+        den += px * px + py * py;
+    }
+    if den <= 1e-12 {
+        return None;
+    }
+    let sc = num_r / den;
+    let ss = num_i / den;
+    let a = sc;
+    let b = ss;
+    let c = -ss;
+    let d = sc;
+    let tx = dst_mx - (a * src_mx + c * src_my);
+    let ty = dst_my - (b * src_mx + d * src_my);
+    Some([[a, c, tx], [b, d, ty]])
+}
+
+/// Bilinear affine warp into 112x112 RGB crop (`borderValue = 0`), matching `cv2.warpAffine`.
+pub fn align_face_112_rgb(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    kps5: &[[f32; 2]; 5],
+) -> Option<Vec<u8>> {
+    if validate_rgb_buffer(src, src_w, src_h).is_err() {
+        return None;
+    }
+    let m = solve_similarity_transform(kps5, &ARCFACE_TEMPLATE)?;
+    // Invert 2x2 affine part [[a, c], [b, d]].
+    let a = m[0][0];
+    let c = m[0][1];
+    let tx = m[0][2];
+    let b = m[1][0];
+    let d = m[1][1];
+    let ty = m[1][2];
+    let det = a * d - b * c;
+    if det.abs() <= 1e-12 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let ia = d * inv_det;
+    let ic = -c * inv_det;
+    let ib = -b * inv_det;
+    let id = a * inv_det;
+
+    let mut out = vec![0u8; 112 * 112 * 3];
+    for dy in 0..112usize {
+        let y_t = dy as f64 - ty;
+        for dx in 0..112usize {
+            let x_t = dx as f64 - tx;
+            let sx = ia * x_t + ic * y_t;
+            let sy = ib * x_t + id * y_t;
+
+            if sx < -0.5 || sy < -0.5 || sx > (src_w as f64 - 0.5) || sy > (src_h as f64 - 0.5) {
+                continue;
+            }
+            let x0 = sx.floor() as isize;
+            let y0 = sy.floor() as isize;
+            let wx = (sx - x0 as f64) as f32;
+            let wy = (sy - y0 as f64) as f32;
+
+            let sample = |ix: isize, iy: isize| -> [f32; 3] {
+                if ix < 0 || iy < 0 || ix >= src_w as isize || iy >= src_h as isize {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    let idx = (iy as usize * src_w + ix as usize) * 3;
+                    [src[idx] as f32, src[idx + 1] as f32, src[idx + 2] as f32]
+                }
+            };
+
+            let p00 = sample(x0, y0);
+            let p10 = sample(x0 + 1, y0);
+            let p01 = sample(x0, y0 + 1);
+            let p11 = sample(x0 + 1, y0 + 1);
+
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+
+            let dst_idx = (dy * 112 + dx) * 3;
+            for ch in 0..3 {
+                let v = p00[ch] * w00 + p10[ch] * w10 + p01[ch] * w01 + p11[ch] * w11;
+                out[dst_idx + ch] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn pad_replicated_border(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    pad: usize,
+) -> Result<(Vec<u8>, usize, usize), InferenceError> {
+    validate_rgb_buffer(src, w, h)?;
+    let two_pad = pad
+        .checked_mul(2)
+        .ok_or_else(|| InferenceError::InvalidInput("padding overflow".to_string()))?;
+    let nw = w
+        .checked_add(two_pad)
+        .ok_or_else(|| InferenceError::InvalidInput("padded width overflow".to_string()))?;
+    let nh = h
+        .checked_add(two_pad)
+        .ok_or_else(|| InferenceError::InvalidInput("padded height overflow".to_string()))?;
+    let out_bytes = nw
+        .checked_mul(nh)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| InferenceError::InvalidInput("padded buffer size overflow".to_string()))?;
+    let mut out = vec![0u8; out_bytes];
+    for ny in 0..nh {
+        let sy = ny.saturating_sub(pad).min(h - 1);
+        for nx in 0..nw {
+            let sx = nx.saturating_sub(pad).min(w - 1);
+            let si = (sy * w + sx) * 3;
+            let di = (ny * nw + nx) * 3;
+            out[di..di + 3].copy_from_slice(&src[si..si + 3]);
+        }
+    }
+    Ok((out, nw, nh))
+}
+
+struct PadRunner {
+    spec: ResolvedPadModel,
+    session: Mutex<Session>,
+}
+
+pub struct InferenceEngine {
+    detector: Mutex<Session>,
+    detector_input_size: [u32; 2],
+    det_thresh: f32,
+    nms_thresh: f32,
+    recognizer: Mutex<Session>,
+    rec_channel_order: ChannelOrder,
+    rec_norm: RecNorm,
+    pad_runners: Vec<PadRunner>,
+    pad_score_space: PadScoreSpace,
+    pad_threshold: f32,
+}
+
+impl InferenceEngine {
+    pub fn pad_threshold(&self) -> f32 {
+        self.pad_threshold
+    }
+
+    pub fn from_config(config: &FaceConfig) -> Result<Self, InferenceError> {
+        // Verify SHA-256 of every model BEFORE loading into ONNX Runtime.
+        verify_model_sha256(
+            &config.recognition.detector_path,
+            &config.recognition.detector_sha256,
+        )?;
+        verify_model_sha256(
+            &config.recognition.model_path,
+            &config.recognition.model_sha256,
+        )?;
+
+        let resolved_pads: Vec<ResolvedPadModel> = config
+            .pad
+            .models
+            .iter()
+            .map(|m| m.resolve(&config.paths.models_dir))
+            .collect();
+        for pad in &resolved_pads {
+            verify_model_sha256(&pad.path, &pad.sha256)?;
+        }
+
+        let env = get_or_init_ort_env(&config.security)?;
+        let detector = build_session(
+            &env,
+            &config.recognition.detector_path,
+            config.security.detector_intra_threads,
+            &config.security,
+        )?;
+        let recognizer = build_session(
+            &env,
+            &config.recognition.model_path,
+            config.security.recognizer_intra_threads,
+            &config.security,
+        )?;
+
+        let mut pad_runners = Vec::with_capacity(resolved_pads.len());
+        for pad in resolved_pads {
+            let sess = build_session(
+                &env,
+                &pad.path,
+                config.security.pad_intra_threads,
+                &config.security,
+            )?;
+            pad_runners.push(PadRunner {
+                spec: pad,
+                session: Mutex::new(sess),
+            });
+        }
+
+        let engine = Self {
+            detector: Mutex::new(detector),
+            detector_input_size: config.recognition.detector_input_size,
+            det_thresh: config.recognition.det_thresh,
+            nms_thresh: 0.4,
+            recognizer: Mutex::new(recognizer),
+            rec_channel_order: config.recognition.channel_order,
+            rec_norm: config.recognition.norm,
+            pad_runners,
+            pad_score_space: config.pad.score_space,
+            pad_threshold: config.pad.threshold,
+        };
+        engine.warmup()?;
+        Ok(engine)
+    }
+
+    pub fn warmup(&self) -> Result<(), InferenceError> {
+        let [dw, dh] = self.detector_input_size;
+        let det_dummy = Array4::<f32>::zeros((1, 3, dh as usize, dw as usize));
+        {
+            let mut det = self.detector.lock().expect("detector mutex poisoned");
+            let _ = det.run(ort::inputs![TensorRef::from_array_view(&det_dummy)?])?;
+        }
+        let rec_dummy = Array4::<f32>::zeros((1, 3, 112, 112));
+        {
+            let mut rec = self.recognizer.lock().expect("recognizer mutex poisoned");
+            let _ = rec.run(ort::inputs![TensorRef::from_array_view(&rec_dummy)?])?;
+        }
+        for pad in &self.pad_runners {
+            let [pw, ph] = pad.spec.input_size;
+            let pad_dummy = Array4::<f32>::zeros((1, 3, ph as usize, pw as usize));
+            let mut sess = pad.session.lock().expect("pad mutex poisoned");
+            let _ = sess.run(ort::inputs![TensorRef::from_array_view(&pad_dummy)?])?;
+        }
+        Ok(())
+    }
+
+    fn detect_single_image(
+        &self,
+        rgb: &[u8],
+        img_w: usize,
+        img_h: usize,
+    ) -> Result<Option<DetectedFace>, InferenceError> {
+        validate_rgb_buffer(rgb, img_w, img_h)?;
+        let det_w = self.detector_input_size[0] as usize;
+        let det_h = self.detector_input_size[1] as usize;
+
+        let im_ratio = img_h as f64 / img_w as f64;
+        let model_ratio = det_h as f64 / det_w as f64;
+        let (new_w, new_h) = if im_ratio > model_ratio {
+            let nh = det_h;
+            let nw = (nh as f64 / im_ratio) as usize;
+            (nw.max(1), nh)
+        } else {
+            let nw = det_w;
+            let nh = (nw as f64 * im_ratio) as usize;
+            (nw, nh.max(1))
+        };
+        let det_scale = new_h as f32 / img_h as f32;
+        let resized = resize_rgb_bilinear(rgb, img_w, img_h, new_w, new_h)?;
+
+        let mut blob = Array4::<f32>::zeros((1, 3, det_h, det_w));
+        let mean = 127.5f32;
+        let inv_std = 1.0f32 / 128.0f32;
+        // Zero-padded bottom/right regions still get normalized like `det_img = zeros` in `scrfd.py`:
+        // `(0 - 127.5) / 128.0`.
+        let zero_norm = -mean * inv_std;
+        blob.fill(zero_norm);
+
+        for y in 0..new_h {
+            for x in 0..new_w {
+                let si = (y * new_w + x) * 3;
+                blob[[0, 0, y, x]] = (resized[si] as f32 - mean) * inv_std;
+                blob[[0, 1, y, x]] = (resized[si + 1] as f32 - mean) * inv_std;
+                blob[[0, 2, y, x]] = (resized[si + 2] as f32 - mean) * inv_std;
+            }
+        }
+
+        let mut det = self.detector.lock().expect("detector mutex poisoned");
+        let outputs = det.run(ort::inputs![TensorRef::from_array_view(&blob)?])?;
+
+        let out_count = outputs.len();
+        let (fmc, strides, num_anchors, use_kps) = match out_count {
+            6 => (3usize, [8usize, 16, 32, 0, 0], 2usize, false),
+            9 => (3usize, [8usize, 16, 32, 0, 0], 2usize, true),
+            10 => (5usize, [8usize, 16, 32, 64, 128], 1usize, false),
+            15 => (5usize, [8usize, 16, 32, 64, 128], 1usize, true),
+            _ => {
+                return Err(InferenceError::InvalidOutput(format!(
+                    "unexpected SCRFD output count {out_count}"
+                )));
+            }
+        };
+
+        struct Cand {
+            x1: f32,
+            y1: f32,
+            x2: f32,
+            y2: f32,
+            score: f32,
+            kps: [[f32; 2]; 5],
+        }
+
+        let mut cands: Vec<Cand> = Vec::new();
+        for idx in 0..fmc {
+            let stride = strides[idx];
+            let (_, score_data) = outputs[idx].try_extract_tensor::<f32>()?;
+            let (_, bbox_data) = outputs[idx + fmc].try_extract_tensor::<f32>()?;
+            let kps_data = if use_kps {
+                Some(outputs[idx + fmc * 2].try_extract_tensor::<f32>()?.1)
+            } else {
+                None
+            };
+
+            let fh = det_h / stride;
+            let fw = det_w / stride;
+            let n_pos = fh * fw * num_anchors;
+            let req_bbox = n_pos.saturating_mul(4);
+            let req_kps = n_pos.saturating_mul(10);
+            if score_data.len() < n_pos
+                || bbox_data.len() < req_bbox
+                || kps_data.is_some_and(|kd| kd.len() < req_kps)
+            {
+                continue;
+            }
+
+            let stride_f = stride as f32;
+            for gy in 0..fh {
+                let cy = gy as f32 * stride_f;
+                for gx in 0..fw {
+                    let cx = gx as f32 * stride_f;
+                    for a in 0..num_anchors {
+                        let p_idx = (gy * fw + gx) * num_anchors + a;
+                        let sc = score_data[p_idx];
+                        if sc < self.det_thresh {
+                            continue;
+                        }
+                        let b_off = p_idx * 4;
+                        let x1 = (cx - bbox_data[b_off] * stride_f) / det_scale;
+                        let y1 = (cy - bbox_data[b_off + 1] * stride_f) / det_scale;
+                        let x2 = (cx + bbox_data[b_off + 2] * stride_f) / det_scale;
+                        let y2 = (cy + bbox_data[b_off + 3] * stride_f) / det_scale;
+
+                        let mut kps = [[0.0f32; 2]; 5];
+                        if let Some(kd) = kps_data {
+                            let k_off = p_idx * 10;
+                            for k in 0..5 {
+                                kps[k][0] = (cx + kd[k_off + k * 2] * stride_f) / det_scale;
+                                kps[k][1] = (cy + kd[k_off + k * 2 + 1] * stride_f) / det_scale;
+                            }
+                        }
+                        cands.push(Cand {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            score: sc,
+                            kps,
+                        });
+                    }
+                }
+            }
+        }
+
+        if cands.is_empty() {
+            return Ok(None);
+        }
+
+        // Stable descending sort by score + greedy NMS matching `scrfd.py`.
+        cands.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let mut suppressed = vec![false; cands.len()];
+        let mut kept: Vec<&Cand> = Vec::new();
+        for i in 0..cands.len() {
+            if suppressed[i] {
+                continue;
+            }
+            let a = &cands[i];
+            kept.push(a);
+            let area_i = (a.x2 - a.x1 + 1.0) * (a.y2 - a.y1 + 1.0);
+            for j in (i + 1)..cands.len() {
+                if suppressed[j] {
+                    continue;
+                }
+                let b = &cands[j];
+                let xx1 = a.x1.max(b.x1);
+                let yy1 = a.y1.max(b.y1);
+                let xx2 = a.x2.min(b.x2);
+                let yy2 = a.y2.min(b.y2);
+                let w = (xx2 - xx1 + 1.0).max(0.0);
+                let h = (yy2 - yy1 + 1.0).max(0.0);
+                let inter = w * h;
+                let area_j = (b.x2 - b.x1 + 1.0) * (b.y2 - b.y1 + 1.0);
+                let ovr = inter / (area_i + area_j - inter).max(1e-6);
+                if ovr > self.nms_thresh {
+                    suppressed[j] = true;
+                }
+            }
+        }
+
+        // Primary face selection (`metric = "default"`): largest area - 2 * center_dist^2.
+        let center_x = (img_w / 2) as f32;
+        let center_y = (img_h / 2) as f32;
+        let best = kept.into_iter().max_by(|a, b| {
+            let metric_val = |c: &Cand| -> f32 {
+                let area = (c.x2 - c.x1) * (c.y2 - c.y1);
+                let dx = (c.x1 + c.x2) * 0.5 - center_x;
+                let dy = (c.y1 + c.y2) * 0.5 - center_y;
+                area - (dx * dx + dy * dy) * 2.0
+            };
+            metric_val(a)
+                .partial_cmp(&metric_val(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        Ok(best.map(|c| DetectedFace {
+            bbox_xyxy: [c.x1, c.y1, c.x2, c.y2],
+            score: c.score,
+            kps5: c.kps,
+        }))
+    }
+
+    pub fn detect_primary(
+        &self,
+        rgb: &[u8],
+        img_w: u32,
+        img_h: u32,
+    ) -> Result<Option<DetectedFace>, InferenceError> {
+        let w = img_w as usize;
+        let h = img_h as usize;
+        if let Some(det) = self.detect_single_image(rgb, w, h)? {
+            return Ok(Some(det));
+        }
+        // Tight-crop fallback: 45% replicated border retry matching `common_vision.py`.
+        let pad = ((0.45 * (w.max(h) as f64)) as usize).max(1);
+        let (padded, pw, ph) = pad_replicated_border(rgb, w, h, pad)?;
+        if let Some(mut det) = self.detect_single_image(&padded, pw, ph)? {
+            let pf = pad as f32;
+            det.bbox_xyxy[0] -= pf;
+            det.bbox_xyxy[1] -= pf;
+            det.bbox_xyxy[2] -= pf;
+            det.bbox_xyxy[3] -= pf;
+            for kp in &mut det.kps5 {
+                kp[0] -= pf;
+                kp[1] -= pf;
+            }
+            return Ok(Some(det));
+        }
+        Ok(None)
+    }
+
+    pub fn run_recognizer(
+        &self,
+        rgb: &[u8],
+        img_w: u32,
+        img_h: u32,
+        kps5: &[[f32; 2]; 5],
+    ) -> Result<([f32; 512], f64), InferenceError> {
+        let t0 = std::time::Instant::now();
+        let aligned = align_face_112_rgb(rgb, img_w as usize, img_h as usize, kps5)
+            .ok_or(InferenceError::AlignmentFailed)?;
+
+        let mut blob = Array4::<f32>::zeros((1, 3, 112, 112));
+        for y in 0..112usize {
+            for x in 0..112usize {
+                let idx = (y * 112 + x) * 3;
+                let (c0, c1, c2) = match self.rec_channel_order {
+                    ChannelOrder::RGB => (aligned[idx], aligned[idx + 1], aligned[idx + 2]),
+                    ChannelOrder::BGR => (aligned[idx + 2], aligned[idx + 1], aligned[idx]),
+                };
+                let norm_val = |v: u8| -> f32 {
+                    match self.rec_norm {
+                        RecNorm::Arcface => (v as f32 - 127.5) / 127.5,
+                        RecNorm::Adaface => (v as f32 / 255.0 - 0.5) / 0.5,
+                    }
+                };
+                blob[[0, 0, y, x]] = norm_val(c0);
+                blob[[0, 1, y, x]] = norm_val(c1);
+                blob[[0, 2, y, x]] = norm_val(c2);
+            }
+        }
+
+        let mut sess = self.recognizer.lock().expect("recognizer mutex poisoned");
+        let outputs = sess.run(ort::inputs![TensorRef::from_array_view(&blob)?])?;
+        let (_, emb_slice) = outputs[0].try_extract_tensor::<f32>()?;
+        let emb = l2_normalize_512(emb_slice)?;
+        Ok((emb, t0.elapsed().as_secs_f64() * 1000.0))
+    }
+
+    fn run_single_pad(
+        &self,
+        runner: &PadRunner,
+        rgb: &[u8],
+        w: usize,
+        h: usize,
+        bbox_xywh: [f32; 4],
+    ) -> Result<f32, InferenceError> {
+        let [pw, ph] = runner.spec.input_size;
+        let pw_u = pw as usize;
+        let ph_u = ph as usize;
+        let crop = silent_face_crop_rgb(rgb, w, h, bbox_xywh, runner.spec.scale, pw_u, ph_u)?;
+        let mut blob = Array4::<f32>::zeros((1, 3, ph_u, pw_u));
+
+        let (mean, std) = match runner.spec.norm {
+            PadNorm::Raw0255 | PadNorm::Raw0_255 => ([0.0f32; 3], [1.0f32; 3]),
+            PadNorm::Imagenet => ([0.485f32, 0.456, 0.406], [0.229f32, 0.224, 0.225]),
+            PadNorm::Half => ([0.5f32, 0.5, 0.5], [0.5f32, 0.5, 0.5]),
+        };
+
+        for y in 0..ph_u {
+            for x in 0..pw_u {
+                let idx = (y * pw_u + x) * 3;
+                let vals = match runner.spec.channel_order {
+                    ChannelOrder::RGB => [crop[idx], crop[idx + 1], crop[idx + 2]],
+                    ChannelOrder::BGR => [crop[idx + 2], crop[idx + 1], crop[idx]],
+                };
+                if runner.spec.norm.is_raw_0_255() {
+                    blob[[0, 0, y, x]] = vals[0] as f32;
+                    blob[[0, 1, y, x]] = vals[1] as f32;
+                    blob[[0, 2, y, x]] = vals[2] as f32;
+                } else {
+                    blob[[0, 0, y, x]] = (vals[0] as f32 / 255.0 - mean[0]) / std[0];
+                    blob[[0, 1, y, x]] = (vals[1] as f32 / 255.0 - mean[1]) / std[1];
+                    blob[[0, 2, y, x]] = (vals[2] as f32 / 255.0 - mean[2]) / std[2];
+                }
+            }
+        }
+
+        let mut sess = runner.session.lock().expect("pad mutex poisoned");
+        let outputs = sess.run(ort::inputs![TensorRef::from_array_view(&blob)?])?;
+        let (_, logits) = outputs[0].try_extract_tensor::<f32>()?;
+        let probs = softmax_slice(logits);
+        probs
+            .get(runner.spec.live_index)
+            .copied()
+            .ok_or_else(|| {
+                InferenceError::InvalidOutput(format!(
+                    "PAD model {} live_index {} out of bounds (len={})",
+                    runner.spec.name,
+                    runner.spec.live_index,
+                    probs.len()
+                ))
+            })
+    }
+
+    fn run_parallel_heavy_pads(
+        &self,
+        runners: &[(usize, &PadRunner)],
+        rgb: &[u8],
+        w: usize,
+        h: usize,
+        bbox_xywh: [f32; 4],
+    ) -> Result<Vec<(usize, f32)>, InferenceError> {
+        match runners {
+            [] => Ok(Vec::new()),
+            [(idx, runner)] => {
+                let p = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
+                Ok(vec![(*idx, p)])
+            }
+            [(idx_a, runner_a), (idx_b, runner_b)] => {
+                let (ra, rb) = rayon::join(
+                    || self.run_single_pad(runner_a, rgb, w, h, bbox_xywh),
+                    || self.run_single_pad(runner_b, rgb, w, h, bbox_xywh),
+                );
+                Ok(vec![(*idx_a, ra?), (*idx_b, rb?)])
+            }
+            _ => {
+                let mid = runners.len() / 2;
+                let (left, right) = runners.split_at(mid);
+                let (rl, rr) = rayon::join(
+                    || self.run_parallel_heavy_pads(left, rgb, w, h, bbox_xywh),
+                    || self.run_parallel_heavy_pads(right, rgb, w, h, bbox_xywh),
+                );
+                let mut out = rl?;
+                out.extend(rr?);
+                Ok(out)
+            }
+        }
+    }
+
+    pub fn run_pad(
+        &self,
+        rgb: &[u8],
+        img_w: u32,
+        img_h: u32,
+        bbox_xywh: [f32; 4],
+    ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
+        let t0 = std::time::Instant::now();
+        if self.pad_runners.is_empty() {
+            return Ok((0.0, Vec::new(), 0.0));
+        }
+
+        let w = img_w as usize;
+        let h = img_h as usize;
+        validate_rgb_buffer(rgb, w, h)?;
+
+        let mut fast: Vec<(usize, &PadRunner)> = Vec::new();
+        let mut heavy: Vec<(usize, &PadRunner)> = Vec::new();
+        for (idx, runner) in self.pad_runners.iter().enumerate() {
+            let lower = runner.spec.name.to_ascii_lowercase();
+            let is_fast = lower.contains("minifasnet")
+                || (runner.spec.input_size[0] <= 80 && runner.spec.input_size[1] <= 80);
+            if is_fast {
+                fast.push((idx, runner));
+            } else {
+                heavy.push((idx, runner));
+            }
+        }
+
+        let mut probs_by_idx = vec![0.0f32; self.pad_runners.len()];
+        for (idx, runner) in fast {
+            probs_by_idx[idx] = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
+        }
+        for (idx, p_live) in self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh)? {
+            probs_by_idx[idx] = p_live;
+        }
+
+        let mut total_score = 0.0f32;
+        let mut model_probs = Vec::with_capacity(self.pad_runners.len());
+        for (runner, p_live) in self.pad_runners.iter().zip(probs_by_idx.into_iter()) {
+            model_probs.push((runner.spec.name.clone(), p_live));
+            match self.pad_score_space {
+                PadScoreSpace::Logit => total_score += runner.spec.weight * prob_to_logit(p_live),
+                PadScoreSpace::Probability => total_score += runner.spec.weight * p_live,
+            }
+        }
+
+        Ok((total_score, model_probs, t0.elapsed().as_secs_f64() * 1000.0))
+    }
+
+    /// Runs detection, followed by parallel (`rayon::join`) recognition + 4-model PAD ensemble.
+    pub fn infer_frame(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<Option<FrameInference>, InferenceError> {
+        let t0 = std::time::Instant::now();
+        let det_opt = self.detect_primary(rgb, width, height)?;
+        let det_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let Some(det) = det_opt else {
+            return Ok(None);
+        };
+
+        let bbox_xywh = det.bbox_xywh();
+        let (rec_res, pad_res) = rayon::join(
+            || self.run_recognizer(rgb, width, height, &det.kps5),
+            || self.run_pad(rgb, width, height, bbox_xywh),
+        );
+
+        let (embedding, rec_ms) = rec_res?;
+        let (pad_score, pad_model_probs, pad_ms) = pad_res?;
+        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        Ok(Some(FrameInference {
+            detection: det,
+            embedding,
+            pad_score,
+            pad_model_probs,
+            det_ms,
+            rec_ms,
+            pad_ms,
+            total_ms,
+        }))
+    }
+}

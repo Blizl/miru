@@ -1,0 +1,454 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::capture::{CameraSession, CaptureError, CapturedFrame};
+use crate::config::FaceConfig;
+use crate::inference::{FrameInference, InferenceEngine, InferenceError, cosine_similarity};
+use crate::liveness_flash::{
+    FlashChallenge, FlashObservation, FlashVerifyOutcome, extract_face_rois, generate_challenge,
+    verify_flash_response,
+};
+use crate::store::StoredTemplatePayload;
+
+const SUBJECT_MIN_IOU: f32 = 0.30;
+const SUBJECT_MIN_COSINE: f32 = 0.50;
+
+pub fn bbox_iou(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let xx1 = a[0].max(b[0]);
+    let yy1 = a[1].max(b[1]);
+    let xx2 = a[2].min(b[2]);
+    let yy2 = a[3].min(b[3]);
+    let w = (xx2 - xx1).max(0.0);
+    let h = (yy2 - yy1).max(0.0);
+    let inter = w * h;
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let area_a = (a[2] - a[0]).max(0.0) * (a[3] - a[1]).max(0.0);
+    let area_b = (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
+    let denom = (area_a + area_b - inter).max(1e-6);
+    inter / denom
+}
+
+/// Tracks a consistent face subject across consecutive scan frames (`IoU >= 0.3`, `cosine >= 0.5`).
+#[derive(Debug, Default, Clone)]
+pub struct SubjectTracker {
+    anchor_bbox: Option<[f32; 4]>,
+    anchor_emb: Option<[f32; 512]>,
+}
+
+impl SubjectTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn observe(&mut self, bbox_xyxy: [f32; 4], embedding: &[f32; 512]) -> bool {
+        match (self.anchor_bbox, self.anchor_emb.as_ref()) {
+            (None, None) => {
+                self.anchor_bbox = Some(bbox_xyxy);
+                self.anchor_emb = Some(*embedding);
+                true
+            }
+            (Some(prev_box), Some(prev_emb)) => {
+                let iou = bbox_iou(prev_box, bbox_xyxy);
+                let sim = cosine_similarity(prev_emb, embedding);
+                if iou >= SUBJECT_MIN_IOU && sim >= SUBJECT_MIN_COSINE {
+                    self.anchor_bbox = Some(bbox_xyxy);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.anchor_bbox = None;
+        self.anchor_emb = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ScanDecision {
+    Unlocked {
+        similarity: f32,
+        pad_score: f32,
+        flash_verified: bool,
+        frames: usize,
+    },
+    NoMatch {
+        best_similarity: f32,
+        pad_score: f32,
+        frames: usize,
+    },
+    SpoofDenied {
+        pad_score: f32,
+        frames: usize,
+    },
+    FlashFailed {
+        reason: String,
+        frames: usize,
+    },
+    NoFace {
+        frames: usize,
+    },
+    TimedOut {
+        frames: usize,
+    },
+    Cancelled {
+        frames: usize,
+    },
+}
+
+/// Callback invoked when the passive recognition+PAD quorum succeeds and active screen-flash is enabled.
+///
+/// `start_challenge` dispatches `flash_challenge` to the UI immediately without blocking, and
+/// `poll_acks` returns newly received `(step_idx, t_ack_mono_ns)` timestamps while camera frames
+/// are captured concurrently during the active illumination sequence.
+pub trait FlashCoordinator {
+    fn start_challenge(&mut self, challenge: &FlashChallenge) -> Result<(), String>;
+    fn poll_acks(&mut self) -> Result<Vec<(usize, u64)>, String>;
+}
+
+pub struct NoopFlashCoordinator;
+impl FlashCoordinator for NoopFlashCoordinator {
+    fn start_challenge(&mut self, _challenge: &FlashChallenge) -> Result<(), String> {
+        Err("no flash coordinator attached".to_string())
+    }
+    fn poll_acks(&mut self) -> Result<Vec<(usize, u64)>, String> {
+        Err("no flash coordinator attached".to_string())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PipelineError {
+    #[error("camera capture failed: {0}")]
+    Capture(#[from] CaptureError),
+    #[error("inference failed: {0}")]
+    Inference(#[from] InferenceError),
+}
+
+/// Evaluates a live/replay camera scan against `template`, passive PAD, subject binding,
+/// and optional active screen-flash liveness.
+pub fn run_verification_scan(
+    camera: &mut CameraSession,
+    engine: &InferenceEngine,
+    config: &FaceConfig,
+    template: &StoredTemplatePayload,
+    challenge_id: u64,
+    flash_active: bool,
+    mut flash_coord: Option<&mut dyn FlashCoordinator>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<ScanDecision, PipelineError> {
+    let _ = camera.drain_stale()?;
+
+    let scan_start = Instant::now();
+    let scan_timeout = Duration::from_millis(config.recognition.scan_timeout_ms);
+    let no_face_timeout = Duration::from_millis(config.recognition.no_face_timeout_ms);
+    let required_consecutive = config.recognition.min_consecutive_frames.max(1);
+
+    let mut tracker = SubjectTracker::new();
+    let mut consecutive_ok = 0usize;
+    let mut frames_seen = 0usize;
+    let mut any_face_seen = false;
+    let mut best_sim = f32::NEG_INFINITY;
+    let mut last_pad_score = 0.0f32;
+    let mut spoof_seen = false;
+    let mut baseline_obs: Vec<FlashObservation> = Vec::new();
+    let mut last_inf: Option<FrameInference> = None;
+    let mut last_frame: Option<CapturedFrame> = None;
+
+    while scan_start.elapsed() < scan_timeout {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Ok(ScanDecision::Cancelled {
+                frames: frames_seen,
+            });
+        }
+        if !any_face_seen && scan_start.elapsed() >= no_face_timeout {
+            return Ok(ScanDecision::NoFace {
+                frames: frames_seen,
+            });
+        }
+
+        let frame = match camera.next_frame(1000) {
+            Ok(f) => f,
+            Err(CaptureError::Timeout(_)) => {
+                if !any_face_seen && scan_start.elapsed() >= no_face_timeout {
+                    return Ok(ScanDecision::NoFace {
+                        frames: frames_seen,
+                    });
+                }
+                continue;
+            }
+            Err(CaptureError::EndOfStream) => break,
+            Err(e) => return Err(PipelineError::Capture(e)),
+        };
+        frames_seen += 1;
+
+        let Some(inf) = engine.infer_frame(&frame.rgb, frame.width, frame.height)? else {
+            consecutive_ok = 0;
+            continue;
+        };
+
+        any_face_seen = true;
+        if !tracker.observe(inf.detection.bbox_xyxy, &inf.embedding) {
+            // Subject jumped or changed mid-scan: reset quorum to new subject.
+            tracker.reset();
+            tracker.observe(inf.detection.bbox_xyxy, &inf.embedding);
+            baseline_obs.clear();
+            consecutive_ok = 0;
+            spoof_seen = false;
+        }
+
+        let sim = template.score_probe(&inf.embedding, config.recognition.match_strategy);
+        best_sim = best_sim.max(sim);
+        last_pad_score = inf.pad_score;
+
+        if let Some(rois) = extract_face_rois(&frame.rgb, frame.width, frame.height, &inf.detection.kps5)
+        {
+            baseline_obs.push(FlashObservation {
+                timestamp_mono_ns: frame.timestamp_mono_ns,
+                rois,
+            });
+            if baseline_obs.len() > 4 {
+                baseline_obs.remove(0);
+            }
+        }
+
+        let id_ok = sim >= config.recognition.cosine_threshold;
+        let pad_ok = inf.pad_score >= config.pad.threshold;
+        if !pad_ok {
+            spoof_seen = true;
+        }
+
+        if id_ok && pad_ok {
+            consecutive_ok += 1;
+            last_inf = Some(inf);
+            last_frame = Some(frame);
+            if consecutive_ok >= required_consecutive {
+                break;
+            }
+        } else {
+            consecutive_ok = 0;
+        }
+    }
+
+    if consecutive_ok < required_consecutive {
+        if !any_face_seen {
+            return Ok(ScanDecision::NoFace {
+                frames: frames_seen,
+            });
+        }
+        if spoof_seen && best_sim >= config.recognition.cosine_threshold {
+            return Ok(ScanDecision::SpoofDenied {
+                pad_score: last_pad_score,
+                frames: frames_seen,
+            });
+        }
+        if scan_start.elapsed() >= scan_timeout {
+            if best_sim < config.recognition.cosine_threshold {
+                return Ok(ScanDecision::NoMatch {
+                    best_similarity: best_sim,
+                    pad_score: last_pad_score,
+                    frames: frames_seen,
+                });
+            }
+            return Ok(ScanDecision::TimedOut {
+                frames: frames_seen,
+            });
+        }
+        return Ok(ScanDecision::NoMatch {
+            best_similarity: best_sim,
+            pad_score: last_pad_score,
+            frames: frames_seen,
+        });
+    }
+
+    let matched_inf = last_inf
+        .as_ref()
+        .expect("last_inf populated when consecutive_ok >= 1");
+    let matched_sim = template.score_probe(&matched_inf.embedding, config.recognition.match_strategy);
+
+    if !flash_active {
+        return Ok(ScanDecision::Unlocked {
+            similarity: matched_sim,
+            pad_score: matched_inf.pad_score,
+            flash_verified: false,
+            frames: frames_seen,
+        });
+    }
+
+    let Some(coord) = flash_coord.as_deref_mut() else {
+        return Ok(ScanDecision::FlashFailed {
+            reason: "flash required/active without UI flash coordinator".to_string(),
+            frames: frames_seen,
+        });
+    };
+
+    let challenge = generate_challenge(challenge_id, &config.flash);
+    if let Err(reason) = coord.start_challenge(&challenge) {
+        return Ok(ScanDecision::FlashFailed {
+            reason,
+            frames: frames_seen,
+        });
+    }
+
+    let n_steps = challenge.steps.len();
+    let mut ack_slots: Vec<Option<u64>> = vec![None; n_steps];
+    let total_flash_window_ms: u64 = challenge.steps.iter().map(|s| s.duration_ms).sum::<u64>()
+        + config.flash.exposure_tail_ms
+        + 350;
+    let flash_deadline = Instant::now() + Duration::from_millis(total_flash_window_ms);
+
+    let mut flash_obs = Vec::new();
+    let kps_ref = last_inf
+        .as_ref()
+        .map(|i| i.detection.kps5)
+        .unwrap_or([[0.0; 2]; 5]);
+    let _ = last_frame;
+
+    while Instant::now() < flash_deadline {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Ok(ScanDecision::Cancelled {
+                frames: frames_seen,
+            });
+        }
+        match coord.poll_acks() {
+            Ok(new_acks) => {
+                for (step_idx, ts_ns) in new_acks {
+                    if step_idx < n_steps && ack_slots[step_idx].is_none() {
+                        ack_slots[step_idx] = Some(ts_ns);
+                    }
+                }
+            }
+            Err(reason) => {
+                return Ok(ScanDecision::FlashFailed {
+                    reason,
+                    frames: frames_seen,
+                });
+            }
+        }
+
+        match camera.next_frame(120) {
+            Ok(frm) => {
+                frames_seen += 1;
+                let kps = match engine.detect_primary(&frm.rgb, frm.width, frm.height)? {
+                    Some(det) => det.kps5,
+                    None => kps_ref,
+                };
+                if let Some(rois) = extract_face_rois(&frm.rgb, frm.width, frm.height, &kps) {
+                    flash_obs.push(FlashObservation {
+                        timestamp_mono_ns: frm.timestamp_mono_ns,
+                        rois,
+                    });
+                }
+                if ack_slots.iter().all(Option::is_some) {
+                    let last_ack_end_ns = ack_slots
+                        .last()
+                        .and_then(|o| *o)
+                        .unwrap_or(0)
+                        .saturating_add(
+                            challenge
+                                .steps
+                                .last()
+                                .map(|s| s.duration_ms)
+                                .unwrap_or(config.flash.step_ms)
+                                .saturating_mul(1_000_000),
+                        )
+                        .saturating_add(config.flash.exposure_tail_ms.saturating_mul(1_000_000));
+                    if frm.timestamp_mono_ns >= last_ack_end_ns {
+                        break;
+                    }
+                }
+            }
+            Err(CaptureError::Timeout(_)) => {
+                if ack_slots.iter().all(Option::is_some) {
+                    let settle_ns = config.flash.exposure_settle_ms.saturating_mul(1_000_000);
+                    if let Some(last_ack_mono_ns) = ack_slots.last().and_then(|o| *o)
+                        && flash_obs.iter().any(|obs| {
+                            obs.timestamp_mono_ns >= last_ack_mono_ns.saturating_add(settle_ns)
+                        })
+                    {
+                        break;
+                    }
+                }
+                continue;
+            }
+            Err(CaptureError::EndOfStream) => break,
+            Err(e) => return Err(PipelineError::Capture(e)),
+        }
+    }
+
+    if let Ok(new_acks) = coord.poll_acks() {
+        for (step_idx, ts_ns) in new_acks {
+            if step_idx < n_steps && ack_slots[step_idx].is_none() {
+                ack_slots[step_idx] = Some(ts_ns);
+            }
+        }
+    }
+
+    let t_ack_mono_ns: Vec<u64> = match ack_slots.into_iter().collect::<Option<Vec<u64>>>() {
+        Some(v) => v,
+        None => {
+            return Ok(ScanDecision::FlashFailed {
+                reason: "timed out waiting for flash_ack from UI".to_string(),
+                frames: frames_seen,
+            });
+        }
+    };
+
+    let flash_outcome: FlashVerifyOutcome = verify_flash_response(
+        &challenge,
+        &baseline_obs,
+        &flash_obs,
+        &t_ack_mono_ns,
+        &config.flash,
+    );
+    if flash_outcome.verified {
+        Ok(ScanDecision::Unlocked {
+            similarity: matched_sim,
+            pad_score: matched_inf.pad_score,
+            flash_verified: true,
+            frames: frames_seen,
+        })
+    } else {
+        Ok(ScanDecision::FlashFailed {
+            reason: flash_outcome
+                .reason
+                .unwrap_or_else(|| "flash liveness verification failed".to_string()),
+            frames: frames_seen,
+        })
+    }
+}
+
+/// Helper to capture `K` face embeddings for enrollment using an open `CameraSession`.
+pub fn capture_enrollment_embeddings(
+    camera: &mut CameraSession,
+    engine: &InferenceEngine,
+    captures: usize,
+    timeout_ms: u64,
+) -> Result<Vec<[f32; 512]>, PipelineError> {
+    let _ = camera.drain_stale()?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut embeddings = Vec::with_capacity(captures);
+
+    while embeddings.len() < captures && Instant::now() < deadline {
+        match camera.next_frame(1000) {
+            Ok(frame) => {
+                if let Some(inf) = engine.infer_frame(&frame.rgb, frame.width, frame.height)?
+                    && inf.pad_score >= engine.pad_threshold()
+                {
+                    embeddings.push(inf.embedding);
+                }
+            }
+            Err(CaptureError::Timeout(_)) => continue,
+            Err(CaptureError::EndOfStream) => break,
+            Err(e) => return Err(PipelineError::Capture(e)),
+        }
+    }
+    Ok(embeddings)
+}
+
+pub type SharedInferenceEngine = Arc<InferenceEngine>;

@@ -1,0 +1,25 @@
+# Build artifacts
+/target/
+/onboarding/build/
+/crates/face-pam/c_harness/pam_harness
+
+# Python virtualenvs & caches
+/benchmarks/.venv/
+__pycache__/
+*.py[cod]
+/.cache/
+
+# Downloaded models, datasets, and large benchmark caches (never commit weights/data)
+/models/
+/dist-models/
+/benchmarks/assets/
+/benchmarks/results/cache/
+*.onnx
+*.bin
+*.npy
+*.npz
+
+# Editor / OS
+.DS_Store
+*.swp
+*.swo
