@@ -434,6 +434,138 @@
       color: var(--text);
     }
 
+    /* Pipeline Diagram */
+    .pipeline-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+    }
+
+    .pipe-grid {
+      display: grid;
+      grid-template-columns: 220px 28px 1fr 28px 185px;
+      align-items: center;
+      gap: 0;
+    }
+
+    .pipe-node {
+      background: rgba(7, 16, 20, 0.72);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    .pipe-node.accent-node {
+      border-color: rgba(41, 162, 152, 0.55);
+      background: rgba(41, 162, 152, 0.08);
+    }
+
+    .pipe-step {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent-bright);
+      margin-bottom: 6px;
+    }
+
+    .pipe-title {
+      color: var(--bright);
+      font-weight: 700;
+      font-size: 0.98rem;
+      margin-bottom: 4px;
+    }
+
+    .pipe-sub {
+      font-size: 0.82rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .pipe-arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent-bright);
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+
+    .pipe-parallel {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .pipe-subgrid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .mini-model {
+      background: var(--surface-2);
+      border: 1px solid rgba(25, 55, 68, 0.9);
+      border-radius: 8px;
+      padding: 9px 10px;
+    }
+
+    .mini-model .mm-name {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 6px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--bright);
+      margin-bottom: 3px;
+    }
+
+    .mini-model .mm-crop {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--accent-bright);
+      white-space: nowrap;
+    }
+
+    .mini-model .mm-role {
+      font-size: 0.76rem;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    .pipe-why {
+      margin-top: 20px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+
+    .why-pill {
+      background: rgba(7, 16, 20, 0.6);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 0.85rem;
+    }
+
+    .why-pill.good {
+      border-color: rgba(41, 162, 152, 0.45);
+      background: rgba(41, 162, 152, 0.06);
+    }
+
+    .why-pill strong {
+      display: block;
+      color: var(--bright);
+      margin-bottom: 3px;
+    }
+
+    .why-pill.good strong { color: var(--accent-bright); }
+
     /* Install Tabs */
     .tabs {
       display: inline-flex;
@@ -523,7 +655,9 @@
 
     @media (max-width: 860px) {
       .stats-grid { grid-template-columns: repeat(2, 1fr); }
-      .proof-grid, .bars-wrap, .features-grid { grid-template-columns: 1fr; }
+      .proof-grid, .bars-wrap, .features-grid, .pipe-subgrid, .pipe-why { grid-template-columns: 1fr; }
+      .pipe-grid { grid-template-columns: 1fr; gap: 10px; }
+      .pipe-arrow { transform: rotate(90deg); height: 22px; }
       .nav-links { gap: 14px; }
     }
   </style>
@@ -540,6 +674,7 @@
         <span class="brand-jp">見る</span>
       </a>
       <div class="nav-links">
+        <a href="#how-it-works">How It Works</a>
         <a href="#benchmarks">Benchmarks</a>
         <a href="#compare">Compare</a>
         <a href="#security">Security</a>
@@ -595,6 +730,89 @@
       </div>
     </div>
   </header>
+
+  <section id="how-it-works">
+    <div class="container">
+      <div class="section-eyebrow">Under The Hood</div>
+      <h2>How Miru Verifies You in 3 Parallel Steps</h2>
+      <p class="section-desc">
+        One neural network isn't enough on a standard RGB webcam: identity models don't detect spoofs, and a tight face-only anti-spoof crop can't see a phone bezel or paper edge. Miru splits the job across <strong>6 specialized ONNX models</strong> running locally in parallel.
+      </p>
+
+      <div class="pipeline-wrap">
+        <div class="pipe-grid">
+          <!-- Step 1 -->
+          <div class="pipe-node">
+            <div class="pipe-step">Step 1 · Detect</div>
+            <div class="pipe-title">Find &amp; Align Face</div>
+            <div class="pipe-sub">
+              <strong>SCRFD-2.5G</strong> (3.2 MB)<br/>
+              Reads a frame from your USB-pinned webcam (blocking virtual cameras), finds your face box &amp; 5 keypoints, and straightens it.
+            </div>
+          </div>
+
+          <div class="pipe-arrow" aria-hidden="true">&rarr;</div>
+
+          <!-- Step 2 & 3 Parallel -->
+          <div class="pipe-parallel">
+            <div class="pipe-node">
+              <div class="pipe-step">Step 2 · Identity ("Is this you?")</div>
+              <div class="pipe-title">ArcFace w600k_r50 <span style="font-weight: 500; color: var(--muted); font-size: 0.84rem;">(167 MB)</span></div>
+              <div class="pipe-sub">
+                Converts your face into a 512-number vector and compares it against your encrypted multi-angle centroid (<code>&ge; 0.42</code> — verified &le; 1 in 50,000 wrong-person rate).
+              </div>
+            </div>
+
+            <div class="pipe-node">
+              <div class="pipe-step">Step 3 · Anti-Spoofing ("Is this a real live person?")</div>
+              <div class="pipe-title">4-Model Logit Fusion Ensemble <span style="font-weight: 500; color: var(--muted); font-size: 0.84rem;">(runs in parallel with Step 2)</span></div>
+              <div class="pipe-subgrid">
+                <div class="mini-model">
+                  <div class="mm-name"><span>ViT-Base</span><span class="mm-crop">1.2&times; crop</span></div>
+                  <div class="mm-role">Vision Transformer (<a href="https://arxiv.org/abs/2010.11929" target="_blank" rel="noopener">arXiv</a>): global skin texture &amp; 3D masks (99.6% blocked).</div>
+                </div>
+                <div class="mini-model">
+                  <div class="mm-name"><span>MobileViTv2</span><span class="mm-crop">1.2&times; crop</span></div>
+                  <div class="mm-role">Hybrid CNN+ViT (19 MB): strongest specialist at spotting phone &amp; tablet screen replays.</div>
+                </div>
+                <div class="mini-model">
+                  <div class="mm-name"><span>MiniFASNetV2</span><span class="mm-crop">2.7&times; wide</span></div>
+                  <div class="mm-role">Fast CNN (1.7 MB, 1.3 ms): zooms out to catch phone bezels &amp; printed photo edges.</div>
+                </div>
+                <div class="mini-model">
+                  <div class="mm-name"><span>MiniFASNetV1SE</span><span class="mm-crop">4.0&times; full</span></div>
+                  <div class="mm-role">Fast CNN (1.7 MB, 1.3 ms): sees hands holding a screen, paper borders &amp; flat lighting.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pipe-arrow" aria-hidden="true">&rarr;</div>
+
+          <!-- Decision -->
+          <div class="pipe-node accent-node">
+            <div class="pipe-step">Decision</div>
+            <div class="pipe-title">2-Frame Quorum</div>
+            <div class="pipe-sub">
+              Both <strong>Identity</strong> and <strong>4-Model Liveness</strong> must pass on 2 consecutive frames to unlock.<br/><br/>
+              Camera closes &amp; LED turns off in <strong>~130 ms</strong>.
+            </div>
+          </div>
+        </div>
+
+        <div class="pipe-why">
+          <div class="why-pill">
+            <strong>Why not ViT-Base alone?</strong>
+            On laptop webcams (LCC-FASD), ViT-Base's tight <code>1.2&times;</code> crop alone let <strong>24.4%</strong> of video replays slip through and falsely rejected <strong>22.9%</strong> of real users.
+          </div>
+          <div class="why-pill good">
+            <strong>With the 3 tiny wide-context helpers (+22 MB total):</strong>
+            Video replays drop to <strong>17.0%</strong> (passing Class 2 &lt;20%), false rejects drop nearly in half to <strong>12.4%</strong>, and 3D masks stay at <strong>0.4%</strong>—with negligible extra latency.
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <section id="benchmarks">
     <div class="container">
