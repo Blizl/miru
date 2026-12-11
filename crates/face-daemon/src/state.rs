@@ -95,6 +95,23 @@ pub struct DaemonState {
     pub next_challenge_id: AtomicU64,
 }
 
+/// Returns `true` when the kernel ACPI lid switch explicitly reports `closed`.
+/// Returns `false` on desktops (no `/proc/acpi/button/lid`) or when the lid is open.
+pub fn is_lid_closed() -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc/acpi/button/lid") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let state_path = entry.path().join("state");
+        if let Ok(content) = std::fs::read_to_string(&state_path)
+            && content.to_ascii_lowercase().contains("closed")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl DaemonState {
     pub fn new(config_path: PathBuf, config: FaceConfig, engine: InferenceEngine) -> Arc<Self> {
         Arc::new(Self {
@@ -440,6 +457,9 @@ impl DaemonState {
     pub async fn try_prewarm(&self) -> Result<u64, &'static str> {
         if !self.is_locked() {
             return Err("session_unlocked");
+        }
+        if is_lid_closed() {
+            return Err("lid_closed");
         }
         let env = self.env();
         if !env.config.prewarm.enabled {

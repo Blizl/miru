@@ -78,6 +78,7 @@ Item {
   property string passwordPamText: ""
   property string faceState: "hidden"
   property string faceDetail: ""
+  property string pendingFaceDetail: ""
   property bool faceScanStarting: false
   property bool facePasswordPrompt: false
   property bool faceUnlockPending: false
@@ -314,6 +315,20 @@ Item {
     })
   }
 
+  function setFaceDetailDebounced(nextDetail) {
+    var d = String(nextDetail || "")
+    if (d !== "eyes_closed" && d !== "look_at_screen") {
+      faceDetailDelayTimer.stop()
+      pendingFaceDetail = ""
+      faceDetail = ""
+      return
+    }
+    if (faceDetail === d) return
+    if (pendingFaceDetail === d && faceDetailDelayTimer.running) return
+    pendingFaceDetail = d
+    faceDetailDelayTimer.restart()
+  }
+
   function handleFaceUiLine(rawLine) {
     var msg = FaceUnlockModel.parseUiEvent(rawLine)
     if (!msg) return
@@ -322,12 +337,12 @@ Item {
         var nextDetail = msg.detail ? String(msg.detail) : ""
         if (lockRequested && passwordPam.active && !passwordPam.responseRequired && pendingPassword.length === 0) {
           beginFaceScan()
-          faceDetail = nextDetail
+          setFaceDetailDebounced(nextDetail)
         } else if (faceState === "scanning") {
-          faceDetail = nextDetail
+          setFaceDetailDebounced(nextDetail)
         }
       } else if (msg.state === "idle" || msg.state === "unlocked" || msg.state === "failed") {
-        faceDetail = ""
+        setFaceDetailDebounced("")
         activeFlashChallenge = null
       }
     } else if (msg.event === "flash_challenge") {
@@ -351,7 +366,7 @@ Item {
     if (wasScanning && pendingPassword.length === 0) faceLastFailureAtMs = Date.now()
     if (faceState !== "scanning") return
     faceState = "failure"
-    faceDetail = ""
+    setFaceDetailDebounced("")
     faceHideTimer.restart()
   }
 
@@ -370,7 +385,7 @@ Item {
 
   function showFaceSuccess() {
     faceState = "success"
-    faceDetail = ""
+    setFaceDetailDebounced("")
     faceHideTimer.stop()
     faceUnlockTimer.restart()
   }
@@ -379,7 +394,7 @@ Item {
     faceScanStartDelayTimer.stop()
     faceScanStarting = false
     faceState = "hidden"
-    faceDetail = ""
+    setFaceDetailDebounced("")
     facePasswordPrompt = false
     faceUnlockPending = false
     faceAutoStartArmed = false
@@ -1040,6 +1055,17 @@ Item {
       if (root.lockRequested && root.faceUnlockAvailable && passwordPam.active
           && !passwordPam.responseRequired && root.pendingPassword.length === 0 && root.faceState !== "scanning") {
         root.beginFaceScan()
+      }
+    }
+  }
+
+  Timer {
+    id: faceDetailDelayTimer
+    interval: 550
+    repeat: false
+    onTriggered: {
+      if (root.faceState === "scanning" && root.pendingFaceDetail.length > 0) {
+        root.faceDetail = root.pendingFaceDetail
       }
     }
   }

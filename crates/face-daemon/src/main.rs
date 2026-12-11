@@ -631,6 +631,21 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
     }
 
     // Respect per-user pause toggle before touching camera
+    if state::is_lid_closed() {
+        info!(user = %payload.user, "skipping authentication while laptop lid is closed");
+        let resp = auth_fail_json(
+            "lid_closed",
+            &payload.user,
+            None,
+            None,
+            None,
+            t_start.elapsed().as_millis() as u64,
+            Some("laptop lid is closed".to_string()),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
     if state.is_user_paused(&payload.user) {
         info!(user = %payload.user, "face unlock paused for user; skipping camera");
         let resp = auth_fail_json(
@@ -1451,7 +1466,7 @@ async fn handle_ui_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "prewarm" => {
                 let payload: PrewarmPayload = serde_json::from_value(req.payload)
                     .unwrap_or(PrewarmPayload { reason: None });
-                if state.is_camera_idle() {
+                if state.is_camera_idle() && !state::is_lid_closed() {
                     info!(reason = ?payload.reason, "ui.sock prewarm requested");
                 }
                 match state.try_prewarm().await {
