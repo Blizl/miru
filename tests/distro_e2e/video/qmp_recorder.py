@@ -203,8 +203,14 @@ def cmd_encode(args: argparse.Namespace) -> int:
         str(frames_dir / "frame_%05d.ppm"),
         "-vf",
         vf,
+        "-r",
+        "30",
         "-c:v",
         "libx264",
+        "-profile:v",
+        "high",
+        "-level:v",
+        "4.1",
         "-preset",
         "medium",
         "-crf",
@@ -227,8 +233,14 @@ def cmd_encode(args: argparse.Namespace) -> int:
             str(frames_dir / "frame_%05d.ppm"),
             "-vf",
             "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black",
+            "-r",
+            "30",
             "-c:v",
             "libx264",
+            "-profile:v",
+            "high",
+            "-level:v",
+            "4.1",
             "-preset",
             "medium",
             "-crf",
@@ -243,20 +255,20 @@ def cmd_encode(args: argparse.Namespace) -> int:
         if res2.returncode != 0:
             raise RuntimeError(f"ffmpeg failed:\n{res.stderr}\n{res2.stderr}")
 
-    # Extract 4 verification keyframes (start, locked-early, locked-late, unlocked)
+    # Extract 4 verification keyframes directly from the FINAL encoded MP4 (including any title badge)
     if args.keyframes_dir:
         kf_dir = pathlib.Path(args.keyframes_dir).resolve()
         kf_dir.mkdir(parents=True, exist_ok=True)
-        n = len(frames)
+        total_sec = len(frames) / max(1.0, float(args.fps))
         picks = [
-            ("01_start.png", min(n - 1, max(0, int(n * 0.08)))),
-            ("02_locked.png", min(n - 1, max(0, int(n * 0.35)))),
-            ("03_unlocking.png", min(n - 1, max(0, int(n * 0.60)))),
-            ("04_unlocked.png", min(n - 1, max(0, int(n * 0.92)))),
+            ("01_lockscreen.png", max(0.0, total_sec * 0.12)),
+            ("02_verifying.png", max(0.0, total_sec * 0.28)),
+            ("03_homescreen.png", max(0.0, total_sec * 0.52)),
+            ("04_auth_logs.png", max(0.0, total_sec * 0.88)),
         ]
-        for label, idx in picks:
+        for label, ts in picks:
             subprocess.run(
-                ["ffmpeg", "-y", "-i", str(frames[idx]), str(kf_dir / label)],
+                ["ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", str(out_mp4), "-frames:v", "1", str(kf_dir / label)],
                 capture_output=True,
                 check=False,
             )

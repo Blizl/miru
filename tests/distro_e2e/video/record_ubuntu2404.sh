@@ -136,10 +136,10 @@ ssh "${SSH_OPTS[@]}" root@127.0.0.1 "cloud-init status --wait >/dev/null 2>&1 ||
 log "Copying Miru v0.1.1 packages, 7 ONNX models, and test-camera fixtures into VM..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mkdir -p /tmp/stage/dist /tmp/stage/models /tmp/stage/fixtures"
 scp "${SCP_OPTS[@]}" \
-  /repo/dist/miru_0.1.1-1_amd64.deb \
-  /repo/dist/miru_0.1.1-1_amd64.deb.sha256 \
-  /repo/dist/miru-enroll_0.1.1-1_amd64.deb \
-  /repo/dist/miru-enroll_0.1.1-1_amd64.deb.sha256 \
+  /repo/dist/miru_0.1.2-1_amd64.deb \
+  /repo/dist/miru_0.1.2-1_amd64.deb.sha256 \
+  /repo/dist/miru-enroll_0.1.2-1_amd64.deb \
+  /repo/dist/miru-enroll_0.1.2-1_amd64.deb.sha256 \
   /repo/dist/install-miru.sh \
   /repo/dist/SHA256SUMS.txt \
   root@127.0.0.1:/tmp/stage/dist/ >/dev/null
@@ -155,11 +155,11 @@ export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  gdm3 gnome-shell gnome-session ubuntu-session gnome-terminal \
+  gdm3 gnome-shell gnome-session ubuntu-session gnome-shell-extension-ubuntu-dock gnome-terminal \
   yaru-theme-gnome-shell yaru-theme-gtk yaru-theme-icon ubuntu-wallpapers-noble \
   fonts-ubuntu fonts-dejavu-core dbus-x11 xserver-xorg-core xserver-xorg-video-fbdev \
   xserver-xorg-input-libinput x11-xserver-utils mesa-utils libgl1-mesa-dri \
-  libnotify-bin
+  nautilus gnome-settings-daemon
 
 # Configure GDM3 auto-login on Xorg (reliable software-rendering 1280x720)
 cat > /etc/gdm3/custom.conf <<'EOF'
@@ -231,36 +231,26 @@ grep -q "pam_miru.so" /etc/pam.d/gdm-password
 miru enroll --user miru --captures 5
 ln -sfn /var/lib/miru/e2e_fixtures/sequences/bonafide /var/lib/miru/e2e_fixtures/active_seq
 
-# Disable idle blanking / lock delay and set a clean autostart terminal showing miru status
-mkdir -p /home/miru/.config/autostart /home/miru/.config
-cat > /home/miru/.config/gnome-initial-setup-done <<'EOF'
-yes
-EOF
-
-cat > /home/miru/demo_terminal.sh <<'EOF'
+# Clean homescreen (skip initial setup; proof terminal opens AFTER unlock)
+mkdir -p /home/miru/.config
+echo "yes" > /home/miru/.config/gnome-initial-setup-done
+cat > /home/miru/show_auth_log.sh <<'EOF'
 #!/usr/bin/env bash
 clear
 echo "=============================================================="
-echo "  MIRU v0.1.1 — LIVE FACE UNLOCK E2E (Ubuntu 24.04 GNOME)"
+echo "  MIRU v0.1.2 — AUTHENTICATED (Ubuntu 24.04 LTS GNOME)"
 echo "=============================================================="
 echo ""
 grep PRETTY_NAME /etc/os-release
 echo ""
 miru status
 echo ""
-echo "Watching live mirud auth decisions:"
+echo "mirud authentication log:"
 echo "--------------------------------------------------------------"
-journalctl -u mirud -f -n 0 -o cat | grep --line-buffered -E "authentication|unlocked|verdict|allow|deny|pam|scan|attention"
+journalctl -u mirud -n 10 --no-pager -o cat | grep -E "authentication unlocked|verdict|pam" || journalctl -u mirud -n 5 --no-pager -o cat
+sleep 60
 EOF
-chmod +x /home/miru/demo_terminal.sh
-
-cat > /home/miru/.config/autostart/miru-demo-term.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Miru Demo Status
-Exec=gnome-terminal --geometry=88x24+120+90 -- /home/miru/demo_terminal.sh
-X-GNOME-Autostart-enabled=true
-EOF
+chmod +x /home/miru/show_auth_log.sh
 chown -R miru:miru /home/miru
 
 # Start graphical target (GDM3 -> auto-login miru)
@@ -272,7 +262,7 @@ GUEST_EOF
 log "Waiting for Ubuntu GNOME desktop session (auto-login miru)..."
 SESSION_ID=""
 for _ in $(seq 1 60); do
-  SESSION_ID="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl list-sessions --no-legend | awk '\$3==\"miru\" {print \$1; exit}'" 2>/dev/null || true)"
+  SESSION_ID="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl list-sessions --no-legend | awk '\$3==\"miru\" && \$4==\"seat0\" {print \$1; exit}'" 2>/dev/null || true)"
   if [[ -n "$SESSION_ID" ]]; then
     SHELL_UP="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "pgrep -u miru -x gnome-shell >/dev/null && echo yes || echo no" 2>/dev/null || true)"
     if [[ "$SHELL_UP" == "yes" ]]; then
@@ -282,48 +272,57 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [[ -n "$SESSION_ID" ]] || fail "GNOME session for miru did not start"
-log "GNOME session ${SESSION_ID} active! Waiting 6s for desktop & terminal to finish painting..."
+log "GNOME session ${SESSION_ID} active! Applying Noble wallpaper, dock & clean homescreen..."
 sleep 6
 
-# Set 1280x720 and disable screen dim/blanking in the live session
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'CONF_EOF'
 MIRU_UID="$(id -u miru)"
 export XDG_RUNTIME_DIR="/run/user/${MIRU_UID}"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${MIRU_UID}/bus"
-export DISPLAY=:0
 su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS xrandr --output Virtual-1 --mode 1280x720 2>/dev/null || true"
 su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.session idle-delay 0 || true"
 su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.screensaver idle-activation-enabled false || true"
 su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.settings-daemon.plugins.power idle-dim false || true"
+WP="$(find /usr/share/backgrounds -maxdepth 2 -type f \( -iname '*noble*numbat*' -o -iname '*warty-final-ubuntu*' -o -iname '*.png' -o -iname '*.jpg' \) 2>/dev/null | head -n1 || true)"
+if [[ -n "$WP" ]]; then
+  su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.background picture-uri 'file://${WP}' || true"
+  su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.background picture-uri-dark 'file://${WP}' || true"
+fi
+su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gnome-extensions enable ubuntu-dock@ubuntu.com 2>/dev/null || true"
 CONF_EOF
 sleep 2
 
-# 7. Record the real graphical Lock -> Face Unlock sequence!
-log "Starting QMP framebuffer recording (10 FPS)..."
-python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 40 --pid-file /work/rec.pid &
-REC_PID=$!
+# Close GNOME Activities overview so unlocking reveals the clean Ubuntu homescreen directly
+python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys esc
+sleep 1
 
-# Hold 2.5s showing unlocked Ubuntu desktop + miru status terminal
-sleep 2.5
+SESSION_ID="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl list-sessions --no-legend | awk '\$3==\"miru\" && \$4==\"seat0\" {print \$1; exit}'")"
+[[ -n "$SESSION_ID" ]] || fail "Lost seat0 GNOME session"
 
-# Record timestamp before lock so we can verify fresh mirud allow verdict
-LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
-
-# Lock the real GNOME session!
-log "Locking real Ubuntu GNOME session (${SESSION_ID})..."
+# Lock BEFORE recording so video starts cleanly on the lit GNOME lock screen (no black curtain frames!)
+log "Locking real Ubuntu GNOME session (${SESSION_ID}) before recording..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl lock-session ${SESSION_ID}"
-
-# Wait until LockedHint=yes
 for _ in $(seq 1 20); do
   LH="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl show-session ${SESSION_ID} -p LockedHint --value")"
   [[ "$LH" == "yes" ]] && break
   sleep 0.25
 done
-log "Confirmed session locked (LockedHint=yes). Holding 2.5s on lock screen..."
-sleep 2.5
+sleep 1.2
+# Gently nudge lock curtain (Shift) so the clock lock screen is lit before Frame 1
+python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys shift
+sleep 0.6
 
-# Trigger GNOME lock screen unlock prompt via QMP Space key (NO password typed!)
-log "Sending Space key via QMP to wake GNOME lock screen and trigger pam_miru.so..."
+# 7. Record: Lock Screen -> Miru Face Verify -> Clean Ubuntu Homescreen!
+log "Starting QMP framebuffer recording (10 FPS)..."
+python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 35 --pid-file /work/rec.pid &
+REC_PID=$!
+
+# Hold 2.0s on the real Ubuntu GNOME lock screen
+sleep 2.0
+LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
+
+# Trigger GNOME lock screen unlock via QMP Space (NO password typed!)
+log "Sending Space key via QMP to wake lock screen and trigger pam_miru.so..."
 python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys spc
 
 UNLOCKED="no"
@@ -334,16 +333,22 @@ for i in $(seq 1 30); do
     log "UNLOCKED via Miru face auth in ~$((i * 500))ms (LockedHint=no)!"
     break
   fi
-  # If GNOME needs a second Return/click to start password auth after raising curtain:
   if [[ "$i" -eq 6 ]]; then
-    log "Sending Return key to initiate PAM conversation..."
     python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys ret
   fi
   sleep 0.5
 done
 
-# Hold 3.5s on the unlocked desktop so viewer clearly sees we're back on desktop
-sleep 3.5
+# Act 2b: Hold 2.5s showing the clean unobstructed Ubuntu 24.04 homescreen!
+sleep 2.5
+
+# Act 3: Pop up terminal at the end showcasing miru status + live authentication logs!
+log "Opening proof terminal showing mirud authentication logs..."
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'TERM_EOF'
+MIRU_UID="$(id -u miru)"
+su -s /bin/bash miru -c "nohup env XDG_RUNTIME_DIR=/run/user/${MIRU_UID} DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MIRU_UID}/bus gnome-terminal --geometry=88x22+120+110 -- /home/miru/show_auth_log.sh >/dev/null 2>&1 &"
+TERM_EOF
+sleep 4.0
 
 # Stop recording cleanly
 kill "$REC_PID" 2>/dev/null || true
@@ -372,14 +377,15 @@ podman run --rm \
   /work/run_in_container.sh
 
 # Encode captured frames on host with ffmpeg + extract 4 verification keyframes
-log "Encoding $OUT_DIR/ubuntu2404-unlock.mp4..."
+mkdir -p "$OUT_DIR/public"
+log "Encoding $OUT_DIR/public/miru-e2e-ubuntu-24.04-gnome.mp4..."
 python3 "$SCRIPT_DIR/qmp_recorder.py" encode \
   --frames-dir "$WORK_DIR/frames" \
   --fps 10 \
-  --out "$OUT_DIR/ubuntu2404-unlock.mp4" \
-  --title "Ubuntu 24.04 LTS  |  GNOME (gdm-password)  |  Miru v0.1.1 Face Unlock E2E" \
+  --out "$OUT_DIR/public/miru-e2e-ubuntu-24.04-gnome.mp4" \
+  --title "Ubuntu 24.04 LTS  |  GNOME (gdm-password)  |  Miru Face Unlock" \
   --keyframes-dir "$KF_DIR"
 
-ls -lh "$OUT_DIR/ubuntu2404-unlock.mp4" "$KF_DIR/"
+ls -lh "$OUT_DIR/public/miru-e2e-ubuntu-24.04-gnome.mp4" "$KF_DIR/"
 df -h / /tmp
-log "Done! Video saved to $OUT_DIR/ubuntu2404-unlock.mp4"
+log "Done! Video saved to $OUT_DIR/public/miru-e2e-ubuntu-24.04-gnome.mp4"

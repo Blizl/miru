@@ -137,8 +137,8 @@ ssh "${SSH_OPTS[@]}" root@127.0.0.1 "cloud-init status --wait >/dev/null 2>&1 ||
 log "Copying Miru v0.1.1 RPMs, 7 ONNX models, and fixtures into VM..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mkdir -p /tmp/stage/dist /tmp/stage/models /tmp/stage/fixtures"
 scp "${SCP_OPTS[@]}" \
-  /repo/dist/miru-0.1.1-1.x86_64.rpm /repo/dist/miru-0.1.1-1.x86_64.rpm.sha256 \
-  /repo/dist/miru-enroll-0.1.1-1.x86_64.rpm /repo/dist/miru-enroll-0.1.1-1.x86_64.rpm.sha256 \
+  /repo/dist/miru-0.1.2-1.x86_64.rpm /repo/dist/miru-0.1.2-1.x86_64.rpm.sha256 \
+  /repo/dist/miru-enroll-0.1.2-1.x86_64.rpm /repo/dist/miru-enroll-0.1.2-1.x86_64.rpm.sha256 \
   /repo/dist/install-miru.sh /repo/dist/SHA256SUMS.txt \
   root@127.0.0.1:/tmp/stage/dist/ >/dev/null
 scp "${SCP_OPTS[@]}" /repo/benchmarks/assets/models/*.onnx root@127.0.0.1:/tmp/stage/models/ >/dev/null
@@ -221,14 +221,13 @@ miru enroll --user miru --captures 5
 ln -sfn /var/lib/miru/e2e_fixtures/sequences/bonafide /var/lib/miru/e2e_fixtures/active_seq
 restorecon -Rv /var/lib/miru >/dev/null
 
-mkdir -p /home/miru/.config/autostart /home/miru/.config
+mkdir -p /home/miru/.config
 echo "yes" > /home/miru/.config/gnome-initial-setup-done
-
-cat > /home/miru/demo_terminal.sh <<'EOF'
+cat > /home/miru/show_auth_log.sh <<'EOF'
 #!/usr/bin/env bash
 clear
 echo "=============================================================="
-echo "  MIRU v0.1.1 — LIVE FACE UNLOCK E2E (Fedora 43 Workstation)"
+echo "  MIRU v0.1.2 — AUTHENTICATED (Fedora 43 Workstation)"
 echo "=============================================================="
 echo ""
 cat /etc/fedora-release
@@ -237,19 +236,12 @@ echo "authselect: $(authselect current --raw)"
 echo ""
 miru status
 echo ""
-echo "Watching live mirud auth decisions:"
+echo "mirud authentication log:"
 echo "--------------------------------------------------------------"
-journalctl -u mirud -f -n 0 -o cat | grep --line-buffered -E "authentication|unlocked|verdict|allow|deny|pam|scan|attention"
+journalctl -u mirud -n 10 --no-pager -o cat | grep -E "authentication unlocked|verdict|pam" || journalctl -u mirud -n 5 --no-pager -o cat
+sleep 60
 EOF
-chmod +x /home/miru/demo_terminal.sh
-
-cat > /home/miru/.config/autostart/miru-demo-term.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Miru Demo Status
-Exec=ptyxis -- /home/miru/demo_terminal.sh
-X-GNOME-Autostart-enabled=true
-EOF
+chmod +x /home/miru/show_auth_log.sh
 chown -R miru:miru /home/miru
 
 systemctl set-default graphical.target
@@ -267,8 +259,8 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [[ -n "$SESSION_ID" ]] || fail "Fedora GNOME session did not start"
-log "Fedora GNOME session ${SESSION_ID} active! Settling 7s..."
-sleep 7
+log "Fedora GNOME session ${SESSION_ID} active! Applying Fedora 43 wallpaper & settling 6s..."
+sleep 6
 
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'CONF_EOF'
 MIRU_UID="$(id -u miru)"
@@ -276,10 +268,15 @@ export XDG_RUNTIME_DIR="/run/user/${MIRU_UID}"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${MIRU_UID}/bus"
 su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.session idle-delay 0 || true"
 su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.screensaver idle-activation-enabled false || true"
+WP="$(find /usr/share/backgrounds/f43 /usr/share/backgrounds/fedora-workstation /usr/share/backgrounds -type f \( -iname '*.jxl' -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.webp' \) 2>/dev/null | head -n1 || true)"
+if [[ -n "$WP" ]]; then
+  su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.background picture-uri 'file://${WP}' || true"
+  su -s /bin/bash miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.background picture-uri-dark 'file://${WP}' || true"
+fi
 CONF_EOF
-sleep 1
+sleep 2
 
-# Close GNOME Activities overview if open
+# Close GNOME Activities overview so unlocking reveals the clean Fedora 43 homescreen
 python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys esc
 sleep 1
 
@@ -289,23 +286,23 @@ SESSION_ID="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl list-sessions --no-l
 TS_DATE="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "LC_ALL=C date '+%m/%d/%Y'")"
 TS_TIME="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "LC_ALL=C date '+%H:%M:%S'")"
 
-log "Starting QMP recording (10 FPS)..."
-python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 40 --pid-file /work/rec.pid &
-REC_PID=$!
-
-sleep 2.5
-LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
-log "Locking Fedora 43 GNOME session (${SESSION_ID})..."
+# Lock BEFORE recording so video starts cleanly on the lit Fedora 43 GNOME lock screen
+log "Locking Fedora 43 GNOME session (${SESSION_ID}) before recording..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl lock-session ${SESSION_ID}"
-
 for _ in $(seq 1 20); do
   [[ "$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl show-session ${SESSION_ID} -p LockedHint --value")" == "yes" ]] && break
   sleep 0.25
 done
-sleep 0.5
+sleep 1.2
 python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys shift
-log "Locked! Holding 2.0s..."
+sleep 0.6
+
+log "Starting QMP recording (10 FPS)..."
+python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 40 --pid-file /work/rec.pid &
+REC_PID=$!
+
 sleep 2.0
+LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
 
 log "Sending Space key via QMP to wake Fedora GNOME lock screen (pam_miru.so under SELinux Enforcing)..."
 python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys spc
@@ -321,7 +318,17 @@ for i in $(seq 1 30); do
   sleep 0.5
 done
 
-sleep 3.5
+# Act 2b: Hold 2.5s showing the clean unobstructed Fedora 43 homescreen!
+sleep 2.5
+
+# Act 3: Pop up Ptyxis terminal at the end showing SELinux Enforcing + miru status + mirud auth log!
+log "Opening proof Ptyxis terminal showing SELinux + mirud authentication logs..."
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'TERM_EOF'
+MIRU_UID="$(id -u miru)"
+WL_SOCK="$(ls /run/user/${MIRU_UID}/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 | xargs -r basename || echo wayland-0)"
+su -s /bin/bash miru -c "nohup env XDG_RUNTIME_DIR=/run/user/${MIRU_UID} WAYLAND_DISPLAY=${WL_SOCK} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MIRU_UID}/bus ptyxis -- /home/miru/show_auth_log.sh >/dev/null 2>&1 &"
+TERM_EOF
+sleep 4.5
 kill "$REC_PID" 2>/dev/null || true
 wait "$REC_PID" 2>/dev/null || true
 
@@ -340,11 +347,12 @@ podman run --rm --device /dev/kvm --network=host \
   -v "$REPO_ROOT:/repo:ro" -v "$SHARED_DIR:/shared:ro" -v "$WORK_DIR:/work:rw" \
   "$HOST_IMAGE" /work/run_in_container.sh
 
+mkdir -p "$OUT_DIR/public"
 python3 "$SCRIPT_DIR/qmp_recorder.py" encode \
   --frames-dir "$WORK_DIR/frames" --fps 10 \
-  --out "$OUT_DIR/fedora43-unlock.mp4" \
-  --title "Fedora 43 Workstation  |  GNOME + SELinux Enforcing (authselect)  |  Miru v0.1.1" \
+  --out "$OUT_DIR/public/miru-e2e-fedora-43-gnome-selinux.mp4" \
+  --title "Fedora 43 Workstation  |  GNOME + SELinux Enforcing  |  Miru Face Unlock" \
   --keyframes-dir "$KF_DIR"
 
-ls -lh "$OUT_DIR/fedora43-unlock.mp4" "$KF_DIR/"
+ls -lh "$OUT_DIR/public/miru-e2e-fedora-43-gnome-selinux.mp4" "$KF_DIR/"
 df -h / /tmp

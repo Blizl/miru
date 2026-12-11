@@ -118,7 +118,7 @@ ssh "${SSH_OPTS[@]}" root@127.0.0.1 "cloud-init status --wait >/dev/null 2>&1 ||
 log "Copying Miru v0.1.1 Arch package, 7 ONNX models, and fixtures into VM..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mkdir -p /tmp/stage/dist /tmp/stage/models /tmp/stage/fixtures"
 scp "${SCP_OPTS[@]}" \
-  /repo/dist/miru-bin-0.1.1-1-x86_64.pkg.tar.zst /repo/dist/miru-bin-0.1.1-1-x86_64.pkg.tar.zst.sha256 \
+  /repo/dist/miru-bin-0.1.2-1-x86_64.pkg.tar.zst /repo/dist/miru-bin-0.1.2-1-x86_64.pkg.tar.zst.sha256 \
   /repo/dist/install-miru.sh /repo/dist/SHA256SUMS.txt \
   root@127.0.0.1:/tmp/stage/dist/ >/dev/null
 scp "${SCP_OPTS[@]}" /repo/benchmarks/assets/models/*.onnx root@127.0.0.1:/tmp/stage/models/ >/dev/null
@@ -219,38 +219,31 @@ grep -q "pam_miru.so" /etc/pam.d/kde
 miru enroll --user miru --captures 5
 ln -sfn /var/lib/miru/e2e_fixtures/sequences/bonafide /var/lib/miru/e2e_fixtures/active_seq
 
-# Disable KDE idle screen blanking/locking & autostart Konsole with live miru status
-mkdir -p /home/miru/.config/autostart
+# Disable KDE idle screen blanking/locking (clean homescreen; proof terminal opens AFTER unlock)
+mkdir -p /home/miru/.config
 cat > /home/miru/.config/kscreenlockerrc <<'EOF'
 [Daemon]
 Autolock=false
 LockOnResume=false
 EOF
 
-cat > /home/miru/demo_terminal.sh <<'EOF'
+cat > /home/miru/show_auth_log.sh <<'EOF'
 #!/usr/bin/env bash
 clear
 echo "=============================================================="
-echo "  MIRU v0.1.1 — LIVE FACE UNLOCK E2E (CachyOS KDE Plasma)"
+echo "  MIRU v0.1.2 — AUTHENTICATED (CachyOS KDE Plasma 6)"
 echo "=============================================================="
 echo ""
-echo "Distro: CachyOS / Arch Linux — KDE Plasma (sddm + kscreenlocker)"
+echo "Distro: CachyOS / Arch Linux — KDE Plasma 6 (sddm + kscreenlocker)"
 echo ""
 miru status
 echo ""
-echo "Watching live mirud auth decisions:"
+echo "mirud authentication log:"
 echo "--------------------------------------------------------------"
-journalctl -u mirud -f -n 0 -o cat | grep --line-buffered -E "authentication|unlocked|verdict|allow|deny|pam|scan|attention"
+journalctl -u mirud -n 10 --no-pager -o cat | grep -E "authentication unlocked|verdict|pam" || journalctl -u mirud -n 5 --no-pager -o cat
+sleep 60
 EOF
-chmod +x /home/miru/demo_terminal.sh
-
-cat > /home/miru/.config/autostart/miru-demo-term.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Miru Demo Status
-Exec=konsole -e /home/miru/demo_terminal.sh
-X-GNOME-Autostart-enabled=true
-EOF
+chmod +x /home/miru/show_auth_log.sh
 chown -R miru:miru /home/miru
 
 systemctl set-default graphical.target
@@ -274,23 +267,23 @@ sleep 7
 SESSION_ID="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl list-sessions --no-legend | awk '\$3==\"miru\" && \$4==\"seat0\" {print \$1; exit}'")"
 [[ -n "$SESSION_ID" ]] || fail "Lost seat0 Plasma session"
 
-log "Starting QMP recording (10 FPS)..."
-python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 45 --pid-file /work/rec.pid &
-REC_PID=$!
-
-sleep 2.5
-LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
-log "Locking real CachyOS KDE Plasma session (${SESSION_ID})..."
+# Lock BEFORE recording so video opens cleanly on the KDE Plasma 6 lock clock screen
+log "Locking real CachyOS KDE Plasma session (${SESSION_ID}) before recording..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl lock-session ${SESSION_ID}"
 
-# Wait until kscreenlocker_greet is running
 for _ in $(seq 1 25); do
   GREET="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "pgrep -u miru -f kscreenlocker_greet >/dev/null && echo yes || echo no" 2>/dev/null || true)"
   [[ "$GREET" == "yes" ]] && break
   sleep 0.25
 done
-log "kscreenlocker_greet active! Holding 2.5s on KDE lock screen..."
-sleep 2.5
+sleep 0.8
+
+log "Starting QMP recording (10 FPS)..."
+python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 40 --pid-file /work/rec.pid &
+REC_PID=$!
+
+sleep 2.0
+LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
 
 # Trigger KDE kscreenlocker PAM auth via QMP Return key (NO password typed!)
 log "Sending Return key via QMP to wake kscreenlocker and trigger pam_miru.so (/etc/pam.d/kde)..."
@@ -305,7 +298,6 @@ for i in $(seq 1 30); do
     break
   fi
   if [[ "$i" -eq 6 || "$i" -eq 12 ]]; then
-    log "Sending click + Return to kscreenlocker..."
     python3 /work/qmp_recorder.py mouse-click --qmp /work/qmp-ctl.sock --x 0.5 --y 0.5
     sleep 0.25
     python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys ret
@@ -313,7 +305,21 @@ for i in $(seq 1 30); do
   sleep 0.5
 done
 
-sleep 3.5
+# Act 2b: Hold 2.5s showing the clean unobstructed KDE Plasma 6 homescreen!
+sleep 2.5
+
+# Act 3: Pop up Konsole at the end showcasing miru status + mirud authentication log!
+log "Opening proof Konsole showing mirud authentication logs..."
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'TERM_EOF'
+MIRU_UID="$(id -u miru)"
+WL_SOCK="$(ls /run/user/${MIRU_UID}/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 | xargs -r basename || true)"
+if [[ -n "$WL_SOCK" ]]; then
+  su -s /bin/bash miru -c "nohup env XDG_RUNTIME_DIR=/run/user/${MIRU_UID} WAYLAND_DISPLAY=${WL_SOCK} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MIRU_UID}/bus konsole -e /home/miru/show_auth_log.sh >/dev/null 2>&1 &"
+else
+  su -s /bin/bash miru -c "nohup env XDG_RUNTIME_DIR=/run/user/${MIRU_UID} DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MIRU_UID}/bus konsole -e /home/miru/show_auth_log.sh >/dev/null 2>&1 &"
+fi
+TERM_EOF
+sleep 4.5
 kill "$REC_PID" 2>/dev/null || true
 wait "$REC_PID" 2>/dev/null || true
 
@@ -329,11 +335,12 @@ podman run --rm --device /dev/kvm --network=host \
   -v "$REPO_ROOT:/repo:ro" -v "$SHARED_DIR:/shared:ro" -v "$WORK_DIR:/work:rw" \
   "$HOST_IMAGE" /work/run_in_container.sh
 
+mkdir -p "$OUT_DIR/public"
 python3 "$SCRIPT_DIR/qmp_recorder.py" encode \
   --frames-dir "$WORK_DIR/frames" --fps 10 \
-  --out "$OUT_DIR/cachyos-unlock.mp4" \
-  --title "CachyOS  |  KDE Plasma (sddm + kscreenlocker / kde)  |  Miru v0.1.1 Face Unlock E2E" \
+  --out "$OUT_DIR/public/miru-e2e-cachyos-kde-plasma.mp4" \
+  --title "CachyOS  |  KDE Plasma 6 (sddm + kscreenlocker)  |  Miru Face Unlock" \
   --keyframes-dir "$KF_DIR"
 
-ls -lh "$OUT_DIR/cachyos-unlock.mp4" "$KF_DIR/"
+ls -lh "$OUT_DIR/public/miru-e2e-cachyos-kde-plasma.mp4" "$KF_DIR/"
 df -h / /tmp

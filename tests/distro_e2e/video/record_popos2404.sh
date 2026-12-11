@@ -118,8 +118,8 @@ ssh "${SSH_OPTS[@]}" root@127.0.0.1 "cloud-init status --wait >/dev/null 2>&1 ||
 log "Copying Miru v0.1.1 packages, 7 ONNX models, and fixtures into VM..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mkdir -p /tmp/stage/dist /tmp/stage/models /tmp/stage/fixtures"
 scp "${SCP_OPTS[@]}" \
-  /repo/dist/miru_0.1.1-1_amd64.deb /repo/dist/miru_0.1.1-1_amd64.deb.sha256 \
-  /repo/dist/miru-enroll_0.1.1-1_amd64.deb /repo/dist/miru-enroll_0.1.1-1_amd64.deb.sha256 \
+  /repo/dist/miru_0.1.2-1_amd64.deb /repo/dist/miru_0.1.2-1_amd64.deb.sha256 \
+  /repo/dist/miru-enroll_0.1.2-1_amd64.deb /repo/dist/miru-enroll_0.1.2-1_amd64.deb.sha256 \
   /repo/dist/install-miru.sh /repo/dist/SHA256SUMS.txt \
   root@127.0.0.1:/tmp/stage/dist/ >/dev/null
 scp "${SCP_OPTS[@]}" /repo/benchmarks/assets/models/*.onnx root@127.0.0.1:/tmp/stage/models/ >/dev/null
@@ -205,35 +205,26 @@ miru enroll --user miru --captures 5
 # Start with no_face so cosmic-greeter stays visibly locked on camera until we "look at the camera"
 ln -sfn /var/lib/miru/e2e_fixtures/sequences/no_face /var/lib/miru/e2e_fixtures/active_seq
 
-# Skip cosmic-initial-setup and auto-launch terminal showing miru status on login
-mkdir -p /home/miru/.config/autostart /home/miru/.config/cosmic-initial-setup
+# Clean COSMIC homescreen (skip initial setup; proof terminal opens AFTER unlock)
+mkdir -p /home/miru/.config/cosmic-initial-setup
 touch /home/miru/.config/cosmic-initial-setup-done
-
-cat > /home/miru/demo_terminal.sh <<'EOF'
+cat > /home/miru/show_auth_log.sh <<'EOF'
 #!/usr/bin/env bash
 clear
 echo "=============================================================="
-echo "  MIRU v0.1.1 — LIVE FACE UNLOCK E2E (Pop!_OS 24.04 COSMIC)"
+echo "  MIRU v0.1.2 — AUTHENTICATED (Pop!_OS 24.04 COSMIC)"
 echo "=============================================================="
 echo ""
 echo "Desktop: Pop!_OS 24.04 — COSMIC (cosmic-greeter)"
 echo ""
 miru status
 echo ""
-echo "Live mirud auth decision:"
+echo "mirud authentication log:"
 echo "--------------------------------------------------------------"
-journalctl -u mirud -n 10 --no-pager -o cat | grep -E "authentication|unlocked|verdict|allow|deny|pam" || true
+journalctl -u mirud -n 10 --no-pager -o cat | grep -E "authentication unlocked|verdict|pam" || journalctl -u mirud -n 5 --no-pager -o cat
 sleep 60
 EOF
-chmod +x /home/miru/demo_terminal.sh
-
-cat > /home/miru/.config/autostart/miru-demo-term.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Miru Demo Status
-Exec=cosmic-term -e /home/miru/demo_terminal.sh
-X-GNOME-Autostart-enabled=true
-EOF
+chmod +x /home/miru/show_auth_log.sh
 chown -R miru:miru /home/miru
 
 # Start cosmic-greeter (uses real /etc/pam.d/cosmic-greeter!)
@@ -256,17 +247,14 @@ log "Starting QMP recording (10 FPS)..."
 python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 45 --pid-file /work/rec.pid &
 REC_PID=$!
 
-# Hold 3.0s showing the real Pop!_OS COSMIC Greeter lock/login screen
-sleep 3.0
+# Hold 2.5s showing the real Pop!_OS COSMIC Greeter lock/login screen
+sleep 2.5
 LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
 
-# Now "look at the camera" (switch to bonafide sequence) and trigger a fresh PAM session on COSMIC Greeter!
-log "Looking at camera (bonafide) & waking COSMIC Greeter PAM (pam_miru.so)..."
+# Switch to bonafide and trigger a fresh PAM session on COSMIC Greeter!
+log "Looking at camera (bonafide) & triggering COSMIC Greeter PAM (pam_miru.so)..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "ln -sfn /var/lib/miru/e2e_fixtures/sequences/bonafide /var/lib/miru/e2e_fixtures/active_seq"
-# Esc cancels the waiting pam_unix prompt back to the user card, then Return opens a fresh PAM conversation (pam_miru.so first!)
-python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys esc
-sleep 0.5
-python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys ret
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 "systemctl restart cosmic-greeter.service"
 
 UNLOCKED="no"
 for i in $(seq 1 35); do
@@ -276,21 +264,20 @@ for i in $(seq 1 35); do
     log "UNLOCKED Pop!_OS COSMIC Greeter via Miru into session ${SES} in ~$((i * 500))ms!"
     break
   fi
-  if [[ "$i" -eq 6 ]]; then
-    # Click center-screen user card / submit
-    python3 /work/qmp_recorder.py mouse-click --qmp /work/qmp-ctl.sock --x 0.5 --y 0.5
-    sleep 0.3
-    python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys ret
-  elif [[ "$i" -eq 14 ]]; then
-    # Restart cosmic-greeter PAM cycle cleanly if still on initial failed pam_unix prompt
-    log "Restarting cosmic-greeter PAM cycle with bonafide active..."
-    ssh "${SSH_OPTS[@]}" root@127.0.0.1 "systemctl restart cosmic-greeter.service"
-  fi
   sleep 0.5
 done
 
-# Hold 7s so COSMIC desktop & cosmic-term finish painting cleanly on camera
-sleep 7.0
+# Act 2b: Hold 4.5s so the clean unobstructed Pop!_OS COSMIC homescreen (top panel + wallpaper + dock) paints!
+sleep 4.5
+
+# Act 3: Pop up cosmic-term at the end showing miru status + mirud authentication log!
+log "Opening proof terminal showing mirud authentication logs..."
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'TERM_EOF'
+MIRU_UID="$(id -u miru)"
+WL_SOCK="$(ls /run/user/${MIRU_UID}/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 | xargs -r basename || echo wayland-1)"
+su -s /bin/bash miru -c "nohup env XDG_RUNTIME_DIR=/run/user/${MIRU_UID} WAYLAND_DISPLAY=${WL_SOCK} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MIRU_UID}/bus cosmic-term -e /home/miru/show_auth_log.sh >/dev/null 2>&1 &"
+TERM_EOF
+sleep 4.5
 kill "$REC_PID" 2>/dev/null || true
 wait "$REC_PID" 2>/dev/null || true
 
@@ -306,11 +293,12 @@ podman run --rm --device /dev/kvm --network=host \
   -v "$REPO_ROOT:/repo:ro" -v "$SHARED_DIR:/shared:ro" -v "$WORK_DIR:/work:rw" \
   "$HOST_IMAGE" /work/run_in_container.sh
 
+mkdir -p "$OUT_DIR/public"
 python3 "$SCRIPT_DIR/qmp_recorder.py" encode \
   --frames-dir "$WORK_DIR/frames" --fps 10 \
-  --out "$OUT_DIR/popos2404-unlock.mp4" \
-  --title "Pop!_OS 24.04  |  COSMIC (cosmic-greeter)  |  Miru v0.1.1 Face Unlock E2E" \
+  --out "$OUT_DIR/public/miru-e2e-pop-os-24.04-cosmic.mp4" \
+  --title "Pop!_OS 24.04  |  COSMIC (cosmic-greeter)  |  Miru Face Unlock" \
   --keyframes-dir "$KF_DIR"
 
-ls -lh "$OUT_DIR/popos2404-unlock.mp4" "$KF_DIR/"
+ls -lh "$OUT_DIR/public/miru-e2e-pop-os-24.04-cosmic.mp4" "$KF_DIR/"
 df -h / /tmp

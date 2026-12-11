@@ -159,7 +159,7 @@ PY
               security.sudo.wheelNeedsPassword = false;
 
               environment.systemPackages = with pkgs; [
-                gnome-console glib
+                gnome-console glib nixos-artwork.wallpapers.nineish-dark-gray
               ];
 
               virtualisation = {
@@ -245,11 +245,11 @@ ln -sfn /var/lib/miru/e2e_fixtures/sequences/bonafide /var/lib/miru/e2e_fixtures
 
 mkdir -p /home/miru/.config
 echo "yes" > /home/miru/.config/gnome-initial-setup-done
-cat > /home/miru/demo_terminal.sh <<'EOF'
+cat > /home/miru/show_auth_log.sh <<'EOF'
 #!/usr/bin/env bash
 clear
 echo "=============================================================="
-echo "  MIRU v0.1.1 — LIVE FACE UNLOCK E2E (NixOS GNOME + flake)"
+echo "  MIRU v0.1.2 — AUTHENTICATED (NixOS GNOME + flake)"
 echo "=============================================================="
 echo ""
 grep PRETTY_NAME /etc/os-release
@@ -257,11 +257,12 @@ echo "Module: services.miru.enable = true (declarative gdm-password)"
 echo ""
 miru status
 echo ""
-echo "Watching live mirud auth decisions:"
+echo "mirud authentication log:"
 echo "--------------------------------------------------------------"
-journalctl -u mirud -f -n 0 -o cat | grep --line-buffered -E "authentication|unlocked|verdict|allow|deny|pam|scan|attention"
+journalctl -u mirud -n 10 --no-pager -o cat | grep -E "authentication unlocked|verdict|pam" || journalctl -u mirud -n 5 --no-pager -o cat
+sleep 60
 EOF
-chmod +x /home/miru/demo_terminal.sh
+chmod +x /home/miru/show_auth_log.sh
 chown -R miru:users /home/miru
 GUEST_EOF
 
@@ -276,8 +277,8 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [[ -n "$SESSION_ID" ]] || fail "NixOS GNOME session did not start"
-log "NixOS GNOME session ${SESSION_ID} active! Launching demo terminal & setting 1280x720..."
-sleep 4
+log "NixOS GNOME session ${SESSION_ID} active! Applying NixOS wallpaper & clean homescreen..."
+sleep 5
 
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'CONF_EOF'
 MIRU_UID="$(id -u miru)"
@@ -285,33 +286,38 @@ export XDG_RUNTIME_DIR="/run/user/${MIRU_UID}"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${MIRU_UID}/bus"
 su - miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.session idle-delay 0 || true"
 su - miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.screensaver idle-activation-enabled false || true"
-su - miru -c "nohup env XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS kgx -- /home/miru/demo_terminal.sh >/dev/null 2>&1 &"
+WP="$(find /run/current-system/sw/share/backgrounds /run/current-system/sw/share/artwork -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.svg' \) 2>/dev/null | head -n1 || true)"
+if [[ -n "$WP" ]]; then
+  su - miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.background picture-uri 'file://${WP}' || true"
+  su - miru -c "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS gsettings set org.gnome.desktop.background picture-uri-dark 'file://${WP}' || true"
+fi
 CONF_EOF
-sleep 4
+sleep 2
 
+# Close GNOME Activities overview so unlocking reveals the clean NixOS homescreen
 python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys esc
 sleep 1
 
 SESSION_ID="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl list-sessions --no-legend | awk '\$3==\"miru\" && \$4==\"seat0\" {print \$1; exit}'")"
 [[ -n "$SESSION_ID" ]] || fail "Lost NixOS seat0 GNOME session"
 
-log "Starting QMP recording (10 FPS)..."
-python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 40 --pid-file /work/rec.pid &
-REC_PID=$!
-
-sleep 2.5
-LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
-log "Locking NixOS GNOME session (${SESSION_ID})..."
+# Lock BEFORE recording so video starts cleanly on the lit NixOS GNOME lock screen
+log "Locking NixOS GNOME session (${SESSION_ID}) before recording..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl lock-session ${SESSION_ID}"
-
 for _ in $(seq 1 20); do
   [[ "$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "loginctl show-session ${SESSION_ID} -p LockedHint --value")" == "yes" ]] && break
   sleep 0.25
 done
-sleep 0.5
+sleep 1.2
 python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys shift
-log "Locked! Holding 2.0s..."
+sleep 0.6
+
+log "Starting QMP recording (10 FPS)..."
+python3 /work/qmp_recorder.py record --qmp /work/qmp-rec.sock --out-dir /work/frames --fps 10 --max-seconds 40 --pid-file /work/rec.pid &
+REC_PID=$!
+
 sleep 2.0
+LOCK_TS="$(ssh "${SSH_OPTS[@]}" root@127.0.0.1 "date '+%Y-%m-%d %H:%M:%S'")"
 
 log "Sending Space key via QMP to wake NixOS GNOME lock screen (services.miru)..."
 python3 /work/qmp_recorder.py send-key --qmp /work/qmp-ctl.sock --keys spc
@@ -331,7 +337,17 @@ for i in $(seq 1 30); do
   sleep 0.5
 done
 
-sleep 3.5
+# Act 2b: Hold 2.5s showing the clean unobstructed NixOS GNOME homescreen!
+sleep 2.5
+
+# Act 3: Pop up Console at the end showing services.miru + miru status + mirud auth log!
+log "Opening proof Console showing mirud authentication logs..."
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'TERM_EOF'
+MIRU_UID="$(id -u miru)"
+WL_SOCK="$(ls /run/user/${MIRU_UID}/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 | xargs -r basename || echo wayland-0)"
+su - miru -c "nohup env XDG_RUNTIME_DIR=/run/user/${MIRU_UID} WAYLAND_DISPLAY=${WL_SOCK} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MIRU_UID}/bus kgx -- /home/miru/show_auth_log.sh >/dev/null 2>&1 &"
+TERM_EOF
+sleep 4.5
 kill "$REC_PID" 2>/dev/null || true
 wait "$REC_PID" 2>/dev/null || true
 
@@ -355,14 +371,14 @@ podman run --rm --device /dev/kvm --network=host \
 RUN_RC=$?
 set -e
 
+mkdir -p "$OUT_DIR/public"
 if ls "$WORK_DIR/frames"/frame_*.ppm >/dev/null 2>&1; then
   python3 "$SCRIPT_DIR/qmp_recorder.py" encode \
     --frames-dir "$WORK_DIR/frames" --fps 10 \
-    --out "$OUT_DIR/nixos-unlock.mp4" \
-    --title "NixOS  |  GNOME + services.miru Flake Module  |  Miru v0.1.1 Face Unlock E2E" \
+    --out "$OUT_DIR/public/miru-e2e-nixos-gnome-flake.mp4" \
+    --title "NixOS  |  GNOME + services.miru Flake Module  |  Miru Face Unlock" \
     --keyframes-dir "$KF_DIR" || true
+  ls -lh "$OUT_DIR/public/miru-e2e-nixos-gnome-flake.mp4" "$KF_DIR/" || true
 fi
-exit "$RUN_RC"
-
-ls -lh "$OUT_DIR/nixos-unlock.mp4" "$KF_DIR/"
 df -h / /tmp
+exit "$RUN_RC"
