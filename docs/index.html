@@ -195,6 +195,69 @@
     .card h3 { font-size: 1.12rem; font-weight: 700; color: var(--ink); margin-bottom: 8px; letter-spacing: -0.015em; }
     .card p { font-size: 0.93rem; color: var(--body); }
 
+    /* Algorithm optimization grid */
+    .opt-block {
+      margin-top: 28px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 28px;
+      box-shadow: 0 6px 24px rgba(17, 19, 24, 0.03);
+    }
+    .opt-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px 16px;
+      margin-bottom: 18px;
+    }
+    .opt-head h3 {
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--ink);
+      letter-spacing: -0.02em;
+    }
+    .opt-head span {
+      font-size: 0.85rem;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .opt-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+    }
+    .opt-item {
+      background: var(--surface-soft);
+      border-radius: 16px;
+      padding: 18px 20px;
+    }
+    .opt-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 0.94rem;
+      color: var(--ink);
+      margin-bottom: 6px;
+    }
+    .opt-tag {
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--green);
+      background: var(--green-soft);
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .opt-item p {
+      font-size: 0.86rem;
+      color: var(--body);
+      line-height: 1.55;
+    }
+
     /* Progressive technical drawer */
     details.tech-drawer {
       margin-top: 24px; background: var(--surface); border: 1px solid var(--border);
@@ -303,7 +366,8 @@
     footer a:hover { color: var(--accent); }
 
     @media (max-width: 860px) {
-      .showcase, .steps-grid, .stats-row, .bars-grid, .drawer-grid { grid-template-columns: 1fr; }
+      .showcase, .steps-grid, .opt-grid, .stats-row, .bars-grid, .drawer-grid { grid-template-columns: 1fr; }
+      .opt-block { padding: 22px; }
       .nav-links { display: none; }
       .nav-mobile-actions { display: flex; }
       .install-card { padding: 22px; }
@@ -367,8 +431,8 @@
             </div>
           </div>
           <div>
-            <div class="ring-status">Unlocked in ~0.46 seconds</div>
-            <div class="ring-sub">Eyes open + looking at screen · Camera off ~130 ms later</div>
+            <div class="ring-status">Verified in ~180 ms</div>
+            <div class="ring-sub">Sub-second lid-open unlock · Camera off immediately</div>
           </div>
         </div>
 
@@ -426,13 +490,38 @@
         </div>
       </div>
 
+      <div class="opt-block">
+        <div class="opt-head">
+          <h3>Adaptive Verification Engine — Fast on CPU, Zero Idle Drain</h3>
+          <span>Same 4-model Class 2 security · ~140–190 ms 2-frame verify on battery</span>
+        </div>
+        <div class="opt-grid">
+          <div class="opt-item">
+            <div class="opt-title">Attention-First Cascade <span class="opt-tag">~9–12 ms / poll</span></div>
+            <p>Checks head pose and eyes-open (<code>OCEC-M</code>, &lt;1 ms) before launching heavy anti-spoofing models. While you’re still lifting the lid or mid-blink, Miru polls smoothly at full 30 fps without burning CPU on unready frames.</p>
+          </div>
+          <div class="opt-item">
+            <div class="opt-title">Zero-Stale Frame Capture <span class="opt-tag">Always live</span></div>
+            <p>Skips superseded V4L2 ring-buffer frames without JPEG decoding and filters dark auto-exposure warmup frames upfront—so Miru locks onto the newest frame the instant your face enters view.</p>
+          </div>
+          <div class="opt-item">
+            <div class="opt-title">Adaptive 2-Frame Fast Confirm <span class="opt-tag">2× faster verify</span></div>
+            <p>Runs the full 4-model ViT-Base + MobileViTv2 ensemble on Frame 1; when it clears by a wide margin, Frame 2 confirms identity, attention, subject continuity, and wide-context anti-spoofing without a redundant heavy ViT pass.</p>
+          </div>
+          <div class="opt-item">
+            <div class="opt-title">Burst-to-Idle &amp; Lid-Closed Guard <span class="opt-tag">0% idle CPU</span></div>
+            <p>Runs in a dedicated <code>miru.slice</code> so hybrid laptops burst on L3-cached P-cores (never throttled onto idle LP-E cores) and return to 0% CPU immediately—while an ACPI lid check keeps the camera off whenever the lid is shut.</p>
+          </div>
+        </div>
+      </div>
+
       <details class="tech-drawer">
-        <summary>For engineers: see the 7-model local ONNX pipeline, attention gate &amp; Rust security sandbox</summary>
+        <summary>For engineers: see the 7-model local ONNX pipeline, fused preprocessing &amp; Rust security sandbox</summary>
         <div class="drawer-grid">
-          <div class="drawer-chip"><strong>SCRFD-2.5G + ArcFace r50</strong>5-keypoint alignment + K=5 multi-angle centroid (τ = 0.42), 0/500k FA on LFW.</div>
-          <div class="drawer-chip"><strong>4-Model ViT-Base PAD</strong><code>0.25 V2 + 0.25 V1SE + 0.35 ViT-Base + 0.15 MobileViTv2 @ 3.5</code> blocking 99.6% of masks &amp; 83% of replays.</div>
-          <div class="drawer-chip"><strong>OCEC-M + Head Pose Gate</strong>1.7 MB <code>ocec_m.onnx</code> (1–2 threads, 1.34 ms) + 5-landmark yaw/pitch/roll. Blink-tolerant keep-scanning; toggleable via <code>miru attention</code>.</div>
-          <div class="drawer-chip"><strong>Hardened Rust + ui.sock</strong>AF_UNIX-only daemon, SHA-256 weights, ChaCha20-Poly1305 templates, plus live <code>/run/miru/ui.sock</code> scan indicator.</div>
+          <div class="drawer-chip"><strong>SCRFD-2.5G + ArcFace r50</strong>Fused single-pass crop/resize-to-NCHW + K=5 multi-angle centroid (τ = 0.42), 0/500k FA on LFW.</div>
+          <div class="drawer-chip"><strong>4-Model ViT-Base PAD</strong><code>0.25 V2 + 0.25 V1SE + 0.35 ViT-Base + 0.15 MobileViTv2 @ 3.5</code> with fail-closed fast pre-filter &amp; Frame-2 fast confirm.</div>
+          <div class="drawer-chip"><strong>OCEC-M + Head Pose Gate</strong>1.7 MB <code>ocec_m.onnx</code> (0.4–1.3 ms) + 5-landmark yaw/pitch/roll + continuous-box fast skip. Toggleable via <code>miru attention</code>.</div>
+          <div class="drawer-chip"><strong>Hardened Rust + miru.slice</strong>AF_UNIX-only daemon, SHA-256 weights, ChaCha20-Poly1305 templates, non-spinning ORT pools (0 idle ticks), and live <code>ui.sock</code> events.</div>
         </div>
       </details>
     </section>
@@ -461,9 +550,9 @@
           <div class="stat-note">94.8% on CelebA-Spoof · 94.5% on laptop webcams</div>
         </div>
         <div class="stat">
-          <div class="stat-val"><span>1.3</span> ms</div>
-          <div class="stat-lbl">Eyes-open gate cost</div>
-          <div class="stat-note"><code>ocec_m.onnx</code> (1.69 MB) · 458.7 ms pre-warmed 3-frame unlock</div>
+          <div class="stat-val"><span>~180</span> ms</div>
+          <div class="stat-lbl">2-frame CPU verify</div>
+          <div class="stat-note">140–190 ms on battery · <code>&lt;1 s</code> pre-warmed lid-open unlock</div>
         </div>
       </div>
 
@@ -505,14 +594,15 @@
 
       <div class="live-bench-strip">
         <div>
-          <strong>Live Logitech C922 (<code>046d:085c</code>) Benchmark:</strong> 7-model parallel pipeline verified locally on <code>/dev/video0</code> (<code>uvcvideo</code>, zero contention).
+          <strong>Live Hardware Benchmarks (Framework Laptop 13 on battery &amp; Logitech C922):</strong> 7-model adaptive pipeline verified end-to-end on physical <code>uvcvideo</code> webcams.
         </div>
         <div class="live-bench-meta">
+          <span class="bench-chip">140–190 ms 2-frame verify</span>
+          <span class="bench-chip">920 ms lid-open unlock</span>
+          <span class="bench-chip">~12 ms/frame blink poll</span>
+          <span class="bench-chip">0% idle CPU</span>
           <span class="bench-chip">12/12 attention pass</span>
-          <span class="bench-chip">ocec_m 0.65 ms standalone</span>
-          <span class="bench-chip">att 1.34 ms live p50</span>
-          <span class="bench-chip">PAD +10.28..+11.00</span>
-          <span class="bench-chip">3-frame pre-warm 458.7 ms</span>
+          <span class="bench-chip">PAD +7.6..+11.0</span>
         </div>
       </div>
     </section>
