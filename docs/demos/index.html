@@ -6,6 +6,24 @@
   <title>Miru (見る) — Live Lock-Screen Face Unlock Demos Across 7 Linux Distros</title>
   <meta name="description" content="Watch Miru unlock real graphical lock screens end-to-end across Ubuntu 24.04, Debian 12, Linux Mint 22, Pop!_OS 24.04 COSMIC, CachyOS KDE Plasma 6, Fedora 43 (SELinux Enforcing), and NixOS." />
   <meta name="theme-color" content="#FBFBFD" />
+  <script>
+    (function () {
+      var KEY = 'miru-theme';
+      var theme = null;
+      try {
+        var saved = localStorage.getItem(KEY);
+        if (saved === 'dark' || saved === 'light') theme = saved;
+      } catch (e) {}
+      if (!theme) {
+        theme = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          ? 'dark'
+          : 'light';
+      }
+      document.documentElement.dataset.theme = theme;
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', theme === 'dark' ? '#0B0E14' : '#FBFBFD');
+    })();
+  </script>
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Miru — Live Lock-Screen Face Unlock Across 7 Linux Distros" />
   <meta property="og:description" content="Real QEMU/KVM desktop lock screens unlocking via pam_miru.so → mirud straight into the distro homescreen with zero password typed." />
@@ -18,19 +36,118 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
+      color-scheme: light;
       --bg: #FBFBFD;
       --surface: #FFFFFF;
       --surface-soft: #F3F5F8;
+      --surface-hover: #EBEEF4;
       --ink: #111318;
       --body: #4B5262;
       --muted: #7C8496;
       --border: rgba(17, 19, 24, 0.08);
+      --border-strong: rgba(17, 19, 24, 0.22);
+      --border-btn-hover: rgba(17, 19, 24, 0.24);
+      --soft-border: transparent;
       --accent: #2563EB;
       --accent-soft: #EFF6FF;
+      --accent-border-hover: rgba(37, 99, 235, 0.28);
+      --accent-ring: rgba(37, 99, 235, 0.16);
       --green: #0E9F6E;
       --green-soft: #ECFDF5;
+      --nav-bg: rgba(255, 255, 255, 0.86);
+      --brand-icon-bg: #111318;
+      --brand-icon-fg: #FFFFFF;
+      --cta-bg: #111318;
+      --cta-fg: #FFFFFF;
+      --cta-hover-bg: var(--accent);
+      --cta-hover-fg: #FFFFFF;
+      --video-bg: #0D1017;
+      --thumb-bg: #111318;
+      --play-pill-bg: rgba(17, 19, 24, 0.82);
+      --play-pill-fg: #FFFFFF;
+      --play-pill-border: transparent;
+      --shadow-nav: 0 8px 30px rgba(17, 19, 24, 0.05);
+      --shadow-badge: 0 2px 10px rgba(17, 19, 24, 0.04);
+      --shadow-pill-active: 0 6px 18px rgba(17, 19, 24, 0.15);
+      --shadow-stage: 0 20px 60px rgba(17, 19, 24, 0.06);
+      --shadow-card-hover: 0 14px 36px rgba(17, 19, 24, 0.08);
       --sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0B0E14;
+      --surface: #121722;
+      --surface-soft: #192030;
+      --surface-hover: #222B3F;
+      --ink: #F1F5F9;
+      --body: #B3BDD0;
+      --muted: #8B96AC;
+      --border: rgba(241, 245, 249, 0.09);
+      --border-strong: rgba(241, 245, 249, 0.24);
+      --border-btn-hover: rgba(241, 245, 249, 0.26);
+      --soft-border: rgba(241, 245, 249, 0.06);
+      --accent: #60A5FA;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --accent-border-hover: rgba(96, 165, 250, 0.42);
+      --accent-ring: rgba(96, 165, 250, 0.28);
+      --green: #34D399;
+      --green-soft: rgba(16, 185, 129, 0.13);
+      --nav-bg: rgba(18, 23, 34, 0.82);
+      --brand-icon-bg: #F1F5F9;
+      --brand-icon-fg: #0B0E14;
+      --cta-bg: #F1F5F9;
+      --cta-fg: #0B0E14;
+      --cta-hover-bg: #2563EB;
+      --cta-hover-fg: #FFFFFF;
+      --video-bg: #07090E;
+      --thumb-bg: #090C12;
+      --play-pill-bg: rgba(11, 14, 20, 0.84);
+      --play-pill-fg: #FFFFFF;
+      --play-pill-border: rgba(241, 245, 249, 0.14);
+      --shadow-nav: 0 10px 32px rgba(0, 0, 0, 0.42);
+      --shadow-badge: 0 2px 12px rgba(0, 0, 0, 0.32);
+      --shadow-pill-active: 0 6px 18px rgba(0, 0, 0, 0.35);
+      --shadow-stage: 0 20px 60px rgba(0, 0, 0, 0.42);
+      --shadow-card-hover: 0 16px 38px rgba(0, 0, 0, 0.45);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: #0B0E14;
+        --surface: #121722;
+        --surface-soft: #192030;
+        --surface-hover: #222B3F;
+        --ink: #F1F5F9;
+        --body: #B3BDD0;
+        --muted: #8B96AC;
+        --border: rgba(241, 245, 249, 0.09);
+        --border-strong: rgba(241, 245, 249, 0.24);
+        --border-btn-hover: rgba(241, 245, 249, 0.26);
+        --soft-border: rgba(241, 245, 249, 0.06);
+        --accent: #60A5FA;
+        --accent-soft: rgba(59, 130, 246, 0.16);
+        --accent-border-hover: rgba(96, 165, 250, 0.42);
+        --accent-ring: rgba(96, 165, 250, 0.28);
+        --green: #34D399;
+        --green-soft: rgba(16, 185, 129, 0.13);
+        --nav-bg: rgba(18, 23, 34, 0.82);
+        --brand-icon-bg: #F1F5F9;
+        --brand-icon-fg: #0B0E14;
+        --cta-bg: #F1F5F9;
+        --cta-fg: #0B0E14;
+        --cta-hover-bg: #2563EB;
+        --cta-hover-fg: #FFFFFF;
+        --video-bg: #07090E;
+        --thumb-bg: #090C12;
+        --play-pill-bg: rgba(11, 14, 20, 0.84);
+        --play-pill-border: rgba(241, 245, 249, 0.14);
+        --shadow-nav: 0 10px 32px rgba(0, 0, 0, 0.42);
+        --shadow-badge: 0 2px 12px rgba(0, 0, 0, 0.32);
+        --shadow-pill-active: 0 6px 18px rgba(0, 0, 0, 0.35);
+        --shadow-stage: 0 20px 60px rgba(0, 0, 0, 0.42);
+        --shadow-card-hover: 0 16px 38px rgba(0, 0, 0, 0.45);
+      }
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; }
@@ -54,26 +171,48 @@
       width: 100%; max-width: 960px;
       display: flex; align-items: center; justify-content: space-between; gap: 16px;
       padding: 10px 14px 10px 20px;
-      background: rgba(255, 255, 255, 0.86);
+      background: var(--nav-bg);
       backdrop-filter: blur(18px);
       border: 1px solid var(--border);
       border-radius: 999px;
-      box-shadow: 0 8px 30px rgba(17, 19, 24, 0.05);
+      box-shadow: var(--shadow-nav);
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.02rem; color: var(--ink); letter-spacing: -0.02em; white-space: nowrap; }
     .brand-icon {
       width: 30px; height: 30px; border-radius: 50%;
-      background: var(--ink); color: #fff;
+      background: var(--brand-icon-bg); color: var(--brand-icon-fg);
       display: grid; place-items: center;
     }
     .brand-jp { color: var(--muted); font-weight: 500; font-size: 0.9rem; }
-    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 0.88rem; font-weight: 500; color: var(--body); }
+    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 0.88rem; font-weight: 500; color: var(--body); }
     .nav-links a:hover { color: var(--ink); }
     .nav-cta {
-      padding: 8px 18px; border-radius: 999px; background: var(--ink); color: #fff !important;
-      font-size: 0.85rem; font-weight: 600; transition: transform 0.15s, background 0.15s; white-space: nowrap;
+      padding: 8px 18px; border-radius: 999px; background: var(--cta-bg); color: var(--cta-fg) !important;
+      font-size: 0.85rem; font-weight: 600; transition: transform 0.15s, background 0.15s, color 0.15s; white-space: nowrap;
     }
-    .nav-cta:hover { background: var(--accent); transform: translateY(-1px); }
+    .nav-cta:hover { background: var(--cta-hover-bg); color: var(--cta-hover-fg) !important; transform: translateY(-1px); }
+
+    .theme-toggle {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 36px; height: 36px; border-radius: 999px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      color: var(--ink); cursor: pointer; flex-shrink: 0;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+    }
+    .theme-toggle:hover {
+      background: var(--surface-hover); border-color: var(--border-strong); transform: translateY(-1px);
+    }
+    .theme-toggle:focus-visible, .pill:focus-visible, .btn:focus-visible, .card:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .theme-toggle .icon-sun { display: none; }
+    .theme-toggle .icon-moon { display: block; }
+    :root[data-theme="dark"] .theme-toggle .icon-sun { display: block; }
+    :root[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .theme-toggle .icon-sun { display: block; }
+      :root:not([data-theme="light"]) .theme-toggle .icon-moon { display: none; }
+    }
 
     /* Header */
     .hero { padding: 56px 0 32px; text-align: center; }
@@ -81,7 +220,7 @@
       display: inline-flex; align-items: center; gap: 8px;
       padding: 6px 14px; border-radius: 999px;
       background: var(--surface); border: 1px solid var(--border);
-      box-shadow: 0 2px 10px rgba(17, 19, 24, 0.04);
+      box-shadow: var(--shadow-badge);
       font-size: 0.82rem; font-weight: 600; color: var(--body);
       margin-bottom: 18px;
     }
@@ -107,26 +246,26 @@
       color: var(--body); cursor: pointer;
       transition: all 0.15s ease;
     }
-    .pill:hover { border-color: rgba(17,19,24,0.22); color: var(--ink); transform: translateY(-1px); }
+    .pill:hover { border-color: var(--border-strong); color: var(--ink); transform: translateY(-1px); }
     .pill.active {
-      background: var(--ink); color: #fff; border-color: var(--ink);
-      box-shadow: 0 6px 18px rgba(17, 19, 24, 0.15);
+      background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg);
+      box-shadow: var(--shadow-pill-active);
     }
 
     /* Main stage */
     .stage-card {
       background: var(--surface); border: 1px solid var(--border);
       border-radius: 24px; padding: 20px;
-      box-shadow: 0 20px 60px rgba(17, 19, 24, 0.06);
+      box-shadow: var(--shadow-stage);
       margin-bottom: 40px;
     }
     .video-wrap {
       position: relative; width: 100%; aspect-ratio: 16 / 9;
-      background: #0D1017; border-radius: 16px; overflow: hidden;
-      border: 1px solid rgba(17,19,24,0.08);
+      background: var(--video-bg); border-radius: 16px; overflow: hidden;
+      border: 1px solid var(--border);
     }
     video {
-      width: 100%; height: 100%; display: block; object-fit: contain; background: #0D1017;
+      width: 100%; height: 100%; display: block; object-fit: contain; background: var(--video-bg);
     }
     .stage-meta {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -138,9 +277,9 @@
     .tag {
       display: inline-flex; align-items: center; gap: 5px;
       padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
-      background: var(--surface-soft); color: var(--ink);
+      background: var(--surface-soft); border: 1px solid var(--soft-border); color: var(--ink);
     }
-    .tag.green { background: var(--green-soft); color: var(--green); }
+    .tag.green { background: var(--green-soft); border-color: transparent; color: var(--green); }
     .stage-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .btn {
       display: inline-flex; align-items: center; gap: 7px;
@@ -149,10 +288,10 @@
       transition: all 0.15s ease; border: 1px solid var(--border);
       background: var(--surface); color: var(--ink);
     }
-    .btn:hover { border-color: rgba(17,19,24,0.24); transform: translateY(-1px); }
+    .btn:hover { border-color: var(--border-btn-hover); transform: translateY(-1px); }
     .btn[hidden] { display: none; }
-    .btn-primary { background: var(--ink); color: #fff; border-color: var(--ink); }
-    .btn-primary:hover { background: var(--accent); border-color: var(--accent); }
+    .btn-primary { background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg); }
+    .btn-primary:hover { background: var(--cta-hover-bg); color: var(--cta-hover-fg); border-color: var(--cta-hover-bg); }
 
     /* Gallery grid */
     .sec-head {
@@ -173,17 +312,18 @@
     }
     .card:hover {
       transform: translateY(-3px);
-      box-shadow: 0 14px 36px rgba(17, 19, 24, 0.08);
-      border-color: rgba(37, 99, 235, 0.28);
+      box-shadow: var(--shadow-card-hover);
+      border-color: var(--accent-border-hover);
     }
-    .card.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,0.16); }
+    .card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
     .thumb {
-      position: relative; aspect-ratio: 16 / 9; background: #111318; overflow: hidden;
+      position: relative; aspect-ratio: 16 / 9; background: var(--thumb-bg); overflow: hidden;
     }
     .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .play-pill {
       position: absolute; bottom: 10px; right: 10px;
-      background: rgba(17, 19, 24, 0.82); color: #fff;
+      background: var(--play-pill-bg); color: var(--play-pill-fg);
+      border: 1px solid var(--play-pill-border);
       padding: 4px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;
       backdrop-filter: blur(8px);
     }
@@ -201,6 +341,7 @@
     footer a:hover { color: var(--accent); }
 
     @media (max-width: 640px) {
+      .nav-links { gap: 10px; }
       .nav-links a:not(.nav-cta) { display: none; }
       .stage-card { padding: 12px; border-radius: 18px; }
       .stage-meta { padding: 14px 4px 4px; }
@@ -220,6 +361,10 @@
         <a href="../">← Overview</a>
         <a href="https://github.com/Blizl/miru/releases/tag/v0.1.2" target="_blank" rel="noopener">v0.1.2 Release</a>
         <a href="https://github.com/Blizl/miru" target="_blank" rel="noopener">GitHub</a>
+        <button class="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false" title="Switch to dark mode">
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        </button>
         <a class="nav-cta" href="../#install">Install Miru</a>
       </div>
     </nav>
@@ -267,6 +412,73 @@
   </main>
 
   <script>
+    (function initThemeToggle() {
+      const THEME_KEY = 'miru-theme';
+      const THEME_COLORS = { light: '#FBFBFD', dark: '#0B0E14' };
+      const root = document.documentElement;
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      const toggles = document.querySelectorAll('.theme-toggle');
+      const mediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+      function getSavedTheme() {
+        try {
+          const val = localStorage.getItem(THEME_KEY);
+          return val === 'dark' || val === 'light' ? val : null;
+        } catch {
+          return null;
+        }
+      }
+
+      function applyTheme(theme, persist) {
+        const next = theme === 'dark' ? 'dark' : 'light';
+        root.dataset.theme = next;
+        if (metaTheme) metaTheme.setAttribute('content', THEME_COLORS[next]);
+        if (persist) {
+          try { localStorage.setItem(THEME_KEY, next); } catch {}
+        }
+        const isDark = next === 'dark';
+        const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+        toggles.forEach(btn => {
+          btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+          btn.setAttribute('aria-label', label);
+          btn.setAttribute('title', label);
+        });
+      }
+
+      toggles.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const current = root.dataset.theme === 'dark' ? 'dark' : 'light';
+          applyTheme(current === 'dark' ? 'light' : 'dark', true);
+        });
+      });
+
+      if (mediaQuery) {
+        const onMediaChange = (e) => {
+          if (!getSavedTheme()) {
+            applyTheme(e.matches ? 'dark' : 'light', false);
+          }
+        };
+        if (mediaQuery.addEventListener) {
+          mediaQuery.addEventListener('change', onMediaChange);
+        } else if (mediaQuery.addListener) {
+          mediaQuery.addListener(onMediaChange);
+        }
+      }
+
+      window.addEventListener('storage', (e) => {
+        if (e.key === THEME_KEY) {
+          if (e.newValue === 'dark' || e.newValue === 'light') {
+            applyTheme(e.newValue, false);
+          } else {
+            applyTheme(mediaQuery && mediaQuery.matches ? 'dark' : 'light', false);
+          }
+        }
+      });
+
+      const initialTheme = root.dataset.theme === 'dark' ? 'dark' : 'light';
+      applyTheme(initialTheme, false);
+    })();
+
     const DEMOS = [
       {
         id: 'all',
