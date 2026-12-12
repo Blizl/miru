@@ -150,6 +150,7 @@
       background: var(--surface); color: var(--ink);
     }
     .btn:hover { border-color: rgba(17,19,24,0.24); transform: translateY(-1px); }
+    .btn[hidden] { display: none; }
     .btn-primary { background: var(--ink); color: #fff; border-color: var(--ink); }
     .btn-primary:hover { background: var(--accent); border-color: var(--accent); }
 
@@ -247,6 +248,8 @@
         </div>
         <div class="stage-actions">
           <button class="btn btn-primary" id="copy-link" type="button">Copy share link</button>
+          <button class="btn" id="copy-gif" type="button" hidden>Copy .gif URL</button>
+          <a class="btn" id="direct-gif" target="_blank" rel="noopener" hidden>Direct .gif ↗</a>
           <a class="btn" id="direct-mp4" target="_blank" rel="noopener">Open direct .mp4 ↗</a>
         </div>
       </div>
@@ -275,6 +278,7 @@
         duration: '78s',
         extra: 'Full 7-distro reel',
         src: 'all-7-distros.mp4',
+        gif: null,
         poster: 'posters/all.jpg',
         desc: 'Back-to-back real graphical lock-screen face unlocks across all 7 non-Arch Linux distributions verified end-to-end in KVM.'
       },
@@ -288,6 +292,7 @@
         duration: '9.5s',
         extra: 'Noble Numbat',
         src: 'ubuntu-24.04-gnome.mp4',
+        gif: 'gifs/ubuntu-24.04-gnome.gif',
         poster: 'posters/ubuntu.jpg',
         desc: 'GDM lock screen wakes with "Miru: look at the camera", unlocks straight into the Ubuntu 24.04 Noble Numbat desktop, then shows mirud auth logs.'
       },
@@ -301,6 +306,7 @@
         duration: '9.5s',
         extra: 'Bookworm .deb',
         src: 'debian-12-gnome.mp4',
+        gif: 'gifs/debian-12-gnome.gif',
         poster: 'posters/debian.jpg',
         desc: 'Debian 12 GNOME lock screen verifies via pam_miru.so and opens cleanly into the Emerald desktop followed by live mirud journal output.'
       },
@@ -314,6 +320,7 @@
         duration: '9.6s',
         extra: 'Zero password typed',
         src: 'linux-mint-22-cinnamon.mp4',
+        gif: 'gifs/linux-mint-22-cinnamon.gif',
         poster: 'posters/mint.jpg',
         desc: 'Cinnamon screensaver unlocks immediately on wake straight into the Linux Mint 22 desktop and prints miru status + mirud authentication logs.'
       },
@@ -327,6 +334,7 @@
         duration: '13.8s',
         extra: 'Wayland COSMIC',
         src: 'pop-os-24.04-cosmic.mp4',
+        gif: 'gifs/pop-os-24.04-cosmic.gif',
         poster: 'posters/popos.jpg',
         desc: 'COSMIC Greeter displays "Miru: look at the camera", unlocks directly into the COSMIC desktop and dock, then opens COSMIC Terminal with auth logs.'
       },
@@ -340,6 +348,7 @@
         duration: '13.9s',
         extra: 'Arch / CachyOS pkg',
         src: 'cachyos-kde-plasma.mp4',
+        gif: 'gifs/cachyos-kde-plasma.gif',
         poster: 'posters/cachyos.jpg',
         desc: 'KDE Plasma 6 kscreenlocker unlocks via pam_miru.so into the Plasma desktop and floating Breeze taskbar, followed by Konsole auth proof logs.'
       },
@@ -353,6 +362,7 @@
         duration: '10.0s',
         extra: 'SELinux Enforcing · mirud_t · 0 AVCs',
         src: 'fedora-43-gnome-selinux.mp4',
+        gif: 'gifs/fedora-43-gnome-selinux.gif',
         poster: 'posters/fedora.jpg',
         desc: 'GNOME 49 Wayland unlocks under full SELinux Enforcing mode with mirud confined in mirud_t and zero AVC denials, verified in Ptyxis.'
       },
@@ -366,6 +376,7 @@
         duration: '12.0s',
         extra: 'Pure NixOS Flake',
         src: 'nixos-gnome-flake.mp4',
+        gif: 'gifs/nixos-gnome-flake.gif',
         poster: 'posters/nixos.jpg',
         desc: 'Declarative NixOS system built from flake.nix unlocks GNOME 50 via services.miru.enable = true into the NixOS desktop and Console logs.'
       }
@@ -376,7 +387,9 @@
     const descEl = document.getElementById('stage-desc');
     const tagsEl = document.getElementById('stage-tags');
     const directEl = document.getElementById('direct-mp4');
+    const directGifEl = document.getElementById('direct-gif');
     const copyBtn = document.getElementById('copy-link');
+    const copyGifBtn = document.getElementById('copy-gif');
     const pillBar = document.getElementById('pill-bar');
     const grid = document.getElementById('grid');
 
@@ -444,6 +457,15 @@
         <span class="tag">${demo.extra}</span>
       `;
       directEl.href = demo.src;
+      if (demo.gif) {
+        directGifEl.href = demo.gif;
+        directGifEl.hidden = false;
+        copyGifBtn.hidden = false;
+      } else {
+        directGifEl.removeAttribute('href');
+        directGifEl.hidden = true;
+        copyGifBtn.hidden = true;
+      }
 
       pillBar.querySelectorAll('.pill').forEach(b => {
         const active = b.dataset.id === demo.id;
@@ -459,11 +481,23 @@
       const url = `${window.location.origin}${window.location.pathname}#${currentId}`;
       try {
         await navigator.clipboard.writeText(url);
-        const orig = copyBtn.textContent;
         copyBtn.textContent = 'Copied!';
-        setTimeout(() => { copyBtn.textContent = orig; }, 1600);
+        setTimeout(() => { copyBtn.textContent = 'Copy share link'; }, 1600);
       } catch {
         window.prompt('Copy share link:', url);
+      }
+    });
+
+    copyGifBtn.addEventListener('click', async () => {
+      const demo = DEMOS.find(d => d.id === currentId);
+      if (!demo || !demo.gif) return;
+      const url = new URL(demo.gif, window.location.href).href;
+      try {
+        await navigator.clipboard.writeText(url);
+        copyGifBtn.textContent = 'Copied .gif URL!';
+        setTimeout(() => { copyGifBtn.textContent = 'Copy .gif URL'; }, 1600);
+      } catch {
+        window.prompt('Copy .gif URL:', url);
       }
     });
 
