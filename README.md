@@ -4,7 +4,7 @@
 
 Fast, hardened, fully offline **RGB face unlock for Linux**, engineered and benchmarked to **Android Biometric Class 2 (Weak)** standards for laptops and desktops without infrared (IR) cameras (now with **experimental** Snapdragon `aarch64` laptop/tablet support, including Surface Pro 12).
 
-Works standalone on any Linux desktop via standard PAM (**GNOME / GDM**, **Cinnamon**, **COSMIC**, **KDE Plasma / SDDM**, **Hyprlock**, **Swaylock**, **Omarchy**) with a 1-line multi-distro installer (**`install-miru.sh`** for `.pkg.tar.zst`, `.deb`, `.rpm`, and **NixOS** flake guidance), an optional companion Omarchy bar widget (**`omarchy-miru`**), and an optional lock-screen scan indicator over `/run/miru/ui.sock`.
+Works standalone on any Linux desktop via standard PAM (**GNOME / GDM**, **Cinnamon**, **COSMIC**, **KDE Plasma / SDDM**, **Hyprlock**, **Swaylock**, **Omarchy**) with SHA-256-verified multi-distro packages & installer (`.pkg.tar.zst`, `.deb`, `.rpm`, and **NixOS** flake), an optional companion Omarchy bar widget (**`omarchy-miru`**), and an optional lock-screen scan indicator over `/run/miru/ui.sock`.
 
 Built in Rust (`mirud`, `miru`, `pam_miru.so`) with a native Qt 6 / QML guided enrollment app (`miru-enroll`) and reproducible ISO/IEC 30107-3 & 500k-impostor benchmarks.
 
@@ -151,14 +151,35 @@ sudo miru unwire-pam
 
 Users don't need to pick models manually—the installer ships with one vetted, SHA-256-pinned 7-model pack (`SCRFD-2.5G` + `ArcFace w600k_r50` + `MiniFASNetV2/V1SE` + `ViT-Base` + `MobileViTv2` + `OCEC-M`, ~521 MB total) downloaded and verified automatically during install.
 
-### Option 1: 1-Line Multi-Distro Installer (`install-miru.sh` / `packaging/quick-install.sh`)
+### Option 1: Verified Versioned Release Install (`v0.1.3`)
 
-Auto-detects your distribution and architecture (`x86_64`, plus **experimental `aarch64`** for Omarchy / Arch ARM `.pkg.tar.zst`, Debian/Ubuntu `arm64` `.deb`, Fedora `aarch64` `.rpm`, and NixOS `aarch64-linux`), downloads the SHA-256-verified prebuilt package for **Arch / CachyOS / Omarchy** (`miru-bin-*.pkg.tar.zst`), **Debian / Ubuntu / Linux Mint / Pop!_OS** (`.deb`), or **Fedora** (`.rpm` + SELinux `miru.pp` policy), fetches & verifies the 7 ONNX models, pins your camera, enables `mirud.service`, and wires PAM automatically (or prints ready-to-paste `flake.nix` config if run on **NixOS**):
+#### Direct Package Install (Arch / CachyOS / Omarchy — no installer script)
+
+Download the versioned `v0.1.3` package from [Release `v0.1.3`](https://github.com/Blizl/miru/releases/tag/v0.1.3), verify its SHA-256 digest before installing with `pacman`, fetch & verify the 7 ONNX models, enable `mirud.service`, and wire PAM explicitly:
 
 ```bash
-curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
+# x86_64 (for experimental aarch64, use miru-bin-0.1.3-1-aarch64.pkg.tar.zst and SHA-256 1a44686a09174ab0d64048bd12b77ed5a99f231cad396225d339b578211d92c8)
+curl -fsSLO https://github.com/Blizl/miru/releases/download/v0.1.3/miru-bin-0.1.3-1-x86_64.pkg.tar.zst
+echo "b125dd501ec112464b2cf5497a5076117b432d0c25436c6f31b3f4ecf849c063  miru-bin-0.1.3-1-x86_64.pkg.tar.zst" | sha256sum -c -
+sudo pacman -U ./miru-bin-0.1.3-1-x86_64.pkg.tar.zst
+sudo /usr/share/miru/fetch-models.sh --dir /var/lib/miru/models
+sudo systemctl enable --now mirud.service
+sudo miru setup-pam
 miru-enroll --user "$USER"
 ```
+
+#### Verified Multi-Distro Installer (`install-miru.sh` / `packaging/quick-install.sh`, `v0.1.3`)
+
+Auto-detects your distribution and architecture (`x86_64`, plus **experimental `aarch64`** for Omarchy / Arch ARM `.pkg.tar.zst`, Debian/Ubuntu `arm64` `.deb`, Fedora `aarch64` `.rpm`, and NixOS `aarch64-linux`), downloads the SHA-256-verified prebuilt package for **Arch / CachyOS / Omarchy** (`miru-bin-*.pkg.tar.zst`), **Debian / Ubuntu / Linux Mint / Pop!_OS** (`.deb`), or **Fedora** (`.rpm` + SELinux `miru.pp` policy), fetches & verifies the 7 ONNX models, pins your camera, enables `mirud.service`, and wires PAM (or prints ready-to-paste `flake.nix` config if run on **NixOS**). Always download and verify `install-miru.sh` against the pinned `v0.1.3` SHA-256 before executing:
+
+```bash
+curl -fsSLO https://github.com/Blizl/miru/releases/download/v0.1.3/install-miru.sh
+echo "7710e6c947fc6612ffe579fe20274c2790a7c41f4288fad74bdbc50df06a7115  install-miru.sh" | sha256sum -c -
+bash ./install-miru.sh --version v0.1.3
+miru-enroll --user "$USER"
+```
+
+*(All `v0.1.3` package and installer checksums are published in [`SHA256SUMS.txt`](https://github.com/Blizl/miru/releases/download/v0.1.3/SHA256SUMS.txt).)*
 
 > **Snapdragon `aarch64` laptops & tablets (Experimental — e.g. Surface Pro 12 on Omarchy):** See [`docs/snapdragon-aarch64-testing.md`](docs/snapdragon-aarch64-testing.md) for Omarchy / Arch ARM (`pacman`) and other distro install steps, MIPI camera runtime dependencies (`libcamera-tools`, `gst-plugin-libcamera` / `gstreamer1.0-libcamera`, `v4l-utils`), and the 1-command diagnostic log collector.
 
