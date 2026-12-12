@@ -12,12 +12,12 @@
 %{!?_miru_enrolldir:%global _miru_enrolldir %{_miru_srcdir}/onboarding/build}
 
 Name:           miru
-Version:        0.1.2
+Version:        0.1.3
 Release:        1
 Summary:        Class-2 RGB face unlock for Linux with 4-model ViT-Base anti-spoofing and eyes-open attention gate
 License:        MIT
 URL:            https://github.com/Blizl/miru
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 
 Requires:       pam-libs
 Requires:       turbojpeg
@@ -32,6 +32,7 @@ Miru provides local root-isolated biometric face unlock for Linux lock screens
 and PAM services with a 4-model ViT-Base anti-spoofing cascade, eyes-open
 attention gate, SELinux policy module, and ChaCha20-Poly1305 encrypted
 per-user templates.
+Experimental support for Snapdragon / aarch64 Linux laptops and tablets.
 
 %if %{with enroll}
 %package enroll

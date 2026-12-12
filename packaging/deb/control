@@ -1,5 +1,5 @@
 Package: miru
-Version: 0.1.2-1
+Version: 0.1.3-1
 Section: utils
 Priority: optional
 Architecture: amd64
@@ -11,3 +11,4 @@ Description: Class-2 RGB face unlock for Linux
  Miru provides local root-isolated biometric face unlock for Linux lock screens
  and PAM services with a 4-model ViT-Base anti-spoofing cascade, eyes-open
  attention gate, and ChaCha20-Poly1305 encrypted per-user templates.
+ Experimental support for Snapdragon / aarch64 Linux laptops and tablets.

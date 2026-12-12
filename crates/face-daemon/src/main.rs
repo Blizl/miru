@@ -340,9 +340,11 @@ const PAM_MODULE_PATHS: &[&str] = &[
     "/usr/lib/security/pam_miru.so",
     "/usr/lib64/security/pam_miru.so",
     "/usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+    "/usr/lib/aarch64-linux-gnu/security/pam_miru.so",
     "/lib/security/pam_miru.so",
     "/lib64/security/pam_miru.so",
     "/lib/x86_64-linux-gnu/security/pam_miru.so",
+    "/lib/aarch64-linux-gnu/security/pam_miru.so",
     "/run/current-system/sw/lib/security/pam_miru.so",
 ];
 
@@ -1838,9 +1840,11 @@ mod tests {
             "usr/lib/security/pam_miru.so",
             "usr/lib64/security/pam_miru.so",
             "usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "usr/lib/aarch64-linux-gnu/security/pam_miru.so",
             "lib/security/pam_miru.so",
             "lib64/security/pam_miru.so",
             "lib/x86_64-linux-gnu/security/pam_miru.so",
+            "lib/aarch64-linux-gnu/security/pam_miru.so",
             "run/current-system/sw/lib/security/pam_miru.so",
         ] {
             let p = tmp.path().join(rel);
@@ -1869,14 +1873,16 @@ mod tests {
         assert_eq!(st_nix["wired"], true);
         assert_eq!(st_nix["service"], "sudo");
 
-        // Canonical list has all 7 paths
+        // Canonical list has all 9 paths
         for req in [
             "/usr/lib/security/pam_miru.so",
             "/usr/lib64/security/pam_miru.so",
             "/usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "/usr/lib/aarch64-linux-gnu/security/pam_miru.so",
             "/lib/security/pam_miru.so",
             "/lib64/security/pam_miru.so",
             "/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "/lib/aarch64-linux-gnu/security/pam_miru.so",
             "/run/current-system/sw/lib/security/pam_miru.so",
         ] {
             assert!(PAM_MODULE_PATHS.contains(&req), "missing {req}");

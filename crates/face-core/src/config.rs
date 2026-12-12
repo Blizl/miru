@@ -62,8 +62,31 @@ fn default_models_dir() -> PathBuf {
     PathBuf::from("/var/lib/miru/models")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraBackend {
+    #[default]
+    Auto,
+    V4l2,
+    Libcamera,
+    Pipewire,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraPinMode {
+    #[default]
+    Auto,
+    Usb,
+    Platform,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct CameraConfig {
+    #[serde(default)]
+    pub backend: CameraBackend,
+    #[serde(default)]
+    pub pin_mode: CameraPinMode,
     #[serde(default)]
     pub device: Option<String>,
     #[serde(default = "default_vendor_id")]
@@ -72,6 +95,14 @@ pub struct CameraConfig {
     pub product_id: String,
     #[serde(default)]
     pub serial: Option<String>,
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub bus_info: Option<String>,
+    #[serde(default)]
+    pub sysfs_path: Option<String>,
+    #[serde(default)]
+    pub libcamera_id: Option<String>,
     #[serde(default = "default_width")]
     pub width: u32,
     #[serde(default = "default_height")]
@@ -80,12 +111,131 @@ pub struct CameraConfig {
     pub fps: u32,
     #[serde(default = "default_true")]
     pub reject_v4l2loopback: bool,
+    #[serde(skip)]
+    pub has_explicit_usb_pin: bool,
     #[cfg(feature = "test-camera")]
     #[serde(default)]
     pub test_sequence_dir: Option<PathBuf>,
     #[cfg(feature = "test-camera")]
     #[serde(default)]
     pub mock_sysfs_dir: Option<PathBuf>,
+}
+
+impl Default for CameraConfig {
+    fn default() -> Self {
+        Self {
+            backend: CameraBackend::Auto,
+            pin_mode: CameraPinMode::Auto,
+            device: None,
+            vendor_id: default_vendor_id(),
+            product_id: default_product_id(),
+            serial: None,
+            driver: None,
+            bus_info: None,
+            sysfs_path: None,
+            libcamera_id: None,
+            width: default_width(),
+            height: default_height(),
+            fps: default_fps(),
+            reject_v4l2loopback: true,
+            has_explicit_usb_pin: false,
+            #[cfg(feature = "test-camera")]
+            test_sequence_dir: None,
+            #[cfg(feature = "test-camera")]
+            mock_sysfs_dir: None,
+        }
+    }
+}
+
+impl CameraConfig {
+    pub fn has_explicit_platform_pin(&self) -> bool {
+        self.driver
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty() && !d.eq_ignore_ascii_case("uvcvideo"))
+            || self.bus_info.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.sysfs_path.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.libcamera_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || matches!(
+                self.backend,
+                CameraBackend::Libcamera | CameraBackend::Pipewire
+            )
+    }
+}
+
+#[derive(Deserialize)]
+struct CameraConfigDe {
+    #[serde(default)]
+    backend: CameraBackend,
+    #[serde(default)]
+    pin_mode: CameraPinMode,
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    vendor_id: Option<String>,
+    #[serde(default)]
+    product_id: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    driver: Option<String>,
+    #[serde(default)]
+    bus_info: Option<String>,
+    #[serde(default)]
+    sysfs_path: Option<String>,
+    #[serde(default)]
+    libcamera_id: Option<String>,
+    #[serde(default = "default_width")]
+    width: u32,
+    #[serde(default = "default_height")]
+    height: u32,
+    #[serde(default = "default_fps")]
+    fps: u32,
+    #[serde(default = "default_true")]
+    reject_v4l2loopback: bool,
+    #[cfg(feature = "test-camera")]
+    #[serde(default)]
+    test_sequence_dir: Option<PathBuf>,
+    #[cfg(feature = "test-camera")]
+    #[serde(default)]
+    mock_sysfs_dir: Option<PathBuf>,
+}
+
+impl<'de> Deserialize<'de> for CameraConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = CameraConfigDe::deserialize(deserializer)?;
+        let has_explicit_usb_pin = raw
+            .vendor_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || raw
+                .product_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+        Ok(Self {
+            backend: raw.backend,
+            pin_mode: raw.pin_mode,
+            device: raw.device,
+            vendor_id: raw.vendor_id.unwrap_or_else(default_vendor_id),
+            product_id: raw.product_id.unwrap_or_else(default_product_id),
+            serial: raw.serial,
+            driver: raw.driver,
+            bus_info: raw.bus_info,
+            sysfs_path: raw.sysfs_path,
+            libcamera_id: raw.libcamera_id,
+            width: raw.width,
+            height: raw.height,
+            fps: raw.fps,
+            reject_v4l2loopback: raw.reject_v4l2loopback,
+            has_explicit_usb_pin,
+            #[cfg(feature = "test-camera")]
+            test_sequence_dir: raw.test_sequence_dir,
+            #[cfg(feature = "test-camera")]
+            mock_sysfs_dir: raw.mock_sysfs_dir,
+        })
+    }
 }
 
 fn default_vendor_id() -> String {
@@ -512,7 +662,14 @@ impl Default for SecurityConfig {
 }
 
 fn default_ort_dylib_sha256() -> String {
-    "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f".to_string()
+    #[cfg(target_arch = "aarch64")]
+    {
+        "49852228a93995158b2a813d4df487d47a1b76b0eaa894507ef49e91b6d7954a".to_string()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f".to_string()
+    }
 }
 
 fn default_max_failures() -> u32 {
@@ -703,5 +860,42 @@ mod tests {
                 "root-only service '{root_only}' must not be in allowed_user_services"
             );
         }
+    }
+
+    #[test]
+    fn camera_config_tracks_explicit_usb_and_platform_pins() {
+        let base_toml = r#"
+[paths]
+[recognition]
+model_path = "/tmp/m.onnx"
+detector_path = "/tmp/d.onnx"
+"#;
+        let implicit = FaceConfig::from_toml_str(&format!(
+            "{base_toml}\n[camera]\ndevice = \"/dev/video0\"\n"
+        ))
+        .unwrap();
+        assert!(!implicit.camera.has_explicit_usb_pin);
+        assert!(!implicit.camera.has_explicit_platform_pin());
+        assert_eq!(implicit.camera.vendor_id, "32ac");
+        assert_eq!(implicit.camera.product_id, "001c");
+        assert_eq!(implicit.camera.backend, CameraBackend::Auto);
+        assert_eq!(implicit.camera.pin_mode, CameraPinMode::Auto);
+
+        let explicit_usb = FaceConfig::from_toml_str(&format!(
+            "{base_toml}\n[camera]\nvendor_id = \"046d\"\nproduct_id = \"085c\"\n"
+        ))
+        .unwrap();
+        assert!(explicit_usb.camera.has_explicit_usb_pin);
+        assert!(!explicit_usb.camera.has_explicit_platform_pin());
+
+        let plat = FaceConfig::from_toml_str(&format!(
+            "{base_toml}\n[camera]\nbackend = \"libcamera\"\npin_mode = \"platform\"\ndriver = \"qcom-camss\"\nlibcamera_id = \"/base/soc@0/camera@36\"\n"
+        ))
+        .unwrap();
+        assert!(!plat.camera.has_explicit_usb_pin);
+        assert!(plat.camera.has_explicit_platform_pin());
+        assert_eq!(plat.camera.backend, CameraBackend::Libcamera);
+        assert_eq!(plat.camera.pin_mode, CameraPinMode::Platform);
+        assert_eq!(plat.camera.driver.as_deref(), Some("qcom-camss"));
     }
 }

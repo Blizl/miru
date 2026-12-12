@@ -21,9 +21,11 @@ const PAM_MODULE_PATHS: &[&str] = &[
     "/usr/lib/security/pam_miru.so",
     "/usr/lib64/security/pam_miru.so",
     "/usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+    "/usr/lib/aarch64-linux-gnu/security/pam_miru.so",
     "/lib/security/pam_miru.so",
     "/lib64/security/pam_miru.so",
     "/lib/x86_64-linux-gnu/security/pam_miru.so",
+    "/lib/aarch64-linux-gnu/security/pam_miru.so",
     "/run/current-system/sw/lib/security/pam_miru.so",
 ];
 
@@ -1772,9 +1774,11 @@ mod tests {
             "usr/lib/security/pam_miru.so",
             "usr/lib64/security/pam_miru.so",
             "usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "usr/lib/aarch64-linux-gnu/security/pam_miru.so",
             "lib/security/pam_miru.so",
             "lib64/security/pam_miru.so",
             "lib/x86_64-linux-gnu/security/pam_miru.so",
+            "lib/aarch64-linux-gnu/security/pam_miru.so",
             "run/current-system/sw/lib/security/pam_miru.so",
         ] {
             let p = tmp.path().join(rel);
@@ -1785,14 +1789,16 @@ mod tests {
             std::fs::remove_file(&p).unwrap();
         }
 
-        // Ensure canonical list contains all 7 required multi-distro paths
+        // Ensure canonical list contains all 9 required multi-distro paths
         for required in [
             "/usr/lib/security/pam_miru.so",
             "/usr/lib64/security/pam_miru.so",
             "/usr/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "/usr/lib/aarch64-linux-gnu/security/pam_miru.so",
             "/lib/security/pam_miru.so",
             "/lib64/security/pam_miru.so",
             "/lib/x86_64-linux-gnu/security/pam_miru.so",
+            "/lib/aarch64-linux-gnu/security/pam_miru.so",
             "/run/current-system/sw/lib/security/pam_miru.so",
         ] {
             assert!(PAM_MODULE_PATHS.contains(&required), "missing {required}");

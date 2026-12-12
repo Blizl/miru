@@ -6,6 +6,11 @@ let
   nixOptsJson = builtins.toJSON {
     modelsDir = cfg.modelsDir;
     device = cfg.camera.device;
+    backend = cfg.camera.backend;
+    pinMode = cfg.camera.pinMode;
+    driver = cfg.camera.driver;
+    sysfsPath = cfg.camera.sysfsPath;
+    libcameraId = cfg.camera.libcameraId;
     vendorId = cfg.camera.vendorId;
     productId = cfg.camera.productId;
     serial = cfg.camera.serial;
@@ -30,7 +35,7 @@ let
 in
 {
   options.services.miru = {
-    enable = lib.mkEnableOption "Miru root-isolated face unlock daemon and PAM integration";
+    enable = lib.mkEnableOption "Miru root-isolated face unlock daemon and PAM integration (aarch64-linux laptops/tablets experimental)";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -61,6 +66,31 @@ in
         type = lib.types.str;
         default = "/dev/video0";
         description = "V4L2 video device node.";
+      };
+      backend = lib.mkOption {
+        type = lib.types.nullOr (lib.types.enum [ "auto" "v4l2" "libcamera" "pipewire" ]);
+        default = null;
+        description = "Optional camera capture backend override (auto, v4l2, libcamera, or pipewire).";
+      };
+      pinMode = lib.mkOption {
+        type = lib.types.nullOr (lib.types.enum [ "auto" "usb" "platform" ]);
+        default = null;
+        description = "Optional camera hardware pinning mode (auto, usb, or platform for MIPI/SoC cameras on experimental aarch64 systems).";
+      };
+      driver = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional kernel/camera driver pin (e.g. uvcvideo, qcom-camss, libcamera).";
+      };
+      sysfsPath = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional canonicalized hardware sysfs path pin.";
+      };
+      libcameraId = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional exact libcamera camera ID (experimental on Snapdragon / aarch64 laptops and tablets).";
       };
       vendorId = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -176,6 +206,9 @@ in
         DevicePolicy = "closed";
         DeviceAllow = [
           "char-video4linux rw"
+          "char-media rw"
+          "char-dma_heap rw"
+          "/dev/udmabuf rw"
           "char-drm rw"
           "char-accel rw"
           "/dev/urandom r"
@@ -192,7 +225,7 @@ in
         ProtectControlGroups = true;
         ProtectHostname = true;
         ProtectClock = true;
-        RestrictAddressFamilies = [ "AF_UNIX" ];
+        RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" ];
         RestrictNamespaces = true;
         LockPersonality = true;
         RestrictRealtime = true;

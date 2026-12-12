@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  rust-and-packaging:
+    name: Build & Test (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            label: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            label: aarch64 (experimental)
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libpam0g-dev libturbojpeg0-dev \
+            cmake qt6-base-dev qt6-declarative-dev \
+            shellcheck python3
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.arch }}-cargo-
+
+      - name: Check workspace (default features)
+        run: cargo check --workspace
+
+      - name: Run unit tests (--lib --features test-camera)
+        run: cargo test --workspace --lib --features test-camera
+
+      - name: Run Snapdragon & multi-backend camera tests (no hardware required)
+        run: cargo test -p face-core --test snapdragon_camera --features test-camera
+
+      - name: Run model-free e2e_core security & config tests
+        run: |
+          cargo test -p face-core --test e2e_core --features test-camera config_parses_render_config_and_template
+          cargo test -p face-core --test e2e_core --features test-camera mock_sysfs_and_v4l2loopback_rejection
+          cargo test -p face-core --test e2e_core --features test-camera aead_template_store_roundtrip_and_k5_outlier_rejection
+          cargo test -p face-core --test e2e_core --features test-camera attention_config_validation_and_pose_invariants
+
+      - name: Build Qt 6 miru-enroll onboarding app
+        run: |
+          cmake -S onboarding -B onboarding/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build onboarding/build -j"$(nproc)"
+
+      - name: Lint packaging shell scripts (shellcheck)
+        run: |
+          shellcheck \
+            packaging/quick-install.sh \
+            packaging/install.sh \
+            packaging/uninstall.sh \
+            packaging/fetch-models.sh \
+            packaging/switch-engine.sh \
+            packaging/arch/build-pkg.sh \
+            packaging/deb/build-deb.sh \
+            packaging/rpm/build-rpm.sh
+
+      - name: Validate Python config renderers & smoke-render config.toml
+        run: |
+          python3 -m py_compile packaging/config/render_config.py packaging/nix/render-nix-config.py
+          tmp_cfg="$(mktemp)"
+          python3 packaging/config/render_config.py \
+            --selection benchmarks/selection.json \
+            --arch "${{ matrix.arch }}" \
+            --models-dir /var/lib/miru/models \
+            --output "$tmp_cfg"
+          python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$tmp_cfg"
+          rm -f "$tmp_cfg"

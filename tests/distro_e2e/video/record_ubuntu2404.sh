@@ -132,14 +132,16 @@ done
 [[ "$READY" -eq 1 ]] || { tail -n 40 /work/console.log >&2 || true; fail "SSH timeout"; }
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "cloud-init status --wait >/dev/null 2>&1 || true"
 
-# 4. Stage Miru 0.1.1 .deb + models + fixtures + test-camera mirud into VM
-log "Copying Miru v0.1.1 packages, 7 ONNX models, and test-camera fixtures into VM..."
+# 4. Stage Miru .deb + models + fixtures + test-camera mirud into VM
+MIRU_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' /repo/Cargo.toml | head -n1)"
+MIRU_VER="${MIRU_VER:-0.1.3}"
+log "Copying Miru v${MIRU_VER} packages, 7 ONNX models, and test-camera fixtures into VM..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mkdir -p /tmp/stage/dist /tmp/stage/models /tmp/stage/fixtures"
 scp "${SCP_OPTS[@]}" \
-  /repo/dist/miru_0.1.2-1_amd64.deb \
-  /repo/dist/miru_0.1.2-1_amd64.deb.sha256 \
-  /repo/dist/miru-enroll_0.1.2-1_amd64.deb \
-  /repo/dist/miru-enroll_0.1.2-1_amd64.deb.sha256 \
+  "/repo/dist/miru_${MIRU_VER}-1_amd64.deb" \
+  "/repo/dist/miru_${MIRU_VER}-1_amd64.deb.sha256" \
+  "/repo/dist/miru-enroll_${MIRU_VER}-1_amd64.deb" \
+  "/repo/dist/miru-enroll_${MIRU_VER}-1_amd64.deb.sha256" \
   /repo/dist/install-miru.sh \
   /repo/dist/SHA256SUMS.txt \
   root@127.0.0.1:/tmp/stage/dist/ >/dev/null
@@ -147,8 +149,8 @@ scp "${SCP_OPTS[@]}" /repo/benchmarks/assets/models/*.onnx root@127.0.0.1:/tmp/s
 scp "${SCP_OPTS[@]}" /shared/bin/mirud-deb root@127.0.0.1:/tmp/stage/mirud-test >/dev/null
 tar -C /shared/fixtures -cf - . | ssh "${SSH_OPTS[@]}" root@127.0.0.1 "tar -C /tmp/stage/fixtures -xf -"
 
-# 5. Provision GNOME Desktop + GDM3 + Miru v0.1.1 inside VM
-log "Installing Ubuntu GNOME desktop, GDM3, and Miru v0.1.1 inside VM..."
+# 5. Provision GNOME Desktop + GDM3 + Miru inside VM
+log "Installing Ubuntu GNOME desktop, GDM3, and Miru v${MIRU_VER} inside VM..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 bash -s <<'GUEST_EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -169,7 +171,7 @@ AutomaticLogin=miru
 WaylandEnable=false
 EOF
 
-# Install Miru v0.1.1 from local dist
+# Install Miru v0.1.3 from local dist
 bash /tmp/stage/dist/install-miru.sh --local-dist /tmp/stage/dist --skip-models --no-pam
 
 # Copy verified ONNX models
@@ -238,7 +240,7 @@ cat > /home/miru/show_auth_log.sh <<'EOF'
 #!/usr/bin/env bash
 clear
 echo "=============================================================="
-echo "  MIRU v0.1.2 — AUTHENTICATED (Ubuntu 24.04 LTS GNOME)"
+echo "  MIRU v0.1.3 — AUTHENTICATED (Ubuntu 24.04 LTS GNOME)"
 echo "=============================================================="
 echo ""
 grep PRETTY_NAME /etc/os-release

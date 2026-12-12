@@ -138,8 +138,14 @@ install_file() {
 }
 
 detect_pam_security_dir() {
-  if [[ -d /usr/lib/x86_64-linux-gnu/security ]]; then
+  local host_arch
+  host_arch="$(uname -m)"
+  if [[ "$host_arch" == "aarch64" || "$host_arch" == "arm64" ]] && [[ -d /usr/lib/aarch64-linux-gnu/security ]]; then
+    printf '%s' "/usr/lib/aarch64-linux-gnu/security"
+  elif [[ -d /usr/lib/x86_64-linux-gnu/security ]]; then
     printf '%s' "/usr/lib/x86_64-linux-gnu/security"
+  elif [[ -d /usr/lib/aarch64-linux-gnu/security ]]; then
+    printf '%s' "/usr/lib/aarch64-linux-gnu/security"
   elif [[ ! -L /usr/lib64 && -d /usr/lib64/security ]]; then
     printf '%s' "/usr/lib64/security"
   else
@@ -199,9 +205,19 @@ PY
   rm -f "$tmp"
 }
 
+HOST_ARCH="$(uname -m)"
+if [[ "$HOST_ARCH" == "arm64" ]]; then
+  HOST_ARCH="aarch64"
+fi
+if [[ "$HOST_ARCH" == "aarch64" ]]; then
+  printf '[miru-install][EXPERIMENTAL] Snapdragon / aarch64 Linux laptops and tablets (including Surface Pro 12) are EXPERIMENTAL.\n'
+  printf '[miru-install][EXPERIMENTAL] Integrated MIPI/SoC cameras require libcamera-tools (cam), gstreamer1.0-libcamera (or pipewire-gstreamer), and v4l-utils.\n'
+fi
+
 PAM_SECURITY_DIR="$(detect_pam_security_dir)"
 log "Repo root: $REPO_ROOT"
 log "Stage root: ${STAGE_DIR:-/}"
+log "Host arch: $HOST_ARCH"
 log "PAM security dir: $PAM_SECURITY_DIR"
 log "Target user: $TARGET_USER (home: $TARGET_HOME)"
 
@@ -374,15 +390,16 @@ PY
   )
 fi
 
-# 5. Render /etc/miru/config.toml (auto-pins physical USB webcam from sysfs)
+# 5. Render /etc/miru/config.toml (auto-pins physical USB/MIPI camera from sysfs/libcamera)
 CFG_DST="$(stage_path /etc/miru/config.toml)"
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  printf '[dry-run] render %s (selection=%s)\n' "$CFG_DST" "$SELECTION_PATH"
+  printf '[dry-run] render %s (selection=%s arch=%s)\n' "$CFG_DST" "$SELECTION_PATH" "$HOST_ARCH"
 else
   python3 "$SCRIPT_DIR/config/render_config.py" \
     --selection "$SELECTION_PATH" \
     --template "$SCRIPT_DIR/config/config.toml.template" \
     --models-dir "/var/lib/miru/models" \
+    --arch "$HOST_ARCH" \
     --output "$CFG_DST"
   chmod 0644 "$CFG_DST"
   log "Wrote config to $CFG_DST"

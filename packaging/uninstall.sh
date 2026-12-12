@@ -37,7 +37,13 @@ TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)"
 
 log() { printf '[miru-uninstall] %s\n' "$*"; }
 stage_path() { [[ "$IS_LIVE" -eq 1 ]] && printf '%s' "$1" || printf '%s%s' "$STAGE_DIR" "$1"; }
-run_cmd() { [[ "$DRY_RUN" -eq 1 ]] && printf '[dry-run] %s\n' "$*" || "$@"; }
+run_cmd() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[dry-run] %s\n' "$*"
+  else
+    "$@"
+  fi
+}
 remove_path() {
   local p="$1"
   [[ -e "$p" || -L "$p" ]] || return 0
@@ -104,6 +110,7 @@ remove_path "$(stage_path /usr/bin/miru-enroll)"
 remove_path "$(stage_path /usr/bin/miru-indicator)"
 remove_path "$(stage_path /usr/lib/security/pam_miru.so)"
 remove_path "$(stage_path /usr/lib/x86_64-linux-gnu/security/pam_miru.so)"
+remove_path "$(stage_path /usr/lib/aarch64-linux-gnu/security/pam_miru.so)"
 if [[ ! -L "$(stage_path /usr/lib64)" ]]; then
   remove_path "$(stage_path /usr/lib64/security/pam_miru.so)"
 fi

@@ -190,6 +190,12 @@ fn config_parses_render_config_and_template() {
     assert!((tmpl_cfg.attention.max_pitch_ratio - 0.78).abs() < 1e-6);
     assert!((tmpl_cfg.attention.max_roll_deg - 25.0).abs() < 1e-6);
     assert_eq!(tmpl_cfg.security.attention_intra_threads, 2);
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(
+        cfg.security.ort_dylib_sha256,
+        "49852228a93995158b2a813d4df87d47a1b76b0eaa894507ef49e91b6d7954a"
+    );
+    #[cfg(not(target_arch = "aarch64"))]
     assert_eq!(
         cfg.security.ort_dylib_sha256,
         "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f"

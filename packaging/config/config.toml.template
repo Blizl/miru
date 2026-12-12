@@ -6,10 +6,17 @@ models_dir = "/var/lib/miru/models"
 
 [camera]
 device = "/dev/video0"
-# Auto-populated by packaging/install.sh from /sys/class/video4linux/video0/device
+backend = "auto"
+pin_mode = "auto"
+# Auto-populated by packaging/config/render_config.py from sysfs / libcamera:
+# USB webcam pin:
 # vendor_id = "0000"
 # product_id = "0000"
 # serial = ""
+# Platform / MIPI SoC camera pin (experimental on aarch64 laptops/tablets):
+# driver = "qcom-camss"
+# sysfs_path = "/sys/devices/platform/..."
+# libcamera_id = "/base/soc@0/..."
 width = 640
 height = 480
 fps = 30

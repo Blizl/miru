@@ -1,21 +1,40 @@
 use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
-use std::os::fd::{AsRawFd, OwnedFd};
-#[cfg(feature = "test-camera")]
-use std::path::PathBuf;
+use std::fs;
+use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::ptr;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-use crate::camera_pin::{self, PinError, PinnedDeviceInfo};
-use crate::config::CameraConfig;
+use crate::camera_pin::{
+    self, PinError, PinnedDeviceInfo, V4L2_CAP_STREAMING, V4L2_CAP_VIDEO_CAPTURE,
+    V4L2_CAP_VIDEO_CAPTURE_MPLANE,
+};
+use crate::config::{CameraBackend, CameraConfig, CameraPinMode};
 use crate::monotonic_ns;
 
 const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
+const V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE: u32 = 9;
 const V4L2_MEMORY_MMAP: u32 = 1;
 const V4L2_FIELD_ANY: u32 = 0;
+const VIDEO_MAX_PLANES: usize = 8;
 
-const V4L2_PIX_FMT_MJPEG: u32 = u32::from_le_bytes(*b"MJPG");
-const V4L2_PIX_FMT_YUYV: u32 = u32::from_le_bytes(*b"YUYV");
+pub const V4L2_PIX_FMT_MJPEG: u32 = u32::from_le_bytes(*b"MJPG");
+pub const V4L2_PIX_FMT_YUYV: u32 = u32::from_le_bytes(*b"YUYV");
+pub const V4L2_PIX_FMT_UYVY: u32 = u32::from_le_bytes(*b"UYVY");
+pub const V4L2_PIX_FMT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+pub const V4L2_PIX_FMT_NV12M: u32 = u32::from_le_bytes(*b"NM12");
+pub const V4L2_PIX_FMT_NV21: u32 = u32::from_le_bytes(*b"NV21");
+pub const V4L2_PIX_FMT_NV21M: u32 = u32::from_le_bytes(*b"NM21");
+pub const V4L2_PIX_FMT_YU12: u32 = u32::from_le_bytes(*b"YU12");
+pub const V4L2_PIX_FMT_YU12M: u32 = u32::from_le_bytes(*b"YM12");
+pub const V4L2_PIX_FMT_RGB24: u32 = u32::from_le_bytes(*b"RGB3");
+pub const V4L2_PIX_FMT_BGR24: u32 = u32::from_le_bytes(*b"BGR3");
 
 const VIDIOC_S_FMT: c_ulong = 0xc0d0_5605;
 const VIDIOC_REQBUFS: c_ulong = 0xc014_5608;
@@ -73,9 +92,39 @@ struct V4l2PixFormat {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct V4l2PlanePixFormat {
+    sizeimage: u32,
+    bytesperline: u32,
+    reserved: [u16; 6],
+}
+
+const _: () = assert!(std::mem::size_of::<V4l2PlanePixFormat>() == 20);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct V4l2PixFormatMplane {
+    width: u32,
+    height: u32,
+    pixelformat: u32,
+    field: u32,
+    colorspace: u32,
+    plane_fmt: [V4l2PlanePixFormat; VIDEO_MAX_PLANES],
+    num_planes: u8,
+    flags: u8,
+    ycbcr_enc: u8,
+    quantization: u8,
+    xfer_func: u8,
+    reserved: [u8; 7],
+}
+
+const _: () = assert!(std::mem::size_of::<V4l2PixFormatMplane>() == 192);
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 union V4l2FormatUnion {
     pix: V4l2PixFormat,
+    pix_mp: V4l2PixFormatMplane,
     raw_data: [u8; 200],
 }
 
@@ -113,6 +162,26 @@ struct V4l2Timecode {
     hours: u8,
     userbits: [u8; 4],
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union V4l2PlaneM {
+    mem_offset: u32,
+    userptr: c_ulong,
+    fd: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct V4l2Plane {
+    bytesused: u32,
+    length: u32,
+    m: V4l2PlaneM,
+    data_offset: u32,
+    reserved: [u32; 11],
+}
+
+const _: () = assert!(std::mem::size_of::<V4l2Plane>() == 64);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -205,6 +274,11 @@ pub enum CaptureError {
     EndOfStream,
     #[error("libturbojpeg error: {0}")]
     JpegDecode(String),
+    #[error("camera backend error ({backend}): {message}")]
+    Backend {
+        backend: &'static str,
+        message: String,
+    },
     #[error("camera session is already closed")]
     Closed,
     #[error("test-camera replay error: {0}")]
@@ -250,6 +324,11 @@ impl Drop for MmapBuffer {
             self.length = 0;
         }
     }
+}
+
+struct V4l2MappedBuffer {
+    planes: Vec<MmapBuffer>,
+    qbuf_planes: Box<[V4l2Plane; VIDEO_MAX_PLANES]>,
 }
 
 struct TurboJpegDecompressor {
@@ -358,37 +437,320 @@ fn xioctl<T>(fd: i32, req: c_ulong, arg: *mut T, op: &'static str) -> Result<(),
     }
 }
 
-fn yuyv_to_rgb24(yuyv: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let total_px = (width as usize) * (height as usize);
-    let mut rgb = vec![0u8; total_px * 3];
-    let pairs = total_px / 2;
-    for i in 0..pairs {
-        let src_idx = i * 4;
-        if src_idx + 3 >= yuyv.len() {
-            break;
+#[inline(always)]
+fn yuv_to_rgb_pixel(y: i32, u: i32, v: i32) -> [u8; 3] {
+    let c = y - 16;
+    let d = u - 128;
+    let e = v - 128;
+    let r = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+    let g = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+    let b = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+    [r, g, b]
+}
+
+pub fn yuyv_to_rgb24_strided(yuyv: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let row_stride = (stride as usize).max(w * 2);
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let src_row_start = row * row_stride;
+        let dst_row_start = row * w * 3;
+        let pairs = w / 2;
+        for pair in 0..pairs {
+            let s = src_row_start + pair * 4;
+            if s + 3 >= yuyv.len() {
+                break;
+            }
+            let y0 = yuyv[s] as i32;
+            let u = yuyv[s + 1] as i32;
+            let y1 = yuyv[s + 2] as i32;
+            let v = yuyv[s + 3] as i32;
+            let d = dst_row_start + pair * 6;
+            let p0 = yuv_to_rgb_pixel(y0, u, v);
+            let p1 = yuv_to_rgb_pixel(y1, u, v);
+            rgb[d..d + 3].copy_from_slice(&p0);
+            rgb[d + 3..d + 6].copy_from_slice(&p1);
         }
-        let y0 = yuyv[src_idx] as i32;
-        let u = yuyv[src_idx + 1] as i32 - 128;
-        let y1 = yuyv[src_idx + 2] as i32;
-        let v = yuyv[src_idx + 3] as i32 - 128;
-
-        let c0 = y0 - 16;
-        let c1 = y1 - 16;
-        let r_add = 409 * v + 128;
-        let g_add = -100 * u - 208 * v + 128;
-        let b_add = 516 * u + 128;
-
-        let dst0 = i * 6;
-        rgb[dst0] = ((298 * c0 + r_add) >> 8).clamp(0, 255) as u8;
-        rgb[dst0 + 1] = ((298 * c0 + g_add) >> 8).clamp(0, 255) as u8;
-        rgb[dst0 + 2] = ((298 * c0 + b_add) >> 8).clamp(0, 255) as u8;
-
-        rgb[dst0 + 3] = ((298 * c1 + r_add) >> 8).clamp(0, 255) as u8;
-        rgb[dst0 + 4] = ((298 * c1 + g_add) >> 8).clamp(0, 255) as u8;
-        rgb[dst0 + 5] = ((298 * c1 + b_add) >> 8).clamp(0, 255) as u8;
     }
     rgb
 }
+
+pub fn yuyv_to_rgb24(yuyv: &[u8], width: u32, height: u32) -> Vec<u8> {
+    yuyv_to_rgb24_strided(yuyv, width, height, width * 2)
+}
+
+pub fn uyvy_to_rgb24(uyvy: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let row_stride = (stride as usize).max(w * 2);
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let src_row_start = row * row_stride;
+        let dst_row_start = row * w * 3;
+        let pairs = w / 2;
+        for pair in 0..pairs {
+            let s = src_row_start + pair * 4;
+            if s + 3 >= uyvy.len() {
+                break;
+            }
+            let u = uyvy[s] as i32;
+            let y0 = uyvy[s + 1] as i32;
+            let v = uyvy[s + 2] as i32;
+            let y1 = uyvy[s + 3] as i32;
+            let d = dst_row_start + pair * 6;
+            let p0 = yuv_to_rgb_pixel(y0, u, v);
+            let p1 = yuv_to_rgb_pixel(y1, u, v);
+            rgb[d..d + 3].copy_from_slice(&p0);
+            rgb[d + 3..d + 6].copy_from_slice(&p1);
+        }
+    }
+    rgb
+}
+
+pub fn nv12_to_rgb24(
+    y_plane: &[u8],
+    uv_plane: &[u8],
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    uv_stride: u32,
+) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let ys = (y_stride as usize).max(w);
+    let uvs = (uv_stride as usize).max(w);
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let y_row = row * ys;
+        let uv_row = (row / 2) * uvs;
+        let dst_row = row * w * 3;
+        for col in 0..w {
+            let y_idx = y_row + col;
+            let uv_idx = uv_row + (col / 2) * 2;
+            let y = y_plane.get(y_idx).copied().unwrap_or(16) as i32;
+            let u = uv_plane.get(uv_idx).copied().unwrap_or(128) as i32;
+            let v = uv_plane.get(uv_idx + 1).copied().unwrap_or(128) as i32;
+            let px = yuv_to_rgb_pixel(y, u, v);
+            let d = dst_row + col * 3;
+            rgb[d..d + 3].copy_from_slice(&px);
+        }
+    }
+    rgb
+}
+
+pub fn nv21_to_rgb24(
+    y_plane: &[u8],
+    vu_plane: &[u8],
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    vu_stride: u32,
+) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let ys = (y_stride as usize).max(w);
+    let vus = (vu_stride as usize).max(w);
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let y_row = row * ys;
+        let vu_row = (row / 2) * vus;
+        let dst_row = row * w * 3;
+        for col in 0..w {
+            let y_idx = y_row + col;
+            let vu_idx = vu_row + (col / 2) * 2;
+            let y = y_plane.get(y_idx).copied().unwrap_or(16) as i32;
+            let v = vu_plane.get(vu_idx).copied().unwrap_or(128) as i32;
+            let u = vu_plane.get(vu_idx + 1).copied().unwrap_or(128) as i32;
+            let px = yuv_to_rgb_pixel(y, u, v);
+            let d = dst_row + col * 3;
+            rgb[d..d + 3].copy_from_slice(&px);
+        }
+    }
+    rgb
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn yu12_to_rgb24(
+    y_plane: &[u8],
+    u_plane: &[u8],
+    v_plane: &[u8],
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    u_stride: u32,
+    v_stride: u32,
+) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let ys = (y_stride as usize).max(w);
+    let us = (u_stride as usize).max(w.div_ceil(2));
+    let vs = (v_stride as usize).max(w.div_ceil(2));
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let y_row = row * ys;
+        let u_row = (row / 2) * us;
+        let v_row = (row / 2) * vs;
+        let dst_row = row * w * 3;
+        for col in 0..w {
+            let y = y_plane.get(y_row + col).copied().unwrap_or(16) as i32;
+            let u = u_plane.get(u_row + col / 2).copied().unwrap_or(128) as i32;
+            let v = v_plane.get(v_row + col / 2).copied().unwrap_or(128) as i32;
+            let px = yuv_to_rgb_pixel(y, u, v);
+            let d = dst_row + col * 3;
+            rgb[d..d + 3].copy_from_slice(&px);
+        }
+    }
+    rgb
+}
+
+pub fn bgr24_to_rgb24(bgr: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let row_stride = (stride as usize).max(w * 3);
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let src_row = row * row_stride;
+        let dst_row = row * w * 3;
+        for col in 0..w {
+            let s = src_row + col * 3;
+            if s + 2 >= bgr.len() {
+                break;
+            }
+            let d = dst_row + col * 3;
+            rgb[d] = bgr[s + 2];
+            rgb[d + 1] = bgr[s + 1];
+            rgb[d + 2] = bgr[s];
+        }
+    }
+    rgb
+}
+
+pub fn rgb24_to_rgb24(src: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let row_stride = (stride as usize).max(w * 3);
+    if row_stride == w * 3 && src.len() >= w * h * 3 {
+        return src[..w * h * 3].to_vec();
+    }
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let src_row = row * row_stride;
+        let dst_row = row * w * 3;
+        let avail = src.len().saturating_sub(src_row).min(w * 3);
+        if avail > 0 {
+            rgb[dst_row..dst_row + avail].copy_from_slice(&src[src_row..src_row + avail]);
+        }
+    }
+    rgb
+}
+
+/// Decodes raw V4L2 single-planar or multi-planar frame slices into packed RGB24.
+pub fn decode_v4l2_planes_to_rgb24(
+    pixelformat: u32,
+    width: u32,
+    height: u32,
+    planes: &[&[u8]],
+    strides: &[u32],
+) -> Result<Vec<u8>, CaptureError> {
+    let p0 = planes.first().copied().unwrap_or(&[]);
+    let s0 = strides.first().copied().unwrap_or(0);
+    match pixelformat {
+        V4L2_PIX_FMT_YUYV => Ok(yuyv_to_rgb24_strided(p0, width, height, s0)),
+        V4L2_PIX_FMT_UYVY => Ok(uyvy_to_rgb24(p0, width, height, s0)),
+        V4L2_PIX_FMT_RGB24 => Ok(rgb24_to_rgb24(p0, width, height, s0)),
+        V4L2_PIX_FMT_BGR24 => Ok(bgr24_to_rgb24(p0, width, height, s0)),
+        V4L2_PIX_FMT_NV12 | V4L2_PIX_FMT_NV12M => {
+            let y_stride = s0.max(width);
+            if planes.len() >= 2 {
+                let uv_stride = strides.get(1).copied().unwrap_or(y_stride).max(width);
+                Ok(nv12_to_rgb24(
+                    planes[0], planes[1], width, height, y_stride, uv_stride,
+                ))
+            } else {
+                let y_len = (y_stride as usize).saturating_mul(height as usize);
+                let y = p0.get(..y_len.min(p0.len())).unwrap_or(&[]);
+                let uv = p0.get(y_len.min(p0.len())..).unwrap_or(&[]);
+                Ok(nv12_to_rgb24(y, uv, width, height, y_stride, y_stride))
+            }
+        }
+        V4L2_PIX_FMT_NV21 | V4L2_PIX_FMT_NV21M => {
+            let y_stride = s0.max(width);
+            if planes.len() >= 2 {
+                let vu_stride = strides.get(1).copied().unwrap_or(y_stride).max(width);
+                Ok(nv21_to_rgb24(
+                    planes[0], planes[1], width, height, y_stride, vu_stride,
+                ))
+            } else {
+                let y_len = (y_stride as usize).saturating_mul(height as usize);
+                let y = p0.get(..y_len.min(p0.len())).unwrap_or(&[]);
+                let vu = p0.get(y_len.min(p0.len())..).unwrap_or(&[]);
+                Ok(nv21_to_rgb24(y, vu, width, height, y_stride, y_stride))
+            }
+        }
+        V4L2_PIX_FMT_YU12 | V4L2_PIX_FMT_YU12M => {
+            let y_stride = s0.max(width);
+            if planes.len() >= 3 {
+                let u_stride = strides
+                    .get(1)
+                    .copied()
+                    .unwrap_or(y_stride / 2)
+                    .max(width.div_ceil(2));
+                let v_stride = strides
+                    .get(2)
+                    .copied()
+                    .unwrap_or(u_stride)
+                    .max(width.div_ceil(2));
+                Ok(yu12_to_rgb24(
+                    planes[0], planes[1], planes[2], width, height, y_stride, u_stride, v_stride,
+                ))
+            } else {
+                let uv_stride = (y_stride / 2).max(width.div_ceil(2));
+                let y_len = (y_stride as usize).saturating_mul(height as usize);
+                let uv_len = (uv_stride as usize).saturating_mul((height as usize).div_ceil(2));
+                let y = p0.get(..y_len.min(p0.len())).unwrap_or(&[]);
+                let u_end = (y_len + uv_len).min(p0.len());
+                let u = p0.get(y_len.min(p0.len())..u_end).unwrap_or(&[]);
+                let v = p0.get(u_end..).unwrap_or(&[]);
+                Ok(yu12_to_rgb24(
+                    y, u, v, width, height, y_stride, uv_stride, uv_stride,
+                ))
+            }
+        }
+        other => Err(CaptureError::UnsupportedPixelFormat(other)),
+    }
+}
+
+fn is_supported_v4l2_pixfmt(pixfmt: u32) -> bool {
+    matches!(
+        pixfmt,
+        V4L2_PIX_FMT_MJPEG
+            | V4L2_PIX_FMT_YUYV
+            | V4L2_PIX_FMT_UYVY
+            | V4L2_PIX_FMT_NV12
+            | V4L2_PIX_FMT_NV12M
+            | V4L2_PIX_FMT_NV21
+            | V4L2_PIX_FMT_NV21M
+            | V4L2_PIX_FMT_YU12
+            | V4L2_PIX_FMT_YU12M
+            | V4L2_PIX_FMT_RGB24
+            | V4L2_PIX_FMT_BGR24
+    )
+}
+
+const V4L2_FORMAT_PRIORITY: &[u32] = &[
+    V4L2_PIX_FMT_MJPEG,
+    V4L2_PIX_FMT_YUYV,
+    V4L2_PIX_FMT_UYVY,
+    V4L2_PIX_FMT_NV12,
+    V4L2_PIX_FMT_NV12M,
+    V4L2_PIX_FMT_NV21,
+    V4L2_PIX_FMT_NV21M,
+    V4L2_PIX_FMT_YU12,
+    V4L2_PIX_FMT_YU12M,
+    V4L2_PIX_FMT_RGB24,
+    V4L2_PIX_FMT_BGR24,
+];
 
 pub struct V4l2Camera {
     fd: Option<OwnedFd>,
@@ -396,9 +758,108 @@ pub struct V4l2Camera {
     pub width: u32,
     pub height: u32,
     pub pixelformat: u32,
-    buffers: Vec<MmapBuffer>,
+    buf_type: u32,
+    num_planes: usize,
+    strides: [u32; VIDEO_MAX_PLANES],
+    buffers: Vec<V4l2MappedBuffer>,
+    dq_planes: Box<[V4l2Plane; VIDEO_MAX_PLANES]>,
     streaming: bool,
     tj: TurboJpegDecompressor,
+}
+
+fn zero_plane() -> V4l2Plane {
+    V4l2Plane {
+        bytesused: 0,
+        length: 0,
+        m: V4l2PlaneM { mem_offset: 0 },
+        data_offset: 0,
+        reserved: [0; 11],
+    }
+}
+
+fn try_negotiate_single_planar(
+    raw_fd: i32,
+    config: &CameraConfig,
+) -> Option<(u32, u32, u32, usize, [u32; VIDEO_MAX_PLANES])> {
+    for &pixfmt in V4L2_FORMAT_PRIORITY {
+        // SAFETY: zeroed union + valid fields.
+        let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
+        fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        fmt.fmt.pix = V4l2PixFormat {
+            width: config.width,
+            height: config.height,
+            pixelformat: pixfmt,
+            field: V4L2_FIELD_ANY,
+            bytesperline: 0,
+            sizeimage: 0,
+            colorspace: 0,
+            priv_: 0,
+            flags: 0,
+            ycbcr_enc: 0,
+            quantization: 0,
+            xfer_func: 0,
+        };
+        if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
+            // SAFETY: `pix` is the active union field for `V4L2_BUF_TYPE_VIDEO_CAPTURE`.
+            let pix = unsafe { fmt.fmt.pix };
+            if is_supported_v4l2_pixfmt(pix.pixelformat) {
+                let mut strides = [0u32; VIDEO_MAX_PLANES];
+                strides[0] = pix.bytesperline;
+                return Some((
+                    pix.width,
+                    pix.height,
+                    pix.pixelformat,
+                    1,
+                    strides,
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn try_negotiate_mplane(
+    raw_fd: i32,
+    config: &CameraConfig,
+) -> Option<(u32, u32, u32, usize, [u32; VIDEO_MAX_PLANES])> {
+    for &pixfmt in V4L2_FORMAT_PRIORITY {
+        // SAFETY: zeroed union + valid fields.
+        let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
+        fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        fmt.fmt.pix_mp = V4l2PixFormatMplane {
+            width: config.width,
+            height: config.height,
+            pixelformat: pixfmt,
+            field: V4L2_FIELD_ANY,
+            colorspace: 0,
+            plane_fmt: [V4l2PlanePixFormat::default(); VIDEO_MAX_PLANES],
+            num_planes: 0,
+            flags: 0,
+            ycbcr_enc: 0,
+            quantization: 0,
+            xfer_func: 0,
+            reserved: [0; 7],
+        };
+        if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
+            // SAFETY: `pix_mp` is the active union field for `V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE`.
+            let pix_mp = unsafe { fmt.fmt.pix_mp };
+            if is_supported_v4l2_pixfmt(pix_mp.pixelformat) {
+                let num_planes = (pix_mp.num_planes as usize).clamp(1, VIDEO_MAX_PLANES);
+                let mut strides = [0u32; VIDEO_MAX_PLANES];
+                for p in 0..num_planes {
+                    strides[p] = pix_mp.plane_fmt[p].bytesperline;
+                }
+                return Some((
+                    pix_mp.width,
+                    pix_mp.height,
+                    pix_mp.pixelformat,
+                    num_planes,
+                    strides,
+                ));
+            }
+        }
+    }
+    None
 }
 
 impl V4l2Camera {
@@ -406,41 +867,33 @@ impl V4l2Camera {
         let (fd, pin_info) = camera_pin::open_pinned_device(config)?;
         let raw_fd = fd.as_raw_fd();
 
-        // Try MJPG first, fall back to YUYV.
-        let mut negotiated_fmt = None;
-        for &pixfmt in &[V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_YUYV] {
-            // SAFETY: zeroed union + valid fields.
-            let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
-            fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            fmt.fmt.pix = V4l2PixFormat {
-                width: config.width,
-                height: config.height,
-                pixelformat: pixfmt,
-                field: V4L2_FIELD_ANY,
-                bytesperline: 0,
-                sizeimage: 0,
-                colorspace: 0,
-                priv_: 0,
-                flags: 0,
-                ycbcr_enc: 0,
-                quantization: 0,
-                xfer_func: 0,
-            };
-            if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
-                // SAFETY: `pix` is the active union field for capture.
-                let pix = unsafe { fmt.fmt.pix };
-                if pix.pixelformat == V4L2_PIX_FMT_MJPEG || pix.pixelformat == V4L2_PIX_FMT_YUYV {
-                    negotiated_fmt = Some(pix);
-                    break;
-                }
-            }
-        }
+        let has_sp = (pin_info.capabilities & V4L2_CAP_VIDEO_CAPTURE) != 0;
+        let has_mp = (pin_info.capabilities & V4L2_CAP_VIDEO_CAPTURE_MPLANE) != 0;
 
-        let pix = negotiated_fmt.ok_or(CaptureError::UnsupportedPixelFormat(0))?;
+        let (buf_type, width, height, pixelformat, num_planes, strides) = if has_sp {
+            if let Some((w, h, fmt, np, st)) = try_negotiate_single_planar(raw_fd, config) {
+                (V4L2_BUF_TYPE_VIDEO_CAPTURE, w, h, fmt, np, st)
+            } else if has_mp {
+                let (w, h, fmt, np, st) = try_negotiate_mplane(raw_fd, config)
+                    .ok_or(CaptureError::UnsupportedPixelFormat(0))?;
+                (V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, w, h, fmt, np, st)
+            } else {
+                return Err(CaptureError::UnsupportedPixelFormat(0));
+            }
+        } else if has_mp {
+            let (w, h, fmt, np, st) = try_negotiate_mplane(raw_fd, config)
+                .ok_or(CaptureError::UnsupportedPixelFormat(0))?;
+            (V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, w, h, fmt, np, st)
+        } else {
+            return Err(CaptureError::Pin(PinError::MissingCaptureCap {
+                device: pin_info.device_path.display().to_string(),
+                caps: pin_info.capabilities,
+            }));
+        };
 
         // Best-effort FPS configuration (some cameras ignore S_PARM).
         let mut parm: V4l2StreamParm = unsafe { std::mem::zeroed() };
-        parm.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        parm.type_ = buf_type;
         parm.parm.capture.timeperframe = V4l2Fract {
             numerator: 1,
             denominator: config.fps.max(1),
@@ -450,7 +903,7 @@ impl V4l2Camera {
         // Request 4 mmap ring buffers.
         let mut req = V4l2RequestBuffers {
             count: 4,
-            type_: V4L2_BUF_TYPE_VIDEO_CAPTURE,
+            type_: buf_type,
             memory: V4L2_MEMORY_MMAP,
             capabilities: 0,
             flags: 0,
@@ -461,90 +914,136 @@ impl V4l2Camera {
             return Err(CaptureError::NoBuffersAllocated);
         }
 
-        let mut buffers: Vec<MmapBuffer> = Vec::with_capacity(req.count as usize);
+        let mut buffers: Vec<V4l2MappedBuffer> = Vec::with_capacity(req.count as usize);
         for idx in 0..req.count {
+            let mut qbuf_planes = Box::new([zero_plane(); VIDEO_MAX_PLANES]);
             let mut buf: V4l2Buffer = unsafe { std::mem::zeroed() };
-            buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            buf.type_ = buf_type;
             buf.memory = V4L2_MEMORY_MMAP;
             buf.index = idx;
+            if buf_type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE {
+                buf.length = num_planes as u32;
+                buf.m.planes = qbuf_planes.as_mut_ptr() as *mut c_void;
+            }
             xioctl(raw_fd, VIDIOC_QUERYBUF, &mut buf, "VIDIOC_QUERYBUF")?;
 
-            let offset = unsafe { buf.m.offset };
-            let length = buf.length as usize;
-            // SAFETY: kernel-provided V4L2 mmap offset & length.
-            let ptr = unsafe {
-                libc::mmap(
-                    ptr::null_mut(),
+            let mut mapped_planes = Vec::with_capacity(num_planes);
+            if buf_type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE {
+                for p in 0..num_planes {
+                    let offset = unsafe { qbuf_planes[p].m.mem_offset };
+                    let length = qbuf_planes[p].length as usize;
+                    let ptr = unsafe {
+                        libc::mmap(
+                            ptr::null_mut(),
+                            length,
+                            libc::PROT_READ | libc::PROT_WRITE,
+                            libc::MAP_SHARED,
+                            raw_fd,
+                            offset as libc::off_t,
+                        )
+                    };
+                    if ptr == libc::MAP_FAILED {
+                        let err = std::io::Error::last_os_error();
+                        return Err(CaptureError::MmapFailed {
+                            index: idx,
+                            source: err,
+                        });
+                    }
+                    mapped_planes.push(MmapBuffer {
+                        ptr: ptr as *mut u8,
+                        length,
+                    });
+                }
+            } else {
+                let offset = unsafe { buf.m.offset };
+                let length = buf.length as usize;
+                // SAFETY: kernel-provided V4L2 mmap offset & length.
+                let ptr = unsafe {
+                    libc::mmap(
+                        ptr::null_mut(),
+                        length,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_SHARED,
+                        raw_fd,
+                        offset as libc::off_t,
+                    )
+                };
+                if ptr == libc::MAP_FAILED {
+                    let err = std::io::Error::last_os_error();
+                    return Err(CaptureError::MmapFailed {
+                        index: idx,
+                        source: err,
+                    });
+                }
+                mapped_planes.push(MmapBuffer {
+                    ptr: ptr as *mut u8,
                     length,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    raw_fd,
-                    offset as libc::off_t,
-                )
-            };
-            if ptr == libc::MAP_FAILED {
-                let err = std::io::Error::last_os_error();
-                return Err(CaptureError::MmapFailed {
-                    index: idx,
-                    source: err,
                 });
             }
-            buffers.push(MmapBuffer {
-                ptr: ptr as *mut u8,
-                length,
+
+            buffers.push(V4l2MappedBuffer {
+                planes: mapped_planes,
+                qbuf_planes,
             });
         }
 
         let mut cam = Self {
             fd: Some(fd),
             pin_info,
-            width: pix.width,
-            height: pix.height,
-            pixelformat: pix.pixelformat,
+            width,
+            height,
+            pixelformat,
+            buf_type,
+            num_planes,
+            strides,
             buffers,
+            dq_planes: Box::new([zero_plane(); VIDEO_MAX_PLANES]),
             streaming: false,
             tj: TurboJpegDecompressor::new()?,
         };
 
-        for idx in 0..cam.buffers.len() as u32 {
-            let mut buf: V4l2Buffer = unsafe { std::mem::zeroed() };
-            buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            buf.memory = V4L2_MEMORY_MMAP;
-            buf.index = idx;
-            xioctl(raw_fd, VIDIOC_QBUF, &mut buf, "VIDIOC_QBUF")?;
+        for idx in 0..cam.buffers.len() {
+            cam.qbuf(raw_fd, idx)?;
         }
 
-        let mut buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        xioctl(raw_fd, VIDIOC_STREAMON, &mut buf_type, "VIDIOC_STREAMON")?;
+        let mut start_type = buf_type;
+        xioctl(raw_fd, VIDIOC_STREAMON, &mut start_type, "VIDIOC_STREAMON")?;
         cam.streaming = true;
         Ok(cam)
     }
 
+    fn qbuf(&mut self, raw_fd: i32, idx: usize) -> Result<(), CaptureError> {
+        let mut buf: V4l2Buffer = unsafe { std::mem::zeroed() };
+        buf.type_ = self.buf_type;
+        buf.memory = V4L2_MEMORY_MMAP;
+        buf.index = idx as u32;
+        if self.buf_type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE {
+            for p in 0..self.num_planes {
+                self.buffers[idx].qbuf_planes[p].bytesused = 0;
+                self.buffers[idx].qbuf_planes[p].data_offset = 0;
+            }
+            buf.length = self.num_planes as u32;
+            buf.m.planes = self.buffers[idx].qbuf_planes.as_mut_ptr() as *mut c_void;
+        }
+        xioctl(raw_fd, VIDIOC_QBUF, &mut buf, "VIDIOC_QBUF")
+    }
+
+    fn dqbuf(&mut self, raw_fd: i32) -> Result<V4l2Buffer, CaptureError> {
+        let mut buf: V4l2Buffer = unsafe { std::mem::zeroed() };
+        buf.type_ = self.buf_type;
+        buf.memory = V4L2_MEMORY_MMAP;
+        if self.buf_type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE {
+            *self.dq_planes = [zero_plane(); VIDEO_MAX_PLANES];
+            buf.length = self.num_planes as u32;
+            buf.m.planes = self.dq_planes.as_mut_ptr() as *mut c_void;
+        }
+        xioctl(raw_fd, VIDIOC_DQBUF, &mut buf, "VIDIOC_DQBUF")?;
+        Ok(buf)
+    }
+
     fn poll_readable(&self, timeout_ms: i32) -> Result<bool, CaptureError> {
         let fd = self.fd.as_ref().ok_or(CaptureError::Closed)?.as_raw_fd();
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        loop {
-            // SAFETY: valid `pollfd` pointer.
-            let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-            if rc > 0 {
-                return Ok((pfd.revents & libc::POLLIN) != 0);
-            }
-            if rc == 0 {
-                return Ok(false);
-            }
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            return Err(CaptureError::Ioctl {
-                op: "poll",
-                source: err,
-            });
-        }
+        poll_fd_readable(fd, timeout_ms)
     }
 
     /// Drains any already-queued stale frames from the V4L2 ring buffer so the next read is fresh.
@@ -555,11 +1054,11 @@ impl V4l2Camera {
             if !self.poll_readable(0)? {
                 break;
             }
-            let mut buf: V4l2Buffer = unsafe { std::mem::zeroed() };
-            buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            buf.memory = V4L2_MEMORY_MMAP;
-            xioctl(raw_fd, VIDIOC_DQBUF, &mut buf, "VIDIOC_DQBUF")?;
-            xioctl(raw_fd, VIDIOC_QBUF, &mut buf, "VIDIOC_QBUF")?;
+            let buf = self.dqbuf(raw_fd)?;
+            let idx = buf.index as usize;
+            if idx < self.buffers.len() {
+                self.qbuf(raw_fd, idx)?;
+            }
             drained += 1;
         }
         Ok(drained)
@@ -590,24 +1089,18 @@ impl V4l2Camera {
             return Err(CaptureError::Timeout(timeout_ms));
         }
 
-        let mut buf: V4l2Buffer = unsafe { std::mem::zeroed() };
-        buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        buf.memory = V4L2_MEMORY_MMAP;
-        xioctl(raw_fd, VIDIOC_DQBUF, &mut buf, "VIDIOC_DQBUF")?;
-
+        let mut buf = self.dqbuf(raw_fd)?;
         let mut stale_dropped = 0usize;
         if drop_stale {
             for _ in 0..16 {
                 if !self.poll_readable(0)? {
                     break;
                 }
-                // A newer frame is already ready in the V4L2 ring buffer; re-queue the
-                // superseded buffer without JPEG decoding and advance to the newest one.
-                xioctl(raw_fd, VIDIOC_QBUF, &mut buf, "VIDIOC_QBUF")?;
-                buf = unsafe { std::mem::zeroed() };
-                buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-                buf.memory = V4L2_MEMORY_MMAP;
-                xioctl(raw_fd, VIDIOC_DQBUF, &mut buf, "VIDIOC_DQBUF")?;
+                let idx = buf.index as usize;
+                if idx < self.buffers.len() {
+                    self.qbuf(raw_fd, idx)?;
+                }
+                buf = self.dqbuf(raw_fd)?;
                 stale_dropped += 1;
             }
         }
@@ -615,25 +1108,70 @@ impl V4l2Camera {
         let ts_ns = monotonic_ns();
         let seq = buf.sequence;
         let idx = buf.index as usize;
-        let bytesused = buf.bytesused as usize;
 
         let decode_res = if idx < self.buffers.len() {
-            let cap_len = bytesused.min(self.buffers[idx].length);
-            // SAFETY: `idx` is within mapped buffers and `cap_len <= length`.
-            let slice = unsafe { std::slice::from_raw_parts(self.buffers[idx].ptr, cap_len) };
-            match self.pixelformat {
-                V4L2_PIX_FMT_MJPEG => self.tj.decode_rgb(slice),
-                V4L2_PIX_FMT_YUYV => {
-                    Ok((yuyv_to_rgb24(slice, self.width, self.height), self.width, self.height))
+            if self.buf_type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE {
+                let mut plane_slices: Vec<&[u8]> = Vec::with_capacity(self.num_planes);
+                for p in 0..self.num_planes.min(self.buffers[idx].planes.len()) {
+                    let mapped = &self.buffers[idx].planes[p];
+                    let data_offset = self.dq_planes[p].data_offset as usize;
+                    let bytesused = self.dq_planes[p].bytesused as usize;
+                    let end = if bytesused == 0 {
+                        mapped.length
+                    } else {
+                        bytesused.min(mapped.length)
+                    };
+                    let start = data_offset.min(end);
+                    // SAFETY: `mapped.ptr` is mmap'd for `mapped.length`, and `start <= end <= mapped.length`.
+                    let slice = unsafe {
+                        std::slice::from_raw_parts(mapped.ptr.add(start), end - start)
+                    };
+                    plane_slices.push(slice);
                 }
-                other => Err(CaptureError::UnsupportedPixelFormat(other)),
+                if self.pixelformat == V4L2_PIX_FMT_MJPEG {
+                    let p0 = plane_slices.first().copied().unwrap_or(&[]);
+                    self.tj.decode_rgb(p0)
+                } else {
+                    decode_v4l2_planes_to_rgb24(
+                        self.pixelformat,
+                        self.width,
+                        self.height,
+                        &plane_slices,
+                        &self.strides[..self.num_planes],
+                    )
+                    .map(|rgb| (rgb, self.width, self.height))
+                }
+            } else {
+                let bytesused = buf.bytesused as usize;
+                let mapped = &self.buffers[idx].planes[0];
+                let cap_len = bytesused.min(mapped.length);
+                // SAFETY: `idx` is within mapped buffers and `cap_len <= length`.
+                let slice = unsafe { std::slice::from_raw_parts(mapped.ptr, cap_len) };
+                if self.pixelformat == V4L2_PIX_FMT_MJPEG {
+                    self.tj.decode_rgb(slice)
+                } else {
+                    decode_v4l2_planes_to_rgb24(
+                        self.pixelformat,
+                        self.width,
+                        self.height,
+                        &[slice],
+                        &[self.strides[0]],
+                    )
+                    .map(|rgb| (rgb, self.width, self.height))
+                }
             }
         } else {
-            Err(CaptureError::Replay(format!("invalid V4L2 buffer index {idx}")))
+            Err(CaptureError::Replay(format!(
+                "invalid V4L2 buffer index {idx}"
+            )))
         };
 
         // Always re-queue buffer before propagating decode errors.
-        let q_res = xioctl(raw_fd, VIDIOC_QBUF, &mut buf, "VIDIOC_QBUF");
+        let q_res = if idx < self.buffers.len() {
+            self.qbuf(raw_fd, idx)
+        } else {
+            Ok(())
+        };
         let (rgb, width, height) = decode_res?;
         q_res?;
 
@@ -657,7 +1195,7 @@ impl V4l2Camera {
     fn close_inner(&mut self) {
         if let Some(fd) = self.fd.take() {
             if self.streaming {
-                let mut buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+                let mut buf_type = self.buf_type;
                 let _ = xioctl(
                     fd.as_raw_fd(),
                     VIDIOC_STREAMOFF,
@@ -675,6 +1213,1554 @@ impl V4l2Camera {
 impl Drop for V4l2Camera {
     fn drop(&mut self) {
         self.close_inner();
+    }
+}
+
+fn poll_fd_readable(fd: i32, timeout_ms: i32) -> Result<bool, CaptureError> {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: valid `pollfd` pointer.
+        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if rc > 0 {
+            return Ok((pfd.revents & (libc::POLLIN | libc::POLLHUP)) != 0);
+        }
+        if rc == 0 {
+            return Ok(false);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(CaptureError::Ioctl {
+            op: "poll",
+            source: err,
+        });
+    }
+}
+
+fn terminate_child(child: &mut Child) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    let pid = child.id() as libc::pid_t;
+    if pid > 0 {
+        // SAFETY: valid child PID spawned by this process.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if pid > 0 {
+        // SAFETY: valid child PID that ignored SIGTERM.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.wait();
+}
+
+enum PipeStreamSource {
+    Fd {
+        read_fd: Option<OwnedFd>,
+        child: Option<Child>,
+    },
+    #[cfg(any(test, feature = "test-camera"))]
+    Mock(Box<dyn Read + Send>),
+}
+
+impl PipeStreamSource {
+    fn read_exact_with_timeout(
+        &mut self,
+        pending: &mut Vec<u8>,
+        needed: usize,
+        timeout_ms: i32,
+        backend: &'static str,
+        stderr_tail: Option<&Arc<Mutex<String>>>,
+    ) -> Result<Vec<u8>, CaptureError> {
+        match self {
+            Self::Fd { read_fd, .. } => {
+                let fd = read_fd.as_ref().ok_or(CaptureError::Closed)?.as_raw_fd();
+                let deadline = if timeout_ms >= 0 {
+                    Some(Instant::now() + Duration::from_millis(timeout_ms as u64))
+                } else {
+                    None
+                };
+
+                let mut tmp = [0u8; 65536];
+                while pending.len() < needed {
+                    let rem_ms = match deadline {
+                        Some(dl) => {
+                            let now = Instant::now();
+                            if now >= dl {
+                                return Err(CaptureError::Timeout(timeout_ms));
+                            }
+                            (dl - now).as_millis().min(i32::MAX as u128) as i32
+                        }
+                        None => -1,
+                    };
+                    if !poll_fd_readable(fd, rem_ms)? {
+                        return Err(CaptureError::Timeout(timeout_ms));
+                    }
+                    // SAFETY: `fd` is open and `tmp` is writable for `tmp.len()` bytes.
+                    let n = unsafe {
+                        libc::read(fd, tmp.as_mut_ptr() as *mut c_void, tmp.len())
+                    };
+                    if n < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.raw_os_error() == Some(libc::EINTR)
+                            || err.raw_os_error() == Some(libc::EAGAIN)
+                        {
+                            continue;
+                        }
+                        return Err(CaptureError::Backend {
+                            backend,
+                            message: format!("pipe read failed: {err}"),
+                        });
+                    }
+                    if n == 0 {
+                        let diag = stderr_tail
+                            .and_then(|s| s.lock().ok())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        if let Some(msg) = diag
+                            && pending.is_empty()
+                        {
+                            return Err(CaptureError::Backend {
+                                backend,
+                                message: format!("stream ended prematurely: {msg}"),
+                            });
+                        }
+                        return Err(CaptureError::EndOfStream);
+                    }
+                    pending.extend_from_slice(&tmp[..n as usize]);
+                }
+
+                Ok(pending.drain(..needed).collect())
+            }
+            #[cfg(any(test, feature = "test-camera"))]
+            Self::Mock(reader) => {
+                let mut tmp = [0u8; 65536];
+                while pending.len() < needed {
+                    let want = (needed - pending.len()).min(tmp.len());
+                    let n = reader.read(&mut tmp[..want]).map_err(|e| CaptureError::Backend {
+                        backend,
+                        message: format!("mock stream read failed: {e}"),
+                    })?;
+                    if n == 0 {
+                        return Err(CaptureError::EndOfStream);
+                    }
+                    pending.extend_from_slice(&tmp[..n]);
+                }
+                Ok(pending.drain(..needed).collect())
+            }
+        }
+    }
+
+    fn drain_available(&mut self, pending: &mut Vec<u8>, frame_size: usize) -> Result<usize, CaptureError> {
+        if frame_size == 0 {
+            return Ok(0);
+        }
+        match self {
+            Self::Fd { read_fd, .. } => {
+                let fd = read_fd.as_ref().ok_or(CaptureError::Closed)?.as_raw_fd();
+                let mut tmp = [0u8; 65536];
+                for _ in 0..8 {
+                    if !poll_fd_readable(fd, 0)? {
+                        break;
+                    }
+                    // SAFETY: `fd` is open and `tmp` is writable.
+                    let n = unsafe { libc::read(fd, tmp.as_mut_ptr() as *mut c_void, tmp.len()) };
+                    if n <= 0 {
+                        break;
+                    }
+                    pending.extend_from_slice(&tmp[..n as usize]);
+                    if pending.len() >= frame_size * 4 {
+                        break;
+                    }
+                }
+                let complete = pending.len() / frame_size;
+                if complete > 0 {
+                    pending.drain(..complete * frame_size);
+                }
+                Ok(complete)
+            }
+            #[cfg(any(test, feature = "test-camera"))]
+            Self::Mock(_) => Ok(0),
+        }
+    }
+
+    fn close(&mut self) {
+        match self {
+            Self::Fd { read_fd, child } => {
+                drop(read_fd.take());
+                if let Some(mut c) = child.take() {
+                    terminate_child(&mut c);
+                }
+            }
+            #[cfg(any(test, feature = "test-camera"))]
+            Self::Mock(_) => {}
+        }
+    }
+}
+
+impl Drop for PipeStreamSource {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn command_in_path(bin: &str) -> bool {
+    if Path::new(bin).is_absolute() {
+        return Path::new(bin).is_file();
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
+fn gst_element_available(element: &str) -> bool {
+    if !command_in_path("gst-launch-1.0") || !command_in_path("gst-inspect-1.0") {
+        return false;
+    }
+    Command::new("gst-inspect-1.0")
+        .arg(element)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn spawn_bounded_stderr_drain(mut stderr: impl Read + Send + 'static) -> Arc<Mutex<String>> {
+    let buf = Arc::new(Mutex::new(String::new()));
+    let buf_clone = Arc::clone(&buf);
+    std::thread::spawn(move || {
+        let mut tmp = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut tmp) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut guard) = buf_clone.lock() {
+                if guard.len() < 16 * 1024 {
+                    guard.push_str(&String::from_utf8_lossy(&tmp[..n]));
+                }
+            }
+        }
+    });
+    buf
+}
+
+// ============================================================================
+// libcamera Backend (zero C++ link-time dependency)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibcameraCameraInfo {
+    pub id: String,
+    pub model: String,
+    pub location: Option<String>,
+    pub raw_line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CamStreamFormat {
+    pub width: u32,
+    pub height: u32,
+    pub pixelformat: String,
+    pub stride: Option<u32>,
+}
+
+fn infer_libcamera_location(model: &str, id: &str) -> Option<String> {
+    let combo = format!("{} {}", model.to_ascii_lowercase(), id.to_ascii_lowercase());
+    if combo.contains("front") || combo.contains("internal") || combo.contains("camf") {
+        Some("front".to_string())
+    } else if combo.contains("back") || combo.contains("rear") || combo.contains("camb") {
+        Some("back".to_string())
+    } else if combo.contains("external") || combo.contains("usb") {
+        Some("external".to_string())
+    } else {
+        None
+    }
+}
+
+pub fn parse_cam_list_output(stdout: &str) -> Vec<LibcameraCameraInfo> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some((prefix, rest)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if prefix.trim().is_empty() || !prefix.trim().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let rest = rest.trim();
+        let Some(open_paren) = rest.rfind('(') else {
+            continue;
+        };
+        if !rest.ends_with(')') || open_paren == 0 && rest.starts_with('(') {
+            let id = rest[open_paren + 1..rest.len().saturating_sub(1)]
+                .trim()
+                .to_string();
+            if id.is_empty() {
+                continue;
+            }
+            out.push(LibcameraCameraInfo {
+                location: infer_libcamera_location(&id, &id),
+                model: id.clone(),
+                id,
+                raw_line: trimmed.to_string(),
+            });
+            continue;
+        }
+        let id = rest[open_paren + 1..rest.len() - 1].trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let model_raw = rest[..open_paren].trim().trim_matches('\'').trim();
+        let model = if model_raw.is_empty() {
+            id.clone()
+        } else {
+            model_raw.to_string()
+        };
+        let location = infer_libcamera_location(&model, &id);
+        out.push(LibcameraCameraInfo {
+            id,
+            model,
+            location,
+            raw_line: trimmed.to_string(),
+        });
+    }
+    out
+}
+
+pub fn parse_gst_device_monitor_output(stdout: &str) -> Vec<LibcameraCameraInfo> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    let mut name = String::new();
+    let mut class = String::new();
+    let mut cam_name = String::new();
+    let mut location: Option<String> = None;
+
+    let flush_block = |out: &mut Vec<LibcameraCameraInfo>,
+                       name: &mut String,
+                       class: &mut String,
+                       cam_name: &mut String,
+                       location: &mut Option<String>| {
+        if !cam_name.is_empty() && (class.is_empty() || class.contains("Video/Source")) {
+            let model = if name.is_empty() {
+                cam_name.clone()
+            } else {
+                name.clone()
+            };
+            let loc = location
+                .take()
+                .or_else(|| infer_libcamera_location(&model, cam_name));
+            out.push(LibcameraCameraInfo {
+                id: cam_name.clone(),
+                model,
+                location: loc,
+                raw_line: format!("libcamerasrc camera-name={cam_name}"),
+            });
+        }
+        name.clear();
+        class.clear();
+        cam_name.clear();
+        *location = None;
+    };
+
+    for line in stdout.lines() {
+        let t = line.trim();
+        if t.starts_with("Device found:") {
+            if in_block {
+                flush_block(&mut out, &mut name, &mut class, &mut cam_name, &mut location);
+            }
+            in_block = true;
+            continue;
+        }
+        if !in_block {
+            continue;
+        }
+        if let Some(v) = t.strip_prefix("name  :") {
+            name = v.trim().to_string();
+        } else if let Some(v) = t.strip_prefix("class :") {
+            class = v.trim().to_string();
+        } else if let Some(idx) = t.find("camera-name=") {
+            let after = &t[idx + "camera-name=".len()..];
+            let token = after
+                .trim_start_matches(['"', '\''])
+                .split([' ', '"', '\'', '!'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !token.is_empty() {
+                cam_name = token.to_string();
+            }
+        } else if t.contains("api.libcamera.location")
+            && let Some((_, rhs)) = t.split_once('=')
+        {
+            let loc = rhs.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+            if !loc.is_empty() {
+                location = Some(loc);
+            }
+        }
+    }
+    if in_block {
+        flush_block(&mut out, &mut name, &mut class, &mut cam_name, &mut location);
+    }
+    out
+}
+
+fn is_libcamera_virtual_entry(cam: &LibcameraCameraInfo) -> bool {
+    let id_lower = cam.id.to_ascii_lowercase();
+    let model_lower = cam.model.to_ascii_lowercase();
+    if camera_pin::is_virtual_camera_name(&cam.id)
+        || camera_pin::is_virtual_camera_name(&cam.model)
+        || id_lower.contains("/sys/devices/virtual")
+        || id_lower.contains("virtual")
+        || model_lower.contains("virtual")
+    {
+        return true;
+    }
+    if cam.id.starts_with("/dev/video")
+        && let Some(dev_name) = Path::new(&cam.id).file_name().and_then(|n| n.to_str())
+    {
+        let dev_link = Path::new("/sys/class/video4linux")
+            .join(dev_name)
+            .join("device");
+        if let Ok(resolved) = fs::canonicalize(&dev_link)
+            && camera_pin::is_virtual_sysfs_path(&resolved, Path::new("/sys"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn filter_and_rank_libcamera_cameras(
+    cameras: Vec<LibcameraCameraInfo>,
+    config: &CameraConfig,
+) -> Result<Vec<LibcameraCameraInfo>, CaptureError> {
+    if let Some(pin_id) = config
+        .libcamera_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if config.reject_v4l2loopback
+            && (camera_pin::is_virtual_camera_name(pin_id)
+                || pin_id.to_ascii_lowercase().contains("/sys/devices/virtual"))
+        {
+            return Err(CaptureError::Pin(PinError::VirtualCameraRejected {
+                device: pin_id.to_string(),
+                reason: "libcamera_id matches virtual camera".to_string(),
+            }));
+        }
+        let matched: Vec<LibcameraCameraInfo> =
+            cameras.into_iter().filter(|c| c.id == pin_id).collect();
+        let Some(cam) = matched.into_iter().next() else {
+            return Err(CaptureError::Pin(PinError::PlatformMismatch {
+                device: pin_id.to_string(),
+                detail: format!("pinned libcamera_id '{pin_id}' not found"),
+            }));
+        };
+        if config.reject_v4l2loopback && is_libcamera_virtual_entry(&cam) {
+            return Err(CaptureError::Pin(PinError::VirtualCameraRejected {
+                device: cam.id,
+                reason: format!("virtual libcamera device '{}'", cam.model),
+            }));
+        }
+        return Ok(vec![cam]);
+    }
+
+    let had_any = !cameras.is_empty();
+    let mut physical = Vec::new();
+    let mut virtual_reason = None;
+    for cam in cameras {
+        if config.reject_v4l2loopback && is_libcamera_virtual_entry(&cam) {
+            if virtual_reason.is_none() {
+                virtual_reason = Some((cam.id, cam.model));
+            }
+            continue;
+        }
+        physical.push(cam);
+    }
+
+    if physical.is_empty() {
+        if had_any && let Some((vid_id, vid_model)) = virtual_reason {
+            if camera_pin::is_loopback_name(&vid_id) || camera_pin::is_loopback_name(&vid_model) {
+                return Err(CaptureError::Pin(PinError::V4l2LoopbackRejected {
+                    device: vid_id,
+                    driver: vid_model,
+                }));
+            }
+            return Err(CaptureError::Pin(PinError::VirtualCameraRejected {
+                device: vid_id,
+                reason: format!("virtual libcamera device '{vid_model}'"),
+            }));
+        }
+        return Err(CaptureError::Pin(PinError::NoMatchingPlatformDevice));
+    }
+
+    physical.sort_by_key(|c| {
+        let is_ir = camera_pin::is_ir_or_depth_sensor_name(&c.model)
+            || camera_pin::is_ir_or_depth_sensor_name(&c.id);
+        let loc_rank = match c.location.as_deref() {
+            Some("front") => 0u8,
+            None => 1u8,
+            Some("external") => 2u8,
+            Some("back") => 3u8,
+            Some(_) => 2u8,
+        };
+        (is_ir, loc_rank)
+    });
+
+    Ok(physical)
+}
+
+pub fn discover_libcamera_cameras(
+    config: &CameraConfig,
+) -> Result<Vec<LibcameraCameraInfo>, CaptureError> {
+    let mut raw = Vec::new();
+    if command_in_path("cam")
+        && let Ok(out) = Command::new("cam").arg("-l").output()
+        && out.status.success()
+    {
+        raw = parse_cam_list_output(&String::from_utf8_lossy(&out.stdout));
+    }
+    if raw.is_empty()
+        && command_in_path("gst-device-monitor-1.0")
+        && let Ok(out) = Command::new("gst-device-monitor-1.0")
+            .arg("Video/Source")
+            .output()
+        && out.status.success()
+    {
+        raw = parse_gst_device_monitor_output(&String::from_utf8_lossy(&out.stdout));
+    }
+    filter_and_rank_libcamera_cameras(raw, config)
+}
+
+#[cfg(any(test, feature = "test-camera"))]
+pub fn discover_libcamera_cameras_from_output(
+    cam_list_stdout: &str,
+    gst_monitor_stdout: Option<&str>,
+    config: &CameraConfig,
+) -> Result<Vec<LibcameraCameraInfo>, CaptureError> {
+    let mut raw = parse_cam_list_output(cam_list_stdout);
+    if raw.is_empty()
+        && let Some(gst_out) = gst_monitor_stdout
+    {
+        raw = parse_gst_device_monitor_output(gst_out);
+    }
+    filter_and_rank_libcamera_cameras(raw, config)
+}
+
+pub fn parse_cam_negotiated_format(log_text: &str) -> Option<CamStreamFormat> {
+    let mut width = None;
+    let mut height = None;
+    let mut pixelformat = None;
+    let mut stride = None;
+
+    for line in log_text.lines() {
+        for raw_tok in line.split_whitespace() {
+            let tok = raw_tok.trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '[' | ']'));
+            if let Some((dim_part, fmt_part)) = tok.split_once('-')
+                && let Some((w_s, h_s)) = dim_part.split_once('x')
+                && let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>())
+                && !fmt_part.is_empty()
+            {
+                width = Some(w);
+                height = Some(h);
+                pixelformat = Some(fmt_part.to_ascii_uppercase());
+            }
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(pos) = lower.find("stride") {
+            let after = &lower[pos + "stride".len()..];
+            let num_s: String = after
+                .trim_start_matches([':', '=', ' '])
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(st) = num_s.parse::<u32>()
+                && st > 0
+            {
+                stride = Some(st);
+            }
+        }
+    }
+
+    Some(CamStreamFormat {
+        width: width?,
+        height: height?,
+        pixelformat: pixelformat?,
+        stride,
+    })
+}
+
+fn cam_format_frame_bytes(fmt: &CamStreamFormat) -> Result<usize, CaptureError> {
+    if camera_pin::is_ir_or_depth_format_name(&fmt.pixelformat) {
+        return Err(CaptureError::UnsupportedPixelFormat(0));
+    }
+    let w = fmt.width as usize;
+    let h = fmt.height as usize;
+    if w == 0 || h == 0 {
+        return Err(CaptureError::Backend {
+            backend: "libcamera",
+            message: "negotiated zero frame dimensions".to_string(),
+        });
+    }
+    match fmt.pixelformat.as_str() {
+        "RGB888" | "RGB24" | "BGR888" | "BGR24" => {
+            let st = fmt.stride.unwrap_or(fmt.width * 3) as usize;
+            Ok(st.max(w * 3) * h)
+        }
+        "YUYV" | "UYVY" => {
+            let st = fmt.stride.unwrap_or(fmt.width * 2) as usize;
+            Ok(st.max(w * 2) * h)
+        }
+        "NV12" | "NV21" | "YU12" | "I420" => {
+            let st = fmt.stride.unwrap_or(fmt.width) as usize;
+            let y_bytes = st.max(w) * h;
+            let uv_rows = h.div_ceil(2);
+            let uv_bytes = st.max(w) * uv_rows;
+            Ok(y_bytes + uv_bytes)
+        }
+        _ => Err(CaptureError::UnsupportedPixelFormat(0)),
+    }
+}
+
+fn decode_cam_format_frame(fmt: &CamStreamFormat, raw: &[u8]) -> Result<Vec<u8>, CaptureError> {
+    let st = fmt.stride.unwrap_or(0);
+    match fmt.pixelformat.as_str() {
+        "RGB888" | "RGB24" => Ok(rgb24_to_rgb24(raw, fmt.width, fmt.height, st)),
+        "BGR888" | "BGR24" => Ok(bgr24_to_rgb24(raw, fmt.width, fmt.height, st)),
+        "YUYV" => Ok(yuyv_to_rgb24_strided(raw, fmt.width, fmt.height, st)),
+        "UYVY" => Ok(uyvy_to_rgb24(raw, fmt.width, fmt.height, st)),
+        "NV12" => decode_v4l2_planes_to_rgb24(
+            V4L2_PIX_FMT_NV12,
+            fmt.width,
+            fmt.height,
+            &[raw],
+            &[st],
+        ),
+        "NV21" => decode_v4l2_planes_to_rgb24(
+            V4L2_PIX_FMT_NV21,
+            fmt.width,
+            fmt.height,
+            &[raw],
+            &[st],
+        ),
+        "YU12" | "I420" => decode_v4l2_planes_to_rgb24(
+            V4L2_PIX_FMT_YU12,
+            fmt.width,
+            fmt.height,
+            &[raw],
+            &[st],
+        ),
+        _ => Err(CaptureError::UnsupportedPixelFormat(0)),
+    }
+}
+
+fn wait_for_cam_negotiated_format(
+    stdout: Option<Box<dyn Read + Send>>,
+    stderr: Option<Box<dyn Read + Send>>,
+    timeout: Duration,
+) -> Result<CamStreamFormat, CaptureError> {
+    let stream_count = usize::from(stdout.is_some()) + usize::from(stderr.is_some());
+    if stream_count == 0 {
+        return Err(CaptureError::Backend {
+            backend: "libcamera",
+            message: "cam child has neither stdout nor stderr".to_string(),
+        });
+    }
+
+    let log_state: Arc<(Mutex<(Option<CamStreamFormat>, String, usize)>, Condvar)> =
+        Arc::new((Mutex::new((None, String::new(), stream_count)), Condvar::new()));
+
+    let spawn_log_reader =
+        |mut stream: Box<dyn Read + Send>,
+         state: Arc<(Mutex<(Option<CamStreamFormat>, String, usize)>, Condvar)>| {
+            std::thread::spawn(move || {
+                let mut tmp = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&tmp[..n]);
+                    if let Ok(mut guard) = state.0.lock() {
+                        if guard.1.len() < 32 * 1024 {
+                            guard.1.push_str(&chunk);
+                        }
+                        if guard.0.is_none()
+                            && let Some(parsed) = parse_cam_negotiated_format(&guard.1)
+                        {
+                            guard.0 = Some(parsed);
+                            state.1.notify_all();
+                        }
+                    }
+                }
+                if let Ok(mut guard) = state.0.lock() {
+                    guard.2 = guard.2.saturating_sub(1);
+                    state.1.notify_all();
+                }
+            });
+        };
+
+    if let Some(out) = stdout {
+        spawn_log_reader(out, Arc::clone(&log_state));
+    }
+    if let Some(err) = stderr {
+        spawn_log_reader(err, Arc::clone(&log_state));
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut guard = log_state.0.lock().expect("cam log mutex poisoned");
+    while guard.0.is_none() && guard.2 > 0 {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let (g, _) = log_state
+            .1
+            .wait_timeout(guard, deadline - now)
+            .expect("cam log condvar poisoned");
+        guard = g;
+    }
+    match guard.0.clone() {
+        Some(fmt) => Ok(fmt),
+        None => {
+            let diag = guard.1.trim().to_string();
+            Err(CaptureError::Backend {
+                backend: "libcamera",
+                message: if diag.is_empty() {
+                    "cam exited or timed out before reporting stream format".to_string()
+                } else {
+                    format!("cam did not report stream format: {diag}")
+                },
+            })
+        }
+    }
+}
+
+pub struct LibcameraCamera {
+    pub pin_info: PinnedDeviceInfo,
+    pub format: CamStreamFormat,
+    frame_bytes: usize,
+    source: PipeStreamSource,
+    pending: Vec<u8>,
+    stderr_tail: Option<Arc<Mutex<String>>>,
+    sequence: u32,
+    closed: bool,
+}
+
+impl LibcameraCamera {
+    pub fn open(config: &CameraConfig) -> Result<Self, CaptureError> {
+        let cameras = discover_libcamera_cameras(config)?;
+        let selected = cameras
+            .into_iter()
+            .next()
+            .ok_or(CaptureError::Pin(PinError::NoMatchingPlatformDevice))?;
+
+        let pin_info = PinnedDeviceInfo {
+            device_path: PathBuf::from(&selected.id),
+            driver: config
+                .driver
+                .clone()
+                .unwrap_or_else(|| "libcamera".to_string()),
+            card: selected.model.clone(),
+            bus_info: selected.id.clone(),
+            vendor_id: String::new(),
+            product_id: String::new(),
+            serial: None,
+            capabilities: V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING,
+        };
+
+        if gst_element_available("libcamerasrc") {
+            return Self::open_gst_libcamerasrc(config, &selected, pin_info);
+        }
+        if command_in_path("cam") {
+            return Self::open_cam_cli(config, &selected, pin_info);
+        }
+
+        Err(CaptureError::Backend {
+            backend: "libcamera",
+            message: "neither gst-launch-1.0 (libcamerasrc) nor cam (libcamera-tools) is available"
+                .to_string(),
+        })
+    }
+
+    fn open_gst_libcamerasrc(
+        config: &CameraConfig,
+        selected: &LibcameraCameraInfo,
+        pin_info: PinnedDeviceInfo,
+    ) -> Result<Self, CaptureError> {
+        let caps_str = format!(
+            "video/x-raw,format=RGB,width={},height={}",
+            config.width, config.height
+        );
+        let mut child = Command::new("gst-launch-1.0")
+            .args([
+                "-q",
+                "libcamerasrc",
+                &format!("camera-name={}", selected.id),
+                "!",
+                "videoconvert",
+                "!",
+                "videoscale",
+                "!",
+                &caps_str,
+                "!",
+                "fdsink",
+                "fd=1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| CaptureError::Backend {
+                backend: "libcamera",
+                message: format!("failed to spawn gst-launch-1.0: {e}"),
+            })?;
+
+        let stdout = child.stdout.take().ok_or_else(|| CaptureError::Backend {
+            backend: "libcamera",
+            message: "gst-launch-1.0 stdout missing".to_string(),
+        })?;
+        let stderr_tail = child.stderr.take().map(spawn_bounded_stderr_drain);
+        let read_fd = OwnedFd::from(stdout);
+
+        let format = CamStreamFormat {
+            width: config.width,
+            height: config.height,
+            pixelformat: "RGB888".to_string(),
+            stride: Some(config.width * 3),
+        };
+        let frame_bytes = cam_format_frame_bytes(&format)?;
+
+        Ok(Self {
+            pin_info,
+            format,
+            frame_bytes,
+            source: PipeStreamSource::Fd {
+                read_fd: Some(read_fd),
+                child: Some(child),
+            },
+            pending: Vec::with_capacity(frame_bytes),
+            stderr_tail,
+            sequence: 0,
+            closed: false,
+        })
+    }
+
+    fn open_cam_cli(
+        config: &CameraConfig,
+        selected: &LibcameraCameraInfo,
+        pin_info: PinnedDeviceInfo,
+    ) -> Result<Self, CaptureError> {
+        let mut fds = [0i32; 2];
+        // SAFETY: valid 2-int buffer for pipe creation.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(CaptureError::Backend {
+                backend: "libcamera",
+                message: format!("pipe failed: {}", std::io::Error::last_os_error()),
+            });
+        }
+        let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+        let write_raw = fds[1];
+        // Set FD_CLOEXEC on parent read end so child doesn't inherit it.
+        // SAFETY: `read_fd` is valid.
+        unsafe {
+            libc::fcntl(read_fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+
+        let mut cmd = Command::new("cam");
+        cmd.args([
+            "-c",
+            &selected.id,
+            "-C",
+            "-s",
+            &format!("width={},height={}", config.width, config.height),
+            "--file",
+            &format!("/dev/fd/{write_raw}"),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        // Clear FD_CLOEXEC on the inherited write FD inside the child process before exec.
+        // SAFETY: `pre_exec` invokes async-signal-safe `fcntl` on `write_raw`.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(write_raw, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        let spawn_res = cmd.spawn();
+        // Always close parent's copy of write_fd immediately so EOF propagates when child exits.
+        // SAFETY: `write_raw` was returned by `pipe()`.
+        unsafe {
+            libc::close(write_raw);
+        }
+
+        let mut child = spawn_res.map_err(|e| CaptureError::Backend {
+            backend: "libcamera",
+            message: format!("failed to spawn cam: {e}"),
+        })?;
+
+        let stdout = child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
+        let stderr = child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
+
+        let negotiated = match wait_for_cam_negotiated_format(stdout, stderr, Duration::from_secs(4))
+        {
+            Ok(fmt) => fmt,
+            Err(e) => {
+                terminate_child(&mut child);
+                return Err(e);
+            }
+        };
+
+        let frame_bytes = match cam_format_frame_bytes(&negotiated) {
+            Ok(sz) => sz,
+            Err(e) => {
+                terminate_child(&mut child);
+                return Err(e);
+            }
+        };
+
+        Ok(Self {
+            pin_info,
+            format: negotiated,
+            frame_bytes,
+            source: PipeStreamSource::Fd {
+                read_fd: Some(read_fd),
+                child: Some(child),
+            },
+            pending: Vec::with_capacity(frame_bytes),
+            stderr_tail: None,
+            sequence: 0,
+            closed: false,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-camera"))]
+    pub fn open_with_mock_stream<R: Read + Send + 'static>(
+        pin_info: PinnedDeviceInfo,
+        format: CamStreamFormat,
+        reader: R,
+    ) -> Result<Self, CaptureError> {
+        let frame_bytes = cam_format_frame_bytes(&format)?;
+        Ok(Self {
+            pin_info,
+            format,
+            frame_bytes,
+            source: PipeStreamSource::Mock(Box::new(reader)),
+            pending: Vec::with_capacity(frame_bytes),
+            stderr_tail: None,
+            sequence: 0,
+            closed: false,
+        })
+    }
+
+    pub fn drain_stale(&mut self) -> Result<usize, CaptureError> {
+        if self.closed {
+            return Err(CaptureError::Closed);
+        }
+        self.source.drain_available(&mut self.pending, self.frame_bytes)
+    }
+
+    pub fn next_frame(&mut self, timeout_ms: i32) -> Result<CapturedFrame, CaptureError> {
+        if self.closed {
+            return Err(CaptureError::Closed);
+        }
+        let raw = self.source.read_exact_with_timeout(
+            &mut self.pending,
+            self.frame_bytes,
+            timeout_ms,
+            "libcamera",
+            self.stderr_tail.as_ref(),
+        )?;
+        let rgb = decode_cam_format_frame(&self.format, &raw)?;
+        let seq = self.sequence;
+        self.sequence = self.sequence.wrapping_add(1);
+        Ok(CapturedFrame {
+            rgb,
+            width: self.format.width,
+            height: self.format.height,
+            timestamp_mono_ns: monotonic_ns(),
+            sequence: seq,
+        })
+    }
+
+    pub fn next_latest_frame_counted(
+        &mut self,
+        timeout_ms: i32,
+    ) -> Result<(CapturedFrame, usize), CaptureError> {
+        let dropped = self.drain_stale()?;
+        let frame = self.next_frame(timeout_ms)?;
+        Ok((frame, dropped))
+    }
+
+    pub fn close(mut self) {
+        self.closed = true;
+        self.source.close();
+    }
+}
+
+impl Drop for LibcameraCamera {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.source.close();
+        }
+    }
+}
+
+// ============================================================================
+// PipeWire Backend
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipewireCameraInfo {
+    pub node_id: u64,
+    pub object_serial: Option<u64>,
+    pub node_name: String,
+    pub description: String,
+    pub media_class: String,
+    pub api_driver: Option<String>,
+    pub device_path: Option<String>,
+    pub libcamera_id: Option<String>,
+    pub vendor_id: Option<String>,
+    pub product_id: Option<String>,
+}
+
+impl PipewireCameraInfo {
+    pub fn target_object(&self) -> String {
+        if let Some(serial) = self.object_serial {
+            serial.to_string()
+        } else {
+            self.node_name.clone()
+        }
+    }
+}
+
+pub fn resolve_pipewire_runtime_dir_in(
+    pipewire_env: Option<&str>,
+    xdg_env: Option<&str>,
+    seats_dir: &Path,
+    run_user_dir: &Path,
+) -> Option<PathBuf> {
+    for candidate in [pipewire_env, xdg_env].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.join("pipewire-0").exists() {
+                return Some(p);
+            }
+        }
+    }
+
+    // Check active seat0 user if mirud runs as root (`ProtectHome=true`).
+    let seat0 = seats_dir.join("seat0");
+    if let Ok(raw) = fs::read_to_string(&seat0) {
+        for key in ["ACTIVE_UID=", "UID="] {
+            for line in raw.lines() {
+                if let Some(uid_s) = line.trim().strip_prefix(key) {
+                    let uid_s = uid_s.trim();
+                    if !uid_s.is_empty() && uid_s.chars().all(|c| c.is_ascii_digit()) {
+                        let cand = run_user_dir.join(uid_s);
+                        if cand.join("pipewire-0").exists() {
+                            return Some(cand);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(run_user_dir) {
+        let mut uid_dirs: Vec<(u32, PathBuf)> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let uid = name.parse::<u32>().ok()?;
+                Some((uid, e.path()))
+            })
+            .collect();
+        uid_dirs.sort_by_key(|(uid, _)| *uid);
+        for (_, p) in uid_dirs {
+            if p.join("pipewire-0").exists() {
+                return Some(p);
+            }
+        }
+    }
+
+    None
+}
+
+pub fn resolve_pipewire_runtime_dir() -> Option<PathBuf> {
+    let pw_env = std::env::var("PIPEWIRE_RUNTIME_DIR").ok();
+    let xdg_env = std::env::var("XDG_RUNTIME_DIR").ok();
+    resolve_pipewire_runtime_dir_in(
+        pw_env.as_deref(),
+        xdg_env.as_deref(),
+        Path::new("/run/systemd/seats"),
+        Path::new("/run/user"),
+    )
+}
+
+fn is_pipewire_virtual_node(
+    node_name: &str,
+    description: &str,
+    media_role: Option<&str>,
+    api_driver: Option<&str>,
+    device_path: Option<&str>,
+    sysfs_root: &Path,
+) -> Option<String> {
+    if media_role.is_some_and(|r| r.eq_ignore_ascii_case("Screen")) {
+        return Some("PipeWire ScreenCast/portal node".to_string());
+    }
+    for s in [node_name, description] {
+        if camera_pin::is_virtual_camera_name(s) || s.to_ascii_lowercase().contains("virtual") {
+            return Some(format!("virtual PipeWire node '{s}'"));
+        }
+    }
+    if let Some(drv) = api_driver
+        && (camera_pin::is_virtual_camera_name(drv)
+            || drv.to_ascii_lowercase().contains("virtual"))
+    {
+        return Some(format!("virtual PipeWire driver '{drv}'"));
+    }
+    if let Some(dev_p) = device_path
+        && let Some(dev_name) = Path::new(dev_p).file_name().and_then(|n| n.to_str())
+    {
+        let dev_link = sysfs_root
+            .join("class")
+            .join("video4linux")
+            .join(dev_name)
+            .join("device");
+        if let Ok(resolved) = fs::canonicalize(&dev_link)
+            && camera_pin::is_virtual_sysfs_path(&resolved, sysfs_root)
+        {
+            return Some(format!("PipeWire node points to virtual sysfs {}", resolved.display()));
+        }
+    }
+    None
+}
+
+pub fn parse_pw_dump_cameras_with_sysfs(
+    json_str: &str,
+    reject_virtual: bool,
+    sysfs_root: &Path,
+) -> Result<Vec<PipewireCameraInfo>, CaptureError> {
+    let val: serde_json::Value =
+        serde_json::from_str(json_str).map_err(|e| CaptureError::Backend {
+            backend: "pipewire",
+            message: format!("invalid pw-dump JSON: {e}"),
+        })?;
+    let arr = val.as_array().ok_or_else(|| CaptureError::Backend {
+        backend: "pipewire",
+        message: "pw-dump root is not a JSON array".to_string(),
+    })?;
+
+    let mut nodes = Vec::new();
+    let mut saw_any_video_source = false;
+    let mut first_virtual_reject: Option<(String, String)> = None;
+
+    for item in arr {
+        if item.get("type").and_then(|v| v.as_str()) != Some("PipeWire:Interface:Node") {
+            continue;
+        }
+        let Some(props) = item
+            .get("info")
+            .and_then(|i| i.get("props"))
+            .and_then(|p| p.as_object())
+        else {
+            continue;
+        };
+        let media_class = props
+            .get("media.class")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if media_class != "Video/Source" {
+            continue;
+        }
+        saw_any_video_source = true;
+
+        let node_id = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let object_serial = props.get("object.serial").and_then(|v| v.as_u64());
+        let node_name = props
+            .get("node.name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let description = props
+            .get("node.description")
+            .or_else(|| props.get("node.nick"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(&node_name)
+            .to_string();
+        let media_role = props.get("media.role").and_then(|v| v.as_str());
+        let api_driver = props
+            .get("api.v4l2.cap.driver")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let device_path = props
+            .get("api.v4l2.path")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let libcamera_id = props
+            .get("api.libcamera.path")
+            .or_else(|| props.get("device.name"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let vendor_id = props
+            .get("device.vendor.id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
+        let product_id = props
+            .get("device.product.id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
+
+        if reject_virtual
+            && let Some(reason) = is_pipewire_virtual_node(
+                &node_name,
+                &description,
+                media_role,
+                api_driver.as_deref(),
+                device_path.as_deref(),
+                sysfs_root,
+            )
+        {
+            if first_virtual_reject.is_none() {
+                first_virtual_reject = Some((
+                    if node_name.is_empty() {
+                        description.clone()
+                    } else {
+                        node_name.clone()
+                    },
+                    reason,
+                ));
+            }
+            continue;
+        }
+
+        nodes.push(PipewireCameraInfo {
+            node_id,
+            object_serial,
+            node_name,
+            description,
+            media_class,
+            api_driver,
+            device_path,
+            libcamera_id,
+            vendor_id,
+            product_id,
+        });
+    }
+
+    if nodes.is_empty()
+        && saw_any_video_source
+        && let Some((dev, reason)) = first_virtual_reject
+    {
+        if camera_pin::is_loopback_name(&dev) || camera_pin::is_loopback_name(&reason) {
+            return Err(CaptureError::Pin(PinError::V4l2LoopbackRejected {
+                device: dev,
+                driver: reason,
+            }));
+        }
+        return Err(CaptureError::Pin(PinError::VirtualCameraRejected {
+            device: dev,
+            reason,
+        }));
+    }
+
+    nodes.sort_by_key(|n| {
+        let is_ir = camera_pin::is_ir_or_depth_sensor_name(&n.node_name)
+            || camera_pin::is_ir_or_depth_sensor_name(&n.description);
+        (is_ir, n.node_id)
+    });
+
+    Ok(nodes)
+}
+
+pub fn parse_pw_dump_cameras(
+    json_str: &str,
+    reject_virtual: bool,
+) -> Result<Vec<PipewireCameraInfo>, CaptureError> {
+    parse_pw_dump_cameras_with_sysfs(json_str, reject_virtual, Path::new("/sys"))
+}
+
+pub fn select_pipewire_camera<'a>(
+    nodes: &'a [PipewireCameraInfo],
+    config: &CameraConfig,
+) -> Result<&'a PipewireCameraInfo, CaptureError> {
+    let mut filtered: Vec<&PipewireCameraInfo> = nodes.iter().collect();
+
+    if let Some(pin_libcam) = config
+        .libcamera_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        filtered.retain(|n| {
+            n.libcamera_id.as_deref() == Some(pin_libcam) || n.node_name == pin_libcam
+        });
+    }
+
+    if let Some(pin_drv) = config
+        .driver
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("libcamera"))
+    {
+        filtered.retain(|n| {
+            n.api_driver
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(pin_drv))
+        });
+    }
+
+    if config.pin_mode == CameraPinMode::Usb
+        || (config.pin_mode == CameraPinMode::Auto
+            && config.has_explicit_usb_pin
+            && !config.has_explicit_platform_pin())
+    {
+        filtered.retain(|n| {
+            n.vendor_id
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case(&config.vendor_id))
+                && n.product_id
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(&config.product_id))
+        });
+    }
+
+    filtered
+        .into_iter()
+        .next()
+        .ok_or(CaptureError::Pin(PinError::NoMatchingPlatformDevice))
+}
+
+pub fn discover_pipewire_cameras(
+    config: &CameraConfig,
+) -> Result<(PathBuf, Vec<PipewireCameraInfo>), CaptureError> {
+    let runtime_dir = resolve_pipewire_runtime_dir().ok_or_else(|| CaptureError::Backend {
+        backend: "pipewire",
+        message: "no active PipeWire runtime socket (pipewire-0) found".to_string(),
+    })?;
+    if !command_in_path("pw-dump") {
+        return Err(CaptureError::Backend {
+            backend: "pipewire",
+            message: "pw-dump is not installed".to_string(),
+        });
+    }
+    let out = Command::new("pw-dump")
+        .env("PIPEWIRE_RUNTIME_DIR", &runtime_dir)
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .output()
+        .map_err(|e| CaptureError::Backend {
+            backend: "pipewire",
+            message: format!("failed to run pw-dump: {e}"),
+        })?;
+    if !out.status.success() {
+        return Err(CaptureError::Backend {
+            backend: "pipewire",
+            message: format!(
+                "pw-dump failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        });
+    }
+    let sysfs_root = camera_pin::default_sysfs_root(config);
+    let nodes = parse_pw_dump_cameras_with_sysfs(
+        &String::from_utf8_lossy(&out.stdout),
+        config.reject_v4l2loopback,
+        sysfs_root,
+    )?;
+    Ok((runtime_dir, nodes))
+}
+
+pub struct PipewireCamera {
+    pub pin_info: PinnedDeviceInfo,
+    pub width: u32,
+    pub height: u32,
+    frame_bytes: usize,
+    source: PipeStreamSource,
+    pending: Vec<u8>,
+    stderr_tail: Option<Arc<Mutex<String>>>,
+    sequence: u32,
+    closed: bool,
+}
+
+impl PipewireCamera {
+    pub fn open(config: &CameraConfig) -> Result<Self, CaptureError> {
+        if !gst_element_available("pipewiresrc") {
+            return Err(CaptureError::Backend {
+                backend: "pipewire",
+                message: "gst-launch-1.0 pipewiresrc is not available".to_string(),
+            });
+        }
+        let (runtime_dir, nodes) = discover_pipewire_cameras(config)?;
+        let selected = select_pipewire_camera(&nodes, config)?;
+
+        let target = selected.target_object();
+        let pin_info = PinnedDeviceInfo {
+            device_path: PathBuf::from(
+                selected
+                    .device_path
+                    .as_deref()
+                    .unwrap_or(&selected.node_name),
+            ),
+            driver: selected
+                .api_driver
+                .clone()
+                .unwrap_or_else(|| "pipewire".to_string()),
+            card: selected.description.clone(),
+            bus_info: format!("pipewire:{target}"),
+            vendor_id: selected.vendor_id.clone().unwrap_or_default(),
+            product_id: selected.product_id.clone().unwrap_or_default(),
+            serial: None,
+            capabilities: V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING,
+        };
+
+        let caps_str = format!(
+            "video/x-raw,format=RGB,width={},height={}",
+            config.width, config.height
+        );
+        let mut child = Command::new("gst-launch-1.0")
+            .env("PIPEWIRE_RUNTIME_DIR", &runtime_dir)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .args([
+                "-q",
+                "pipewiresrc",
+                &format!("target-object={target}"),
+                "!",
+                "videoconvert",
+                "!",
+                "videoscale",
+                "!",
+                &caps_str,
+                "!",
+                "fdsink",
+                "fd=1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| CaptureError::Backend {
+                backend: "pipewire",
+                message: format!("failed to spawn gst-launch-1.0 pipewiresrc: {e}"),
+            })?;
+
+        let stdout = child.stdout.take().ok_or_else(|| CaptureError::Backend {
+            backend: "pipewire",
+            message: "gst-launch-1.0 stdout missing".to_string(),
+        })?;
+        let stderr_tail = child.stderr.take().map(spawn_bounded_stderr_drain);
+        let read_fd = OwnedFd::from(stdout);
+        let frame_bytes = (config.width as usize) * (config.height as usize) * 3;
+
+        Ok(Self {
+            pin_info,
+            width: config.width,
+            height: config.height,
+            frame_bytes,
+            source: PipeStreamSource::Fd {
+                read_fd: Some(read_fd),
+                child: Some(child),
+            },
+            pending: Vec::with_capacity(frame_bytes),
+            stderr_tail,
+            sequence: 0,
+            closed: false,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-camera"))]
+    pub fn open_with_mock_stream<R: Read + Send + 'static>(
+        pin_info: PinnedDeviceInfo,
+        width: u32,
+        height: u32,
+        reader: R,
+    ) -> Self {
+        let frame_bytes = (width as usize) * (height as usize) * 3;
+        Self {
+            pin_info,
+            width,
+            height,
+            frame_bytes,
+            source: PipeStreamSource::Mock(Box::new(reader)),
+            pending: Vec::with_capacity(frame_bytes),
+            stderr_tail: None,
+            sequence: 0,
+            closed: false,
+        }
+    }
+
+    pub fn drain_stale(&mut self) -> Result<usize, CaptureError> {
+        if self.closed {
+            return Err(CaptureError::Closed);
+        }
+        self.source.drain_available(&mut self.pending, self.frame_bytes)
+    }
+
+    pub fn next_frame(&mut self, timeout_ms: i32) -> Result<CapturedFrame, CaptureError> {
+        if self.closed {
+            return Err(CaptureError::Closed);
+        }
+        let rgb = self.source.read_exact_with_timeout(
+            &mut self.pending,
+            self.frame_bytes,
+            timeout_ms,
+            "pipewire",
+            self.stderr_tail.as_ref(),
+        )?;
+        let seq = self.sequence;
+        self.sequence = self.sequence.wrapping_add(1);
+        Ok(CapturedFrame {
+            rgb,
+            width: self.width,
+            height: self.height,
+            timestamp_mono_ns: monotonic_ns(),
+            sequence: seq,
+        })
+    }
+
+    pub fn next_latest_frame_counted(
+        &mut self,
+        timeout_ms: i32,
+    ) -> Result<(CapturedFrame, usize), CaptureError> {
+        let dropped = self.drain_stale()?;
+        let frame = self.next_frame(timeout_ms)?;
+        Ok((frame, dropped))
+    }
+
+    pub fn close(mut self) {
+        self.closed = true;
+        self.source.close();
+    }
+}
+
+impl Drop for PipewireCamera {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.source.close();
+        }
     }
 }
 
@@ -755,7 +2841,7 @@ mod replay {
                     || manifest
                         .driver
                         .as_deref()
-                        .is_some_and(camera_pin::is_loopback_name))
+                        .is_some_and(camera_pin::is_virtual_camera_name))
             {
                 return Err(CaptureError::Pin(PinError::V4l2LoopbackRejected {
                     device: dev_label,
@@ -787,22 +2873,36 @@ mod replay {
                 vendor_id: config.vendor_id.clone(),
                 product_id: config.product_id.clone(),
                 serial: config.serial.clone(),
-                capabilities: camera_pin::V4L2_CAP_VIDEO_CAPTURE | camera_pin::V4L2_CAP_STREAMING,
+                capabilities: V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING,
             };
 
             if let Some(sysfs_root) = mock_sysfs {
-                let sys_info = camera_pin::verify_sysfs_pin(
-                    dev_name,
-                    &config.vendor_id,
-                    &config.product_id,
-                    config.serial.as_deref(),
-                    config.reject_v4l2loopback,
-                    &sysfs_root,
-                )?;
-                pin_info.driver = sys_info.driver;
-                pin_info.vendor_id = sys_info.vendor_id;
-                pin_info.product_id = sys_info.product_id;
-                pin_info.serial = sys_info.serial;
+                if config.pin_mode == CameraPinMode::Platform || config.has_explicit_platform_pin() {
+                    let plat = camera_pin::verify_sysfs_platform_pin(
+                        dev_name,
+                        config.driver.as_deref(),
+                        config.sysfs_path.as_deref(),
+                        config.reject_v4l2loopback,
+                        &sysfs_root,
+                    )?;
+                    pin_info.driver = plat.driver;
+                    pin_info.vendor_id = plat.vendor_id.unwrap_or_default();
+                    pin_info.product_id = plat.product_id.unwrap_or_default();
+                    pin_info.serial = plat.serial;
+                } else {
+                    let sys_info = camera_pin::verify_sysfs_pin(
+                        dev_name,
+                        &config.vendor_id,
+                        &config.product_id,
+                        config.serial.as_deref(),
+                        config.reject_v4l2loopback,
+                        &sysfs_root,
+                    )?;
+                    pin_info.driver = sys_info.driver;
+                    pin_info.vendor_id = sys_info.vendor_id;
+                    pin_info.product_id = sys_info.product_id;
+                    pin_info.serial = sys_info.serial;
+                }
             } else if let (Some(vid), Some(pid)) = (&manifest.vendor_id, &manifest.product_id) {
                 if !vid.eq_ignore_ascii_case(&config.vendor_id)
                     || !pid.eq_ignore_ascii_case(&config.product_id)
@@ -941,9 +3041,110 @@ mod replay {
 #[cfg(feature = "test-camera")]
 pub use replay::ReplayCamera;
 
-/// Unified camera session supporting live V4L2 hardware and `#[cfg(feature = "test-camera")]` replay.
+fn is_fail_closed_pin_error(err: &CaptureError) -> bool {
+    matches!(
+        err,
+        CaptureError::Pin(
+            PinError::V4l2LoopbackRejected { .. }
+                | PinError::VirtualCameraRejected { .. }
+                | PinError::UsbMismatch { .. }
+                | PinError::SerialMismatch { .. }
+                | PinError::DriverMismatch { .. }
+                | PinError::PlatformMismatch { .. }
+        )
+    )
+}
+
+fn open_platform_fallback_chain(config: &CameraConfig) -> Result<CameraSession, CaptureError> {
+    match LibcameraCamera::open(config) {
+        Ok(c) => return Ok(CameraSession::Libcamera(c)),
+        Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
+        Err(_) => {}
+    }
+    match V4l2Camera::open(config) {
+        Ok(c) => return Ok(CameraSession::V4l2(c)),
+        Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
+        Err(_) => {}
+    }
+    PipewireCamera::open(config).map(CameraSession::Pipewire)
+}
+
+/// Determines whether `CameraBackend::Auto` should dispatch to the platform backend fallback chain
+/// (`LibcameraCamera` -> `V4l2Camera` -> `PipewireCamera`) rather than opening `V4l2Camera` directly.
+pub fn should_try_platform_backend_for_auto_device(
+    config: &CameraConfig,
+    sysfs_root: &Path,
+) -> bool {
+    if config.backend != CameraBackend::Auto {
+        return matches!(
+            config.backend,
+            CameraBackend::Libcamera | CameraBackend::Pipewire
+        );
+    }
+
+    let has_platform = config.has_explicit_platform_pin();
+    if config.pin_mode == CameraPinMode::Usb
+        || (config.pin_mode == CameraPinMode::Auto && config.has_explicit_usb_pin && !has_platform)
+    {
+        return false;
+    }
+
+    if config.pin_mode == CameraPinMode::Platform || has_platform {
+        return true;
+    }
+
+    if let Some(dev_str) = config.device.as_deref().filter(|d| !d.trim().is_empty()) {
+        let dev_name = Path::new(dev_str)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("video0");
+        let sys_v4l = sysfs_root.join("class").join("video4linux").join(dev_name);
+        if sys_v4l.exists() {
+            return match camera_pin::verify_sysfs_platform_pin(
+                dev_name,
+                None,
+                None,
+                config.reject_v4l2loopback,
+                sysfs_root,
+            ) {
+                Ok(info) => !info.is_usb,
+                // Virtual/loopback/unrecognized devices must fail closed via V4l2Camera::open.
+                Err(_) => false,
+            };
+        }
+        let plat_present =
+            camera_pin::has_platform_camera_in_sysfs(sysfs_root, config.reject_v4l2loopback);
+        if plat_present {
+            return true;
+        }
+        let usb_present =
+            camera_pin::has_uvcvideo_device_in_sysfs(sysfs_root, config.reject_v4l2loopback);
+        if usb_present {
+            return false;
+        }
+        return cfg!(target_arch = "aarch64");
+    }
+
+    let usb_present =
+        camera_pin::has_uvcvideo_device_in_sysfs(sysfs_root, config.reject_v4l2loopback);
+    let plat_present =
+        camera_pin::has_platform_camera_in_sysfs(sysfs_root, config.reject_v4l2loopback);
+
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        !usb_present && plat_present
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        plat_present || !usb_present
+    }
+}
+
+/// Unified camera session supporting V4L2, libcamera, PipeWire, and `#[cfg(feature = "test-camera")]` replay.
 pub enum CameraSession {
     V4l2(V4l2Camera),
+    Libcamera(LibcameraCamera),
+    Pipewire(PipewireCamera),
     #[cfg(feature = "test-camera")]
     Replay(ReplayCamera),
 }
@@ -954,12 +3155,63 @@ impl CameraSession {
         if let Some(seq_dir) = config.test_sequence_dir.as_deref() {
             return Ok(Self::Replay(ReplayCamera::open(config, seq_dir)?));
         }
-        Ok(Self::V4l2(V4l2Camera::open(config)?))
+
+        match config.backend {
+            CameraBackend::V4l2 => Ok(Self::V4l2(V4l2Camera::open(config)?)),
+            CameraBackend::Libcamera => Ok(Self::Libcamera(LibcameraCamera::open(config)?)),
+            CameraBackend::Pipewire => Ok(Self::Pipewire(PipewireCamera::open(config)?)),
+            CameraBackend::Auto => {
+                let sysfs_root = camera_pin::default_sysfs_root(config);
+                if should_try_platform_backend_for_auto_device(config, sysfs_root) {
+                    return open_platform_fallback_chain(config);
+                }
+
+                // If no USB/virtual device matched on sysfs and no explicit USB pin was given,
+                // allow libcamera/platform discovery if sysfs had no video* node (e.g., PipeWire/libcamera only)
+                // provided config.device wasn't pointing to a virtual or uvcvideo node.
+                let has_platform = config.has_explicit_platform_pin();
+                let usb_forced = config.pin_mode == CameraPinMode::Usb
+                    || (config.pin_mode == CameraPinMode::Auto
+                        && config.has_explicit_usb_pin
+                        && !has_platform);
+                if !usb_forced
+                    && !camera_pin::has_uvcvideo_device_in_sysfs(
+                        sysfs_root,
+                        config.reject_v4l2loopback,
+                    )
+                {
+                    let dev_blocks_fallback = config
+                        .device
+                        .as_deref()
+                        .filter(|d| !d.trim().is_empty())
+                        .is_some_and(|dev_str| {
+                            let dev_name = Path::new(dev_str)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("video0");
+                            sysfs_root
+                                .join("class")
+                                .join("video4linux")
+                                .join(dev_name)
+                                .exists()
+                        });
+                    if !dev_blocks_fallback
+                        && discover_libcamera_cameras(config).is_ok_and(|c| !c.is_empty())
+                    {
+                        return open_platform_fallback_chain(config);
+                    }
+                }
+
+                Ok(Self::V4l2(V4l2Camera::open(config)?))
+            }
+        }
     }
 
     pub fn pin_info(&self) -> &PinnedDeviceInfo {
         match self {
             Self::V4l2(c) => &c.pin_info,
+            Self::Libcamera(c) => &c.pin_info,
+            Self::Pipewire(c) => &c.pin_info,
             #[cfg(feature = "test-camera")]
             Self::Replay(c) => &c.pin_info,
         }
@@ -968,6 +3220,8 @@ impl CameraSession {
     pub fn drain_stale(&mut self) -> Result<usize, CaptureError> {
         match self {
             Self::V4l2(c) => c.drain_stale(),
+            Self::Libcamera(c) => c.drain_stale(),
+            Self::Pipewire(c) => c.drain_stale(),
             #[cfg(feature = "test-camera")]
             Self::Replay(c) => c.drain_stale(),
         }
@@ -976,6 +3230,8 @@ impl CameraSession {
     pub fn next_frame(&mut self, timeout_ms: i32) -> Result<CapturedFrame, CaptureError> {
         match self {
             Self::V4l2(c) => c.next_frame(timeout_ms),
+            Self::Libcamera(c) => c.next_frame(timeout_ms),
+            Self::Pipewire(c) => c.next_frame(timeout_ms),
             #[cfg(feature = "test-camera")]
             Self::Replay(c) => c.next_frame(timeout_ms),
         }
@@ -990,6 +3246,8 @@ impl CameraSession {
     ) -> Result<(CapturedFrame, usize), CaptureError> {
         match self {
             Self::V4l2(c) => c.next_latest_frame_counted(timeout_ms),
+            Self::Libcamera(c) => c.next_latest_frame_counted(timeout_ms),
+            Self::Pipewire(c) => c.next_latest_frame_counted(timeout_ms),
             #[cfg(feature = "test-camera")]
             Self::Replay(c) => c.next_frame(timeout_ms).map(|f| (f, 0)),
         }
@@ -1007,8 +3265,111 @@ impl CameraSession {
     pub fn close(self) {
         match self {
             Self::V4l2(c) => c.close(),
+            Self::Libcamera(c) => c.close(),
+            Self::Pipewire(c) => c.close(),
             #[cfg(feature = "test-camera")]
             Self::Replay(c) => c.close(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn auto_device_dispatch_handles_virtual_uvc_platform_and_absent_nodes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysfs = tmp.path();
+
+        let mut cfg = CameraConfig {
+            device: Some("/dev/video0".to_string()),
+            ..Default::default()
+        };
+
+        // 1. Absent video0 & empty sysfs -> true on aarch64, false on x86_64
+        assert_eq!(
+            should_try_platform_backend_for_auto_device(&cfg, sysfs),
+            cfg!(target_arch = "aarch64")
+        );
+
+        // 2. Absent video0, but video1 is qcom-camss platform node -> true on all arches
+        let camss_dev = sysfs.join("devices/platform/soc/acb3000.isp");
+        fs::create_dir_all(&camss_dev).unwrap();
+        fs::write(camss_dev.join("uevent"), "DRIVER=qcom-camss\n").unwrap();
+        let v1_dir = sysfs.join("class/video4linux/video1");
+        fs::create_dir_all(&v1_dir).unwrap();
+        std::os::unix::fs::symlink(&camss_dev, v1_dir.join("device")).unwrap();
+        assert!(should_try_platform_backend_for_auto_device(&cfg, sysfs));
+
+        // 3. video0 is virtual (/sys/devices/virtual) -> MUST return false (fail closed via V4L2)
+        let virt_dev = sysfs.join("devices/virtual/video4linux/video0");
+        fs::create_dir_all(&virt_dev).unwrap();
+        fs::write(virt_dev.join("uevent"), "DRIVER=v4l2loopback\n").unwrap();
+        let v0_dir = sysfs.join("class/video4linux/video0");
+        fs::create_dir_all(&v0_dir).unwrap();
+        std::os::unix::fs::symlink(&virt_dev, v0_dir.join("device")).unwrap();
+        assert!(!should_try_platform_backend_for_auto_device(&cfg, sysfs));
+
+        // 4. video0 is uvcvideo -> MUST return false (preserve strict USB pinning)
+        fs::remove_file(v0_dir.join("device")).unwrap();
+        let usb_dev = sysfs.join("devices/usb1/1-1/1-1:1.0");
+        fs::create_dir_all(&usb_dev).unwrap();
+        fs::write(usb_dev.join("uevent"), "DRIVER=uvcvideo\n").unwrap();
+        std::os::unix::fs::symlink(&usb_dev, v0_dir.join("device")).unwrap();
+        assert!(!should_try_platform_backend_for_auto_device(&cfg, sysfs));
+
+        // 5. video0 is qcom-camss -> MUST return true (prefer LibcameraCamera SoftISP chain)
+        fs::remove_file(v0_dir.join("device")).unwrap();
+        std::os::unix::fs::symlink(&camss_dev, v0_dir.join("device")).unwrap();
+        assert!(should_try_platform_backend_for_auto_device(&cfg, sysfs));
+
+        // 6. Explicit USB pin overrides qcom-camss -> MUST return false (fail closed)
+        cfg.has_explicit_usb_pin = true;
+        assert!(!should_try_platform_backend_for_auto_device(&cfg, sysfs));
+    }
+
+    #[test]
+    fn cam_cli_format_waiter_waits_for_all_streams_before_eof_abort() {
+        // stdout closes immediately with 0 bytes, while stderr sends negotiated format after 30ms.
+        let (out_read, out_write) = UnixStream::pair().unwrap();
+        drop(out_write);
+        let (err_read, mut err_write) = UnixStream::pair().unwrap();
+
+        let writer_handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = err_write.write_all(b"stream0: 640x480-NV12\nstride: 640\n");
+            let _ = err_write.flush();
+        });
+
+        let fmt = wait_for_cam_negotiated_format(
+            Some(Box::new(out_read)),
+            Some(Box::new(err_read)),
+            Duration::from_secs(2),
+        )
+        .expect("should receive format from stderr after stdout EOF");
+        writer_handle.join().unwrap();
+
+        assert_eq!(fmt.width, 640);
+        assert_eq!(fmt.height, 480);
+        assert_eq!(fmt.pixelformat, "NV12");
+        assert_eq!(fmt.stride, Some(640));
+
+        // Both streams closing without reporting a format fails immediately (not after timeout).
+        let (r1, w1) = UnixStream::pair().unwrap();
+        let (r2, w2) = UnixStream::pair().unwrap();
+        drop(w1);
+        drop(w2);
+        let t0 = Instant::now();
+        let err = wait_for_cam_negotiated_format(
+            Some(Box::new(r1)),
+            Some(Box::new(r2)),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(matches!(err, CaptureError::Backend { backend: "libcamera", .. }));
+        assert!(t0.elapsed() < Duration::from_secs(1));
     }
 }

@@ -1,19 +1,59 @@
 #!/usr/bin/env bash
 # Build Debian 12 (bookworm, glibc 2.36) .deb packages inside rootless podman.
+# Supports --arch <x86_64|aarch64|all> (default: x86_64; aarch64 is experimental).
 # Outputs:
-#   dist/miru_0.1.2-1_amd64.deb
-#   dist/miru-enroll_0.1.2-1_amd64.deb
+#   dist/miru_0.1.3-1_<amd64|arm64>.deb
+#   dist/miru-enroll_0.1.3-1_<amd64|arm64>.deb
 #   dist/*.sha256, dist/SHA256SUMS.txt, dist/install-miru.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
-PKG_VER="0.1.2"
+PKG_VER="0.1.3"
 PKG_REL="1"
-DEB_ARCH="amd64"
+REQ_ARCH="${MIRU_ARCH:-x86_64}"
 BASE_IMAGE="${MIRU_DEB_IMAGE:-docker.io/library/debian:bookworm}"
 MIN_FREE_BYTES=$((10 * 1024 * 1024 * 1024))
+
+usage() {
+  cat <<'EOF'
+Usage: build-deb.sh [OPTIONS]
+
+Options:
+  --arch <x86_64|aarch64|all>  Target architecture (default: x86_64; arm64/amd64 aliases accepted)
+  -h, --help                   Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --arch)
+      [[ $# -ge 2 ]] || { echo "Error: --arch requires an argument" >&2; exit 2; }
+      REQ_ARCH="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$REQ_ARCH" in
+  x86_64|amd64) ARCHES=("x86_64") ;;
+  aarch64|arm64) ARCHES=("aarch64") ;;
+  all) ARCHES=("x86_64" "aarch64") ;;
+  *)
+    echo "Error: unsupported --arch '$REQ_ARCH' (expected x86_64, aarch64, or all)" >&2
+    exit 2
+    ;;
+esac
 
 log() { printf '[miru-deb] %s\n' "$*"; }
 
@@ -31,9 +71,6 @@ if ! command -v podman >/dev/null 2>&1; then
 fi
 
 WORK_TMP="$(mktemp -d)"
-OUT_TMP="$WORK_TMP/out"
-mkdir -p "$OUT_TMP"
-
 cleanup() {
   local rc=$?
   log "Pruning podman build containers/images/volumes and temp files..."
@@ -45,36 +82,72 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 2. Extract expected ORT SHA-256 from benchmarks/selection.json
-EXPECTED_ORT_SHA="$(python3 - "$REPO_ROOT/benchmarks/selection.json" <<'PY'
+build_one_arch() {
+  local target_arch="$1"
+  local podman_arch deb_arch pam_libdir
+  case "$target_arch" in
+    x86_64)
+      podman_arch="amd64"
+      deb_arch="amd64"
+      pam_libdir="x86_64-linux-gnu"
+      ;;
+    aarch64)
+      podman_arch="arm64"
+      deb_arch="arm64"
+      pam_libdir="aarch64-linux-gnu"
+      log "[EXPERIMENTAL] Building experimental Snapdragon / aarch64 Debian packages..."
+      ;;
+  esac
+
+  local out_tmp="$WORK_TMP/out-$target_arch"
+  mkdir -p "$out_tmp"
+
+  local expected_ort_sha ort_whl_url ort_whl_sha
+  {
+    IFS= read -r expected_ort_sha
+    IFS= read -r ort_whl_url
+    IFS= read -r ort_whl_sha
+  } < <(python3 - "$REPO_ROOT/benchmarks/selection.json" "$target_arch" <<'PY'
 import json, pathlib, sys
 data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-print(data.get("execution_provider", {}).get("ort_dylib_sha256", "").strip().lower())
+arch = sys.argv[2].strip().lower()
+ep = data.get("execution_provider", {})
+by_arch = ep.get("ort_dylib_sha256_by_arch", {})
+sha = (by_arch.get(arch) if isinstance(by_arch, dict) else None) or ep.get("ort_dylib_sha256", "")
+whl = ep.get("ort_wheel_by_arch", {}).get(arch, {})
+print(str(sha).strip().lower())
+print(str(whl.get("url", "")).strip())
+print(str(whl.get("sha256", "")).strip().lower())
 PY
-)"
-if [[ -z "$EXPECTED_ORT_SHA" ]]; then
-  echo "Error: ort_dylib_sha256 missing in benchmarks/selection.json" >&2
-  exit 1
-fi
+  )
 
-log "Building .deb packages inside $BASE_IMAGE (CARGO_TARGET_DIR=/tmp/cargo-target)..."
-podman run --rm -i \
-  --network=host \
-  -v "$REPO_ROOT:/src:ro" \
-  -v "$OUT_TMP:/out:rw" \
-  -e "EXPECTED_ORT_SHA=$EXPECTED_ORT_SHA" \
-  -e "PKG_VER=$PKG_VER" \
-  -e "PKG_REL=$PKG_REL" \
-  -e "DEB_ARCH=$DEB_ARCH" \
-  "$BASE_IMAGE" \
-  bash -s <<'CONTAINER_EOF'
+  if [[ -z "$expected_ort_sha" || -z "$ort_whl_url" || -z "$ort_whl_sha" ]]; then
+    echo "Error: missing ORT pinning metadata for '$target_arch' in benchmarks/selection.json" >&2
+    exit 1
+  fi
+
+  log "Building .deb packages for $target_arch ($deb_arch) inside $BASE_IMAGE (podman --arch $podman_arch)..."
+  podman run --rm -i \
+    --arch "$podman_arch" \
+    --network=host \
+    -v "$REPO_ROOT:/src:ro" \
+    -v "$out_tmp:/out:rw" \
+    -e "EXPECTED_ORT_SHA=$expected_ort_sha" \
+    -e "ORT_WHL_URL=$ort_whl_url" \
+    -e "ORT_WHL_SHA=$ort_whl_sha" \
+    -e "PKG_VER=$PKG_VER" \
+    -e "PKG_REL=$PKG_REL" \
+    -e "DEB_ARCH=$deb_arch" \
+    -e "PAM_LIBDIR=$pam_libdir" \
+    "$BASE_IMAGE" \
+    bash -s <<'CONTAINER_EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export CARGO_TARGET_DIR=/tmp/cargo-target
 export CARGO_HOME=/tmp/cargo-home
 export RUSTUP_HOME=/tmp/rustup-home
 
-echo "[container] Installing Debian Bookworm build dependencies..."
+echo "[container] Arch=$(uname -m) DEB_ARCH=$DEB_ARCH Installing Debian Bookworm build dependencies..."
 apt-get update
 apt-get install -y --no-install-recommends \
   curl ca-certificates build-essential pkg-config \
@@ -124,9 +197,7 @@ for search_dir in \
 done
 
 if [[ "$ORT_FOUND" -eq 0 ]]; then
-  ORT_WHL_URL="https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl"
-  ORT_WHL_SHA="99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8"
-  echo "[container] Downloading pinned onnxruntime-1.32.0 wheel..."
+  echo "[container] Downloading pinned onnxruntime-1.32.0 wheel ($DEB_ARCH)..."
   curl -fsSL --retry 3 "$ORT_WHL_URL" -o /tmp/ort/ort.whl
   echo "${ORT_WHL_SHA}  /tmp/ort/ort.whl" | sha256sum -c -
   python3 - /tmp/ort/ort.whl /tmp/ort <<'PY'
@@ -155,7 +226,7 @@ mkdir -p "$STAGE_MAIN/DEBIAN"
 
 install -Dm0755 /tmp/cargo-target/release/mirud "$STAGE_MAIN/usr/bin/mirud"
 install -Dm0755 /tmp/cargo-target/release/miru "$STAGE_MAIN/usr/bin/miru"
-install -Dm0755 /tmp/cargo-target/release/libpam_miru.so "$STAGE_MAIN/usr/lib/x86_64-linux-gnu/security/pam_miru.so"
+install -Dm0755 /tmp/cargo-target/release/libpam_miru.so "$STAGE_MAIN/usr/lib/${PAM_LIBDIR}/security/pam_miru.so"
 
 install -Dm0755 /tmp/ort/libonnxruntime.so.1.32.0 "$STAGE_MAIN/usr/lib/miru/libonnxruntime.so.1.32.0"
 if [[ -f /tmp/ort/libonnxruntime_providers_shared.so ]]; then
@@ -186,7 +257,9 @@ install -Dm0644 /tmp/work/LICENSE "$STAGE_MAIN/usr/share/doc/miru/LICENSE"
 install -Dm0644 /tmp/work/THIRD_PARTY_NOTICES.md "$STAGE_MAIN/usr/share/doc/miru/THIRD_PARTY_NOTICES.md"
 
 installed_kb_main="$(du -sk "$STAGE_MAIN/usr" | awk '{print $1}')"
-cp -f /tmp/work/packaging/deb/control "$STAGE_MAIN/DEBIAN/control"
+sed -e "s/^Architecture: .*/Architecture: ${DEB_ARCH}/" \
+    -e "s/^Version: .*/Version: ${PKG_VER}-${PKG_REL}/" \
+    /tmp/work/packaging/deb/control > "$STAGE_MAIN/DEBIAN/control"
 printf 'Installed-Size: %s\n' "$installed_kb_main" >> "$STAGE_MAIN/DEBIAN/control"
 install -Dm0755 /tmp/work/packaging/deb/postinst "$STAGE_MAIN/DEBIAN/postinst"
 install -Dm0755 /tmp/work/packaging/deb/prerm "$STAGE_MAIN/DEBIAN/prerm"
@@ -204,7 +277,10 @@ install -Dm0755 /tmp/onboarding-build/miru-enroll "$STAGE_ENROLL/usr/bin/miru-en
 install -Dm0644 /tmp/work/LICENSE "$STAGE_ENROLL/usr/share/doc/miru-enroll/LICENSE"
 
 installed_kb_enroll="$(du -sk "$STAGE_ENROLL/usr" | awk '{print $1}')"
-cp -f /tmp/work/packaging/deb/control-enroll "$STAGE_ENROLL/DEBIAN/control"
+sed -e "s/^Architecture: .*/Architecture: ${DEB_ARCH}/" \
+    -e "s/^Version: .*/Version: ${PKG_VER}-${PKG_REL}/" \
+    -e "s/miru (= [^)]*)/miru (= ${PKG_VER}-${PKG_REL})/" \
+    /tmp/work/packaging/deb/control-enroll > "$STAGE_ENROLL/DEBIAN/control"
 printf 'Installed-Size: %s\n' "$installed_kb_enroll" >> "$STAGE_ENROLL/DEBIAN/control"
 
 ENROLL_DEB="/out/miru-enroll_${PKG_VER}-${PKG_REL}_${DEB_ARCH}.deb"
@@ -224,28 +300,32 @@ fi
 echo "[container] Verified packaged ORT SHA-256=$PACKAGED_ORT_SHA"
 CONTAINER_EOF
 
-MAIN_BASE="miru_${PKG_VER}-${PKG_REL}_${DEB_ARCH}.deb"
-ENROLL_BASE="miru-enroll_${PKG_VER}-${PKG_REL}_${DEB_ARCH}.deb"
+  local main_base="miru_${PKG_VER}-${PKG_REL}_${deb_arch}.deb"
+  local enroll_base="miru-enroll_${PKG_VER}-${PKG_REL}_${deb_arch}.deb"
 
-mkdir -p "$DIST_DIR"
-cp -f "$OUT_TMP/$MAIN_BASE" "$DIST_DIR/$MAIN_BASE"
-cp -f "$OUT_TMP/$ENROLL_BASE" "$DIST_DIR/$ENROLL_BASE"
-cp -f "$REPO_ROOT/packaging/quick-install.sh" "$DIST_DIR/install-miru.sh"
-chmod 0755 "$DIST_DIR/install-miru.sh"
+  mkdir -p "$DIST_DIR"
+  cp -f "$out_tmp/$main_base" "$DIST_DIR/$main_base"
+  cp -f "$out_tmp/$enroll_base" "$DIST_DIR/$enroll_base"
+  cp -f "$REPO_ROOT/packaging/quick-install.sh" "$DIST_DIR/install-miru.sh"
+  chmod 0755 "$DIST_DIR/install-miru.sh"
 
-(
-  cd "$DIST_DIR"
-  sha256sum "$MAIN_BASE" > "${MAIN_BASE}.sha256"
-  sha256sum "$ENROLL_BASE" > "${ENROLL_BASE}.sha256"
-  # Rebuild SHA256SUMS.txt across all release artifacts currently in dist/
-  sum_targets=()
-  for f in *.pkg.tar.zst *.deb *.rpm install-miru.sh; do
-    [[ -e "$f" ]] && sum_targets+=("$f")
-  done
-  sha256sum "${sum_targets[@]}" > SHA256SUMS.txt
-  sha256sum -c "${MAIN_BASE}.sha256"
-  sha256sum -c "${ENROLL_BASE}.sha256"
-  sha256sum -c SHA256SUMS.txt
-)
+  (
+    cd "$DIST_DIR"
+    sha256sum "$main_base" > "${main_base}.sha256"
+    sha256sum "$enroll_base" > "${enroll_base}.sha256"
+    sum_targets=()
+    for f in *.pkg.tar.zst *.deb *.rpm install-miru.sh; do
+      [[ -e "$f" ]] && sum_targets+=("$f")
+    done
+    sha256sum "${sum_targets[@]}" > SHA256SUMS.txt
+    sha256sum -c "${main_base}.sha256"
+    sha256sum -c "${enroll_base}.sha256"
+    sha256sum -c SHA256SUMS.txt
+  )
 
-log "Built and verified: $DIST_DIR/$MAIN_BASE and $DIST_DIR/$ENROLL_BASE"
+  log "Built and verified: $DIST_DIR/$main_base and $DIST_DIR/$enroll_base"
+}
+
+for arch in "${ARCHES[@]}"; do
+  build_one_arch "$arch"
+done

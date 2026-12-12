@@ -1,9 +1,9 @@
 # Maintainer: BlizL <https://github.com/Blizl/miru>
 pkgname=miru-bin
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
-pkgdesc="Class-2 RGB face unlock for Linux with 4-model ViT-Base anti-spoofing and eyes-open attention gate"
-arch=('x86_64')
+pkgdesc="Class-2 RGB face unlock for Linux with 4-model ViT-Base anti-spoofing and eyes-open attention gate (aarch64 experimental)"
+arch=('x86_64' 'aarch64')
 url="https://github.com/Blizl/miru"
 license=('MIT')
 depends=('libjpeg-turbo' 'pam' 'qt6-declarative' 'python' 'curl')
@@ -61,10 +61,14 @@ package() {
     return 1
   }
   local expected_ort_sha
-  expected_ort_sha="$(python3 - "$sel_path" <<'PY'
+  expected_ort_sha="$(python3 - "$sel_path" "${CARCH:-$(uname -m)}" <<'PY'
 import json, pathlib, sys
 data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-print(data.get("execution_provider", {}).get("ort_dylib_sha256", "").strip().lower())
+arch = sys.argv[2].strip().lower()
+ep = data.get("execution_provider", {})
+by_arch = ep.get("ort_dylib_sha256_by_arch", {})
+sha = (by_arch.get(arch) if isinstance(by_arch, dict) else None) or ep.get("ort_dylib_sha256", "")
+print(str(sha).strip().lower())
 PY
 )"
   if [[ -z "$expected_ort_sha" ]]; then

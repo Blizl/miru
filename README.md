@@ -1,8 +1,8 @@
 # Miru (見る)
 
-**[Website & Benchmarks](https://blizl.github.io/miru/)** · **[Releases (`miru-bin`)](https://github.com/Blizl/miru/releases/latest)** · **[Model Pack (`models-v1`)](https://github.com/Blizl/miru/releases/tag/models-v1)** · **[Omarchy Bar Plugin (`omarchy-miru`)](https://github.com/Blizl/omarchy-miru)**
+**[Website & Benchmarks](https://blizl.github.io/miru/)** · **[Releases (`miru-bin`)](https://github.com/Blizl/miru/releases/latest)** · **[Model Pack (`models-v1`)](https://github.com/Blizl/miru/releases/tag/models-v1)** · **[Omarchy Bar Plugin (`omarchy-miru`)](https://github.com/Blizl/omarchy-miru)** · **[Snapdragon `aarch64` Testing (Experimental)](docs/snapdragon-aarch64-testing.md)**
 
-Fast, hardened, fully offline **RGB face unlock for Linux**, engineered and benchmarked to **Android Biometric Class 2 (Weak)** standards for laptops and desktops without infrared (IR) cameras.
+Fast, hardened, fully offline **RGB face unlock for Linux**, engineered and benchmarked to **Android Biometric Class 2 (Weak)** standards for laptops and desktops without infrared (IR) cameras (now with **experimental** Snapdragon `aarch64` laptop/tablet support, including Surface Pro 12).
 
 Works standalone on any Linux desktop via standard PAM (**GNOME / GDM**, **Cinnamon**, **COSMIC**, **KDE Plasma / SDDM**, **Hyprlock**, **Swaylock**, **Omarchy**) with a 1-line multi-distro installer (**`install-miru.sh`** for `.pkg.tar.zst`, `.deb`, `.rpm`, and **NixOS** flake guidance), an optional companion Omarchy bar widget (**`omarchy-miru`**), and an optional lock-screen scan indicator over `/run/miru/ui.sock`.
 
@@ -16,7 +16,8 @@ Built in Rust (`mirud`, `miru`, `pam_miru.so`) with a native Qt 6 / QML guided e
 - **Real Multi-Model RGB Anti-Spoofing (`APCER < 20%`):** Default 4-model logit-fused Presentation Attack Detection (`0.25 MiniFASNetV2 + 0.25 MiniFASNetV1SE + 0.35 ViT-Base + 0.15 MobileViTv2 @ 3.5`) blocking printed photos, phone/tablet screen replays, and 3D masks on standard RGB webcams—without blinding screen flashes. **ViT** stands for **Vision Transformer** ([Dosovitskiy et al., ICLR 2021 — arXiv:2010.11929](https://arxiv.org/abs/2010.11929)).
 - **Blink-Tolerant Eyes-Open & Attention Gate (`ocec_m.onnx` + 5-Landmark Head Pose):** Verifies you are actually looking at the screen with both eyes open (`1.69 MB` `ocec_m.onnx` on `1–2` threads with `allow_spinning = false` + geometric yaw/pitch/roll check from `SCRFD-2.5G` landmarks). Closed-eye or blinking frames simply keep scanning instead of failing fast or burning lockout strikes, and `require_attention` can be toggled anytime via `miru attention on|off` or `omarchy-miru`.
 - **Optional Lock-Screen Scan Indicator (`/run/miru/ui.sock`):** Streams live scan states (`scanning` / `eyes_closed` / `look_at_screen` / `unlocked` / `failed`) via `miru watch-ui`, native `chromeos-lock` captions, or the opt-in `miru-indicator` QML overlay (`--with-lock-indicator`).
-- **Hardened Root Architecture:** Sandboxed root systemd daemon (`RestrictAddressFamilies=AF_UNIX` / zero network, `ProtectSystem=strict`, `DevicePolicy=closed`), USB `sysfs` camera pinning (`v4l2loopback` virtual cameras rejected), mandatory SHA-256 verification of all 7 ONNX models + ONNX Runtime library, ChaCha20-Poly1305 AEAD encrypted templates (`0400` root key), `SO_PEERCRED` socket ACLs, and 5-strike 300 s lockout.
+- **Hardened Root Architecture:** Sandboxed root systemd daemon (`RestrictAddressFamilies=AF_UNIX AF_NETLINK` / zero internet access, `ProtectSystem=strict`, `DevicePolicy=closed`), physical hardware camera pinning (USB `sysfs` VID/PID/serial + MIPI/SoC platform verification, with `v4l2loopback`/`vivid`/virtual cameras rejected), mandatory SHA-256 verification of all 7 ONNX models + ONNX Runtime library, ChaCha20-Poly1305 AEAD encrypted templates (`0400` root key), `SO_PEERCRED` socket ACLs, and 5-strike 300 s lockout.
+- **Experimental Snapdragon `aarch64` Laptop & Tablet Support:** Supports integrated MIPI/SoC cameras (`qcom-camss` via `libcamera`, native multi-planar V4L2, or PipeWire fallback) as well as USB/UVC webcams on `aarch64` Linux devices (including Microsoft Surface Pro 12). See the **[Snapdragon `aarch64` Experimental Testing Guide](docs/snapdragon-aarch64-testing.md)** for install steps and 1-command diagnostics.
 - **Zero Boot Friction:** Ready immediately after boot—no manual passphrase re-arming required. Lid-open and suspend-resume pre-warm hides USB webcam cold-start latency and tears down the camera LED within ~130 ms of unlock.
 - **Native Guided Enrollment (`miru-enroll`):** Clean Qt 6 Quick onboarding with a Pixel-inspired dense radial hatch ring, orbiting directional guide arrow, auto-calibrated laptop-lid pitch, and automatic Omarchy theme integration (`colors.toml`).
 
@@ -66,9 +67,9 @@ CLI / Onboarding GUI    ──► /run/miru/ctl.sock  (0600, root-only via pkexe
                            mirud (root systemd)
                    ┌────────────────┴────────────────┐
                    ▼                                 ▼
-         Pinned V4L2 Camera                ONNX Runtime (SHA-256 pinned, 7 models)
-    (USB VID/PID/serial verified,   SCRFD-2.5G -> [w600k_r50 + ocec_m || 4-model ViT PAD]
-     v4l2loopback rejected, LED off)       ChaCha20-Poly1305 templates (/var/lib/miru)
+         Pinned Physical Camera            ONNX Runtime (SHA-256 pinned, 7 models)
+    (USB V4L2 or MIPI libcamera/V4L2, SCRFD-2.5G -> [w600k_r50 + ocec_m || 4-model ViT PAD]
+     virtual cameras rejected, LED off)    ChaCha20-Poly1305 templates (/var/lib/miru)
 ```
 
 ### Two-System Ecosystem
@@ -80,18 +81,18 @@ CLI / Onboarding GUI    ──► /run/miru/ctl.sock  (0600, root-only via pkexe
 
 ## Verified Multi-Distro Support
 
-All 7 newly added distributions passed automated real-environment E2E verification—including `systemd` service hardening, real PAM stack authentication (`pam_harness` / `authselect`), SELinux Enforcing (`0` AVC denials on Fedora), and NixOS module evaluation + runtime roundtrip.
+All 7 newly added distributions passed automated real-environment E2E verification on `x86_64`—including `systemd` service hardening, real PAM stack authentication (`pam_harness` / `authselect`), SELinux Enforcing (`0` AVC denials on Fedora), and NixOS module evaluation + runtime roundtrip. Prebuilt `miru-bin` (`aarch64` `.pkg.tar.zst` for Omarchy / Arch ARM), `.deb` (`arm64`), `.rpm` (`aarch64`), and NixOS (`aarch64-linux`) targets are also shipped for **experimental** Snapdragon `aarch64` laptops and tablets (see [`docs/snapdragon-aarch64-testing.md`](docs/snapdragon-aarch64-testing.md)).
 
 | Distribution | Package / Integration | Security & PAM Stack | Verified Lock Screen / Greeter Targets |
 |---|---|---|---|
-| **Arch Linux / Omarchy** | Prebuilt `miru-bin` (`.pkg.tar.zst`) | `systemd` sandbox + direct PAM | `omarchy-lock-password`, `hyprlock`, `swaylock`, `omarchy-miru` widget |
-| **CachyOS** | Prebuilt `miru-bin` (`.pkg.tar.zst`) | `systemd` sandbox + direct PAM | `sddm`, `kde` |
-| **Debian 12 (Bookworm)** | Prebuilt `.deb` (`libc6 >= 2.36` baseline) | `systemd` sandbox + `@include common-auth` PAM | `gdm-password`, `sddm` |
-| **Ubuntu 24.04 LTS** | Prebuilt `.deb` | `systemd` sandbox + `@include common-auth` PAM | `gdm-password` |
-| **Linux Mint 22** | Prebuilt `.deb` | `systemd` sandbox + `@include common-auth` PAM | `cinnamon-screensaver` |
-| **Pop!_OS 24.04** | Prebuilt `.deb` | `systemd` sandbox + `@include common-auth` PAM | `cosmic-greeter` |
-| **Fedora Workstation (42 / 43)** | Prebuilt `.rpm` | SELinux Enforcing (`miru.pp`, 0 AVC denials) + `authselect` `custom/miru` | `gdm-password` / `sddm` / `kde` via `authselect` |
-| **NixOS** | `flake.nix` + `nixosModules.miru` (`services.miru`) | Declarative `systemd` + `security.pam.services` | `gdm-password`, `hyprlock`, `swaylock`, `sddm`, `kde` |
+| **Arch Linux / Omarchy** | Prebuilt `miru-bin` (`x86_64` & experimental `aarch64` `.pkg.tar.zst`) | `systemd` sandbox + direct PAM | `omarchy-lock-password`, `hyprlock`, `swaylock`, `omarchy-miru` widget |
+| **CachyOS** | Prebuilt `miru-bin` (`x86_64` `.pkg.tar.zst`) | `systemd` sandbox + direct PAM | `sddm`, `kde` |
+| **Debian 12 (Bookworm)** | Prebuilt `.deb` (`amd64`; experimental `arm64`, `libc6 >= 2.36`) | `systemd` sandbox + `@include common-auth` PAM | `gdm-password`, `sddm` |
+| **Ubuntu 24.04 LTS** | Prebuilt `.deb` (`amd64`; experimental `arm64`) | `systemd` sandbox + `@include common-auth` PAM | `gdm-password` |
+| **Linux Mint 22** | Prebuilt `.deb` (`amd64`) | `systemd` sandbox + `@include common-auth` PAM | `cinnamon-screensaver` |
+| **Pop!_OS 24.04** | Prebuilt `.deb` (`amd64`) | `systemd` sandbox + `@include common-auth` PAM | `cosmic-greeter` |
+| **Fedora Workstation (42 / 43)** | Prebuilt `.rpm` (`x86_64`; experimental `aarch64`) | SELinux Enforcing (`miru.pp`, 0 AVC denials) + `authselect` `custom/miru` | `gdm-password` / `sddm` / `kde` via `authselect` |
+| **NixOS** | `flake.nix` + `nixosModules.miru` (`x86_64-linux`; experimental `aarch64-linux`) | Declarative `systemd` + `security.pam.services` | `gdm-password`, `hyprlock`, `swaylock`, `sddm`, `kde` |
 
 ---
 
@@ -152,12 +153,14 @@ Users don't need to pick models manually—the installer ships with one vetted, 
 
 ### Option 1: 1-Line Multi-Distro Installer (`install-miru.sh` / `packaging/quick-install.sh`)
 
-Auto-detects your distribution, downloads the SHA-256-verified prebuilt package for **Arch / CachyOS / Omarchy** (`miru-bin-*.pkg.tar.zst`), **Debian / Ubuntu / Linux Mint / Pop!_OS** (`.deb`), or **Fedora** (`.rpm` + SELinux `miru.pp` policy), fetches & verifies the 7 ONNX models, pins your USB webcam, enables `mirud.service`, and wires PAM automatically (or prints ready-to-paste `flake.nix` config if run on **NixOS**):
+Auto-detects your distribution and architecture (`x86_64`, plus **experimental `aarch64`** for Omarchy / Arch ARM `.pkg.tar.zst`, Debian/Ubuntu `arm64` `.deb`, Fedora `aarch64` `.rpm`, and NixOS `aarch64-linux`), downloads the SHA-256-verified prebuilt package for **Arch / CachyOS / Omarchy** (`miru-bin-*.pkg.tar.zst`), **Debian / Ubuntu / Linux Mint / Pop!_OS** (`.deb`), or **Fedora** (`.rpm` + SELinux `miru.pp` policy), fetches & verifies the 7 ONNX models, pins your camera, enables `mirud.service`, and wires PAM automatically (or prints ready-to-paste `flake.nix` config if run on **NixOS**):
 
 ```bash
 curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
 ```
+
+> **Snapdragon `aarch64` laptops & tablets (Experimental — e.g. Surface Pro 12 on Omarchy):** See [`docs/snapdragon-aarch64-testing.md`](docs/snapdragon-aarch64-testing.md) for Omarchy / Arch ARM (`pacman`) and other distro install steps, MIPI camera runtime dependencies (`libcamera-tools`, `gst-plugin-libcamera` / `gstreamer1.0-libcamera`, `v4l-utils`), and the 1-command diagnostic log collector.
 
 Useful installer flags (pass after `bash -s --`):
 - `--pam-service <name>`: target a specific PAM service (e.g. `gdm-password`, `cinnamon-screensaver`, `cosmic-greeter`, `sddm`, `kde`, `hyprlock`, `swaylock`)
@@ -174,7 +177,7 @@ Add Miru as a flake input and enable `services.miru`:
 
   outputs = { nixpkgs, miru, ... }: {
     nixosConfigurations.<host> = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";
+      system = "x86_64-linux";   # or "aarch64-linux" (experimental)
       modules = [
         miru.nixosModules.miru   # or miru.nixosModules.default
         {

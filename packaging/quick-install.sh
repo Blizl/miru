@@ -21,7 +21,7 @@ usage() {
 Usage: install-miru.sh [OPTIONS]
 
 Options:
-  --version <TAG>        Install a specific release tag (e.g. v0.1.2) instead of latest
+  --version <TAG>        Install a specific release tag (e.g. v0.1.3) instead of latest
   --local-dist <DIR>     Install from a local dist directory (offline/container testing)
   --pam-service <NAME>   Pass --service <NAME> to `miru setup-pam`
   --no-pam               Skip automatic `miru setup-pam` lock-screen wiring
@@ -84,10 +84,27 @@ run_root() {
 }
 
 # 1. Architecture check
-arch="$(uname -m)"
-if [[ "$arch" != "x86_64" ]]; then
-  echo "Error: Miru prebuilt packages support x86_64 only (detected: $arch)." >&2
-  exit 1
+raw_arch="$(uname -m)"
+case "$raw_arch" in
+  x86_64|amd64)
+    arch="x86_64"
+    deb_arch="amd64"
+    nix_system="x86_64-linux"
+    ;;
+  aarch64|arm64)
+    arch="aarch64"
+    deb_arch="arm64"
+    nix_system="aarch64-linux"
+    ;;
+  *)
+    echo "Error: Miru supports x86_64 and experimental aarch64 Linux only (detected: $raw_arch)." >&2
+    exit 1
+    ;;
+esac
+
+if [[ "$arch" == "aarch64" ]]; then
+  printf '[miru-install][EXPERIMENTAL] Snapdragon / aarch64 Linux laptops and tablets (including Surface Pro 12) are EXPERIMENTAL.\n'
+  printf '[miru-install][EXPERIMENTAL] Integrated MIPI/SoC cameras require runtime packages such as libcamera, v4l-utils, gst-plugin-libcamera (Arch/Omarchy) or libcamera-tools, gstreamer1.0-libcamera, v4l-utils (Debian/Ubuntu/Fedora).\n'
 fi
 
 # 2. Detect distribution
@@ -113,7 +130,7 @@ fi
 DISTRO_FAMILY=""
 if [[ "$OS_ID" == "nixos" || -f /etc/NIXOS ]]; then
   DISTRO_FAMILY="nixos"
-elif command -v pacman >/dev/null 2>&1 || [[ "$OS_ID" =~ ^(arch|cachyos|endeavouros|manjaro)$ ]]; then
+elif command -v pacman >/dev/null 2>&1 || [[ "$OS_ID" =~ ^(arch|omarchy|cachyos|endeavouros|manjaro)$ ]]; then
   DISTRO_FAMILY="arch"
 elif command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; then
   DISTRO_FAMILY="deb"
@@ -126,17 +143,21 @@ else
 fi
 
 if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
-  cat <<'EOF'
-[miru-install] Detected NixOS!
+  exp_note=""
+  if [[ "$arch" == "aarch64" ]]; then
+    exp_note=$'[miru-install][EXPERIMENTAL] aarch64-linux laptop/tablet support (including Snapdragon / Surface Pro 12) is experimental.\n'
+  fi
+  cat <<EOF
+[miru-install] Detected NixOS (${nix_system})!
 [miru-install] NixOS uses declarative flake configuration instead of mutating /usr.
-[miru-install] Add Miru to your system flake.nix:
+${exp_note}[miru-install] Add Miru to your system flake.nix:
 
   {
     inputs.miru.url = "github:Blizl/miru";
 
     outputs = { nixpkgs, miru, ... }: {
       nixosConfigurations.<host> = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
+        system = "${nix_system}";
         modules = [
           miru.nixosModules.default
           {
@@ -158,43 +179,57 @@ EOF
   exit 0
 fi
 
-for tool in sha256sum; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "Error: required tool '$tool' not found." >&2
-    exit 1
-  fi
-done
+if ! command -v sha256sum >/dev/null 2>&1; then
+  echo "Error: required tool 'sha256sum' not found." >&2
+  exit 1
+fi
 if [[ -z "$LOCAL_DIST" ]] && ! command -v curl >/dev/null 2>&1; then
   echo "Error: required tool 'curl' not found." >&2
   exit 1
 fi
 
 # 3. Resolve version / package names
+print_arch_aarch64_source_instructions() {
+  cat <<EOF
+[miru-install][EXPERIMENTAL] Prebuilt Arch Linux ARM / Omarchy (aarch64) package is not published for this release.
+[miru-install] Build and install natively from source on Arch ARM / Omarchy using makepkg or install.sh:
+
+  git clone ${REPO_URL}.git
+  cd miru
+  # Ensure onnxruntime 1.32.0 aarch64 wheel is staged into .cache/ort or benchmarks/.venv, then either:
+  ./packaging/arch/build-pkg.sh --arch aarch64 && sudo pacman -U dist/miru-bin-*-1-aarch64.pkg.tar.zst
+  # or:
+  sudo ./packaging/install.sh
+
+[miru-install] For integrated MIPI cameras, install: sudo pacman -S --needed libcamera v4l-utils gst-plugin-libcamera
+EOF
+}
+
 resolve_local_version() {
   local dir="$1"
   local family="$2"
   local f base
   case "$family" in
     arch)
-      f="$(find "$dir" -maxdepth 1 -name 'miru-bin-*-1-x86_64.pkg.tar.zst' | sort -V | tail -n1 || true)"
+      f="$(find "$dir" -maxdepth 1 -name "miru-bin-*-1-${arch}.pkg.tar.zst" | sort -V | tail -n1 || true)"
       base="$(basename "$f")"
-      if [[ "$base" =~ ^miru-bin-(.+)-1-x86_64\.pkg\.tar\.zst$ ]]; then
+      if [[ "$base" =~ ^miru-bin-(.+)-1-${arch}\.pkg\.tar\.zst$ ]]; then
         printf '%s\n' "${BASH_REMATCH[1]}"
         return 0
       fi
       ;;
     deb)
-      f="$(find "$dir" -maxdepth 1 -name 'miru_*-1_amd64.deb' | sort -V | tail -n1 || true)"
+      f="$(find "$dir" -maxdepth 1 -name "miru_*-1_${deb_arch}.deb" | sort -V | tail -n1 || true)"
       base="$(basename "$f")"
-      if [[ "$base" =~ ^miru_(.+)-1_amd64\.deb$ ]]; then
+      if [[ "$base" =~ ^miru_(.+)-1_${deb_arch}\.deb$ ]]; then
         printf '%s\n' "${BASH_REMATCH[1]}"
         return 0
       fi
       ;;
     rpm)
-      f="$(find "$dir" -maxdepth 1 -name 'miru-*-1.x86_64.rpm' ! -name 'miru-enroll-*' | sort -V | tail -n1 || true)"
+      f="$(find "$dir" -maxdepth 1 -name "miru-*-1.${arch}.rpm" ! -name 'miru-enroll-*' | sort -V | tail -n1 || true)"
       base="$(basename "$f")"
-      if [[ "$base" =~ ^miru-(.+)-1\.x86_64\.rpm$ ]]; then
+      if [[ "$base" =~ ^miru-(.+)-1\.${arch}\.rpm$ ]]; then
         printf '%s\n' "${BASH_REMATCH[1]}"
         return 0
       fi
@@ -213,7 +248,11 @@ elif [[ -n "$LOCAL_DIST" ]]; then
   LOCAL_DIST="$(cd "$LOCAL_DIST" && pwd)"
   PKG_VER_FOUND="$(resolve_local_version "$LOCAL_DIST" "$DISTRO_FAMILY" || true)"
   if [[ -z "$PKG_VER_FOUND" ]]; then
-    echo "Error: could not resolve Miru package version for '$DISTRO_FAMILY' in $LOCAL_DIST" >&2
+    if [[ "$DISTRO_FAMILY" == "arch" && "$arch" == "aarch64" ]]; then
+      print_arch_aarch64_source_instructions
+      exit 0
+    fi
+    echo "Error: could not resolve Miru package version for '$DISTRO_FAMILY' ($arch) in $LOCAL_DIST" >&2
     exit 1
   fi
   TAG="v${PKG_VER_FOUND#v}"
@@ -234,16 +273,27 @@ BASE_DL="${REPO_URL%/}/releases/download/${TAG}"
 
 case "$DISTRO_FAMILY" in
   arch)
-    PKG_FILE="miru-bin-${PKG_VER}-1-x86_64.pkg.tar.zst"
+    PKG_FILE="miru-bin-${PKG_VER}-1-${arch}.pkg.tar.zst"
     ENROLL_FILE=""
+    if [[ "$arch" == "aarch64" ]]; then
+      if [[ -n "$LOCAL_DIST" ]]; then
+        if [[ ! -f "${LOCAL_DIST}/${PKG_FILE}" ]]; then
+          print_arch_aarch64_source_instructions
+          exit 0
+        fi
+      elif ! curl -fsSLI "${BASE_DL}/${PKG_FILE}" >/dev/null 2>&1; then
+        print_arch_aarch64_source_instructions
+        exit 0
+      fi
+    fi
     ;;
   deb)
-    PKG_FILE="miru_${PKG_VER}-1_amd64.deb"
-    ENROLL_FILE="miru-enroll_${PKG_VER}-1_amd64.deb"
+    PKG_FILE="miru_${PKG_VER}-1_${deb_arch}.deb"
+    ENROLL_FILE="miru-enroll_${PKG_VER}-1_${deb_arch}.deb"
     ;;
   rpm)
-    PKG_FILE="miru-${PKG_VER}-1.x86_64.rpm"
-    ENROLL_FILE="miru-enroll-${PKG_VER}-1.x86_64.rpm"
+    PKG_FILE="miru-${PKG_VER}-1.${arch}.rpm"
+    ENROLL_FILE="miru-enroll-${PKG_VER}-1.${arch}.rpm"
     ;;
 esac
 
@@ -339,13 +389,14 @@ else
   log "Skipping model fetch (--skip-models)."
 fi
 
-# 6. Ensure /etc/miru/config.toml exists with live USB pin
+# 6. Ensure /etc/miru/config.toml exists with physical camera pin & arch-matched ORT SHA-256
 if [[ ! -f /etc/miru/config.toml ]]; then
-  log "Rendering /etc/miru/config.toml with USB camera pin..."
+  log "Rendering /etc/miru/config.toml (camera auto-pin + ORT SHA-256 for ${arch})..."
   run_root python3 /usr/share/miru/render_config.py \
     --selection /usr/share/miru/selection.json \
     --template /usr/share/miru/config.toml.template \
     --models-dir /var/lib/miru/models \
+    --arch "$arch" \
     --output /etc/miru/config.toml
   run_root chmod 0644 /etc/miru/config.toml
 fi
@@ -386,6 +437,16 @@ fi
 target_user="${SUDO_USER:-${USER:-$(id -un)}}"
 printf -v quoted_user '%q' "$target_user"
 log "Miru ${TAG} installed!"
+if [[ "$arch" == "aarch64" ]]; then
+  printf '[miru-install][EXPERIMENTAL] For integrated Snapdragon MIPI cameras, ensure camera tools are installed:\n'
+  if [[ "$DISTRO_FAMILY" == "arch" ]]; then
+    printf '  sudo pacman -S --needed libcamera v4l-utils gst-plugin-libcamera\n'
+  elif [[ "$DISTRO_FAMILY" == "deb" ]]; then
+    printf '  sudo apt-get install -y libcamera-tools gstreamer1.0-libcamera v4l-utils\n'
+  elif [[ "$DISTRO_FAMILY" == "rpm" ]]; then
+    printf '  sudo dnf install -y libcamera libcamera-tools gstreamer1-plugins-bad-free pipewire-gstreamer v4l-utils\n'
+  fi
+fi
 printf '\n'
 printf 'Next steps:\n'
 if [[ "$PAM_WIRED" -eq 1 ]]; then

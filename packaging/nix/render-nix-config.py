@@ -50,6 +50,16 @@ def main() -> None:
         "[camera]",
         f"device = {toml_str(str(opts['device']))}",
     ]
+    if opts.get("backend"):
+        lines.append(f"backend = {toml_str(str(opts['backend']))}")
+    if opts.get("pinMode"):
+        lines.append(f"pin_mode = {toml_str(str(opts['pinMode']))}")
+    if opts.get("driver"):
+        lines.append(f"driver = {toml_str(str(opts['driver']))}")
+    if opts.get("sysfsPath"):
+        lines.append(f"sysfs_path = {toml_str(str(opts['sysfsPath']))}")
+    if opts.get("libcameraId"):
+        lines.append(f"libcamera_id = {toml_str(str(opts['libcameraId']))}")
     if opts.get("vendorId"):
         lines.append(f"vendor_id = {toml_str(str(opts['vendorId']))}")
     if opts.get("productId"):
