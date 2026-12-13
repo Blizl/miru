@@ -301,10 +301,11 @@ pub fn run_verification_scan_timed(
         if carry_pad.is_some() {
             timing.fast_confirm_used = true;
         }
-        let outcome = engine.infer_frame_for_scan_fast(
+        let outcome = engine.infer_frame_for_scan_fast_with_modality(
             &frame.rgb,
             frame.width,
             frame.height,
+            frame.modality,
             require_attention,
             carry_pad,
             att_verified_bbox,
@@ -393,14 +394,14 @@ pub fn run_verification_scan_timed(
         if id_ok && pad_ok && att_ok {
             att_verified_bbox = Some(inf.detection.bbox_xyxy);
             if consecutive_ok == 0 {
-                // Allow Frame-2 fast confirmation when Frame 1 cleared the full
-                // 4-model PAD ensemble + identity by a strong margin (spoofs sit
-                // around -0.75..+0.54 logit, so threshold + 1.0 = 4.5 keeps ~4.0
-                // full logit points of headroom while Frame 2 still verifies
-                // identity, attention, SubjectTracker, and both MiniFASNet models).
+                // Never bypass replay-specialist heavy PAD models (`molkaatb` or weight > 0.25)
+                // on Frame 2 via MiniFASNet fast-confirm.
+                let has_replay_specialist = config.pad.models.iter().any(|m| {
+                    m.weight > 0.25 || m.name.to_ascii_lowercase().contains("molkaatb")
+                });
                 let strong_sim = sim >= (config.recognition.cosine_threshold + 0.13).max(0.55);
                 let strong_pad = inf.pad_score >= config.pad.threshold + 1.0;
-                fast_confirm_pad_score = if strong_sim && strong_pad {
+                fast_confirm_pad_score = if !has_replay_specialist && strong_sim && strong_pad {
                     Some(inf.pad_score)
                 } else {
                     None
@@ -641,9 +642,13 @@ pub fn capture_enrollment_embeddings(
     while embeddings.len() < captures && Instant::now() < deadline {
         match camera.next_latest_frame(1000) {
             Ok(frame) => {
-                if let Some(inf) =
-                    engine.infer_frame_with_attention(&frame.rgb, frame.width, frame.height, false)?
-                    && inf.pad_score >= engine.pad_threshold()
+                if let Some(inf) = engine.infer_frame_with_attention_and_modality(
+                    &frame.rgb,
+                    frame.width,
+                    frame.height,
+                    frame.modality,
+                    false,
+                )? && inf.pad_score >= engine.pad_threshold()
                 {
                     embeddings.push(inf.embedding);
                 }

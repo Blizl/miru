@@ -11,8 +11,10 @@ use thiserror::Error;
 use tracing::{info, warn};
 
 use crate::attention::{AttentionOutcome, AttentionRunner};
+use crate::capture::FrameModality;
 use crate::config::{
-    ChannelOrder, FaceConfig, PadNorm, PadScoreSpace, RecNorm, ResolvedPadModel, SecurityConfig,
+    ChannelOrder, FaceConfig, PadModality, PadNorm, PadScoreSpace, RecNorm, ResolvedPadModel,
+    SecurityConfig,
 };
 use crate::sha256_file;
 
@@ -1408,7 +1410,36 @@ impl InferenceEngine {
         img_h: u32,
         bbox_xywh: [f32; 4],
     ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
-        self.run_pad_internal(rgb, img_w, img_h, bbox_xywh, None, false, false)
+        self.run_pad_internal(
+            rgb,
+            img_w,
+            img_h,
+            bbox_xywh,
+            FrameModality::Rgb,
+            None,
+            false,
+            false,
+        )
+    }
+
+    pub fn run_pad_for_modality(
+        &self,
+        rgb: &[u8],
+        img_w: u32,
+        img_h: u32,
+        bbox_xywh: [f32; 4],
+        frame_modality: FrameModality,
+    ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
+        self.run_pad_internal(
+            rgb,
+            img_w,
+            img_h,
+            bbox_xywh,
+            frame_modality,
+            None,
+            false,
+            false,
+        )
     }
 
     /// Runs the PAD ensemble. When `carry_pad_score` is `Some(prev_score)` (only used on
@@ -1424,7 +1455,16 @@ impl InferenceEngine {
         bbox_xywh: [f32; 4],
         carry_pad_score: Option<f32>,
     ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
-        self.run_pad_internal(rgb, img_w, img_h, bbox_xywh, carry_pad_score, true, false)
+        self.run_pad_internal(
+            rgb,
+            img_w,
+            img_h,
+            bbox_xywh,
+            FrameModality::Rgb,
+            carry_pad_score,
+            true,
+            false,
+        )
     }
 
     /// Internal PAD execution with optional exact-bound early exit and fast-only mode
@@ -1436,29 +1476,52 @@ impl InferenceEngine {
         img_w: u32,
         img_h: u32,
         bbox_xywh: [f32; 4],
+        frame_modality: FrameModality,
         carry_pad_score: Option<f32>,
         allow_impossible_early_exit: bool,
         fast_only_attention_rejected: bool,
     ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
         let t0 = std::time::Instant::now();
         if self.pad_runners.is_empty() {
-            return Ok((0.0, Vec::new(), 0.0));
+            if matches!(frame_modality, FrameModality::Rgb) {
+                return Ok((0.0, Vec::new(), 0.0));
+            }
+            return Err(InferenceError::InvalidInput(format!(
+                "no PAD models configured for frame modality {frame_modality:?}"
+            )));
         }
 
         let w = img_w as usize;
         let h = img_h as usize;
         validate_rgb_buffer(rgb, w, h)?;
 
+        let matching_runners: Vec<(usize, &PadRunner)> = self
+            .pad_runners
+            .iter()
+            .enumerate()
+            .filter(|(_, runner)| match (runner.spec.modality, frame_modality) {
+                (PadModality::Any, _) => true,
+                (PadModality::Rgb, FrameModality::Rgb) => true,
+                (PadModality::Ir, FrameModality::IrGray8 | FrameModality::IrGray16) => true,
+                _ => false,
+            })
+            .collect();
+        if matching_runners.is_empty() {
+            return Err(InferenceError::InvalidInput(format!(
+                "no PAD models match frame modality {frame_modality:?}"
+            )));
+        }
+
         let mut fast: Vec<(usize, &PadRunner)> = Vec::new();
         let mut heavy: Vec<(usize, &PadRunner)> = Vec::new();
-        for (idx, runner) in self.pad_runners.iter().enumerate() {
+        for (idx, runner) in &matching_runners {
             let lower = runner.spec.name.to_ascii_lowercase();
             let is_fast = lower.contains("minifasnet")
                 || (runner.spec.input_size[0] <= 80 && runner.spec.input_size[1] <= 80);
             if is_fast {
-                fast.push((idx, runner));
+                fast.push((*idx, *runner));
             } else {
-                heavy.push((idx, runner));
+                heavy.push((*idx, *runner));
             }
         }
 
@@ -1483,7 +1546,11 @@ impl InferenceEngine {
             }
         }
 
-        if let Some(prev_score) = carry_pad_score
+        let allow_fast_confirm_bypass = !heavy.iter().any(|(_, r)| {
+            r.spec.weight > 0.25 || r.spec.name.to_ascii_lowercase().contains("molkaatb")
+        });
+        if allow_fast_confirm_bypass
+            && let Some(prev_score) = carry_pad_score
             && fast_all_strong
             && !heavy.is_empty()
         {
@@ -1498,7 +1565,7 @@ impl InferenceEngine {
         // and return the weight-normalized fast-model score to still distinguish spoofs from
         // genuine blinks / lid-lift frames.
         if fast_only_attention_rejected && !fast.is_empty() && fast_weight_sum > 0.0 {
-            let total_weight_sum: f32 = self.pad_runners.iter().map(|r| r.spec.weight).sum();
+            let total_weight_sum: f32 = matching_runners.iter().map(|(_, r)| r.spec.weight).sum();
             let normalized_score = fast_contrib * (total_weight_sum / fast_weight_sum);
             let mut model_probs = Vec::with_capacity(fast.len());
             for (idx, runner) in &fast {
@@ -1513,8 +1580,8 @@ impl InferenceEngine {
 
         // Fast fail-closed early-exit for live scans: after the ~2.7ms MiniFASNet pass,
         // if even an extremely high heavy-model score (`logit = 7.5`, i.e. p_live ≈ 0.99945
-        // on BOTH ViT-Base and MobileViTv2) cannot lift the ensemble to `pad_threshold`,
-        // skip ViT/MobileViT immediately. Strictly fail-closed (never accepts a frame).
+        // on heavy ViT models) cannot lift the ensemble to `pad_threshold`,
+        // skip heavy models immediately. Strictly fail-closed (never accepts a frame).
         if allow_impossible_early_exit && !fast.is_empty() && !heavy.is_empty() {
             let heavy_weight_sum: f32 = heavy.iter().map(|(_, r)| r.spec.weight).sum();
             let max_heavy_unit = match self.pad_score_space {
@@ -1539,8 +1606,9 @@ impl InferenceEngine {
         }
 
         let mut total_score = 0.0f32;
-        let mut model_probs = Vec::with_capacity(self.pad_runners.len());
-        for (runner, p_live) in self.pad_runners.iter().zip(probs_by_idx.into_iter()) {
+        let mut model_probs = Vec::with_capacity(matching_runners.len());
+        for (idx, runner) in &matching_runners {
+            let p_live = probs_by_idx[*idx];
             model_probs.push((runner.spec.name.clone(), p_live));
             match self.pad_score_space {
                 PadScoreSpace::Logit => total_score += runner.spec.weight * prob_to_logit(p_live),
@@ -1566,7 +1634,7 @@ impl InferenceEngine {
             .map(Some)
     }
 
-    /// Runs detection, followed by parallel (`rayon::join`) recognition + attention + 4-model PAD ensemble.
+    /// Runs detection, followed by parallel (`rayon::join`) recognition + attention + PAD ensemble.
     pub fn infer_frame_with_attention(
         &self,
         rgb: &[u8],
@@ -1574,12 +1642,23 @@ impl InferenceEngine {
         height: u32,
         run_attention: bool,
     ) -> Result<Option<FrameInference>, InferenceError> {
-        self.infer_frame_internal(rgb, width, height, run_attention, None)
+        self.infer_frame_internal(rgb, width, height, FrameModality::Rgb, run_attention, None)
+    }
+
+    pub fn infer_frame_with_attention_and_modality(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        frame_modality: FrameModality,
+        run_attention: bool,
+    ) -> Result<Option<FrameInference>, InferenceError> {
+        self.infer_frame_internal(rgb, width, height, frame_modality, run_attention, None)
     }
 
     /// Frame-2 fast confirmation path: runs full detection, ArcFace recognition, attention, and
-    /// fast wide-context MiniFASNet PAD; skips redundant heavy ViT/MobileViT pass when every fast
-    /// model confirms strongly live (`>= 0.85`), otherwise falls back to full heavy PAD.
+    /// fast wide-context MiniFASNet PAD; skips redundant heavy pass when every fast
+    /// model confirms strongly live (`>= 0.85`) and no replay-specialist heavy model is configured.
     pub fn infer_frame_fast_confirm(
         &self,
         rgb: &[u8],
@@ -1588,7 +1667,14 @@ impl InferenceEngine {
         run_attention: bool,
         carry_pad_score: f32,
     ) -> Result<Option<FrameInference>, InferenceError> {
-        self.infer_frame_internal(rgb, width, height, run_attention, Some(carry_pad_score))
+        self.infer_frame_internal(
+            rgb,
+            width,
+            height,
+            FrameModality::Rgb,
+            run_attention,
+            Some(carry_pad_score),
+        )
     }
 
     /// Live-scan optimized inference path (with optional skip of ArcFace + PAD on
@@ -1599,6 +1685,28 @@ impl InferenceEngine {
         rgb: &[u8],
         width: u32,
         height: u32,
+        run_attention: bool,
+        carry_pad_score: Option<f32>,
+        verified_subject_bbox: Option<[f32; 4]>,
+    ) -> Result<ScanFrameOutcome, InferenceError> {
+        self.infer_frame_for_scan_fast_with_modality(
+            rgb,
+            width,
+            height,
+            FrameModality::Rgb,
+            run_attention,
+            carry_pad_score,
+            verified_subject_bbox,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn infer_frame_for_scan_fast_with_modality(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        frame_modality: FrameModality,
         run_attention: bool,
         carry_pad_score: Option<f32>,
         verified_subject_bbox: Option<[f32; 4]>,
@@ -1642,6 +1750,7 @@ impl InferenceEngine {
                     width,
                     height,
                     bbox_xywh,
+                    frame_modality,
                     if attention_rejected {
                         None
                     } else {
@@ -1691,6 +1800,7 @@ impl InferenceEngine {
         rgb: &[u8],
         width: u32,
         height: u32,
+        frame_modality: FrameModality,
         run_attention: bool,
         carry_pad_score: Option<f32>,
     ) -> Result<Option<FrameInference>, InferenceError> {
@@ -1718,6 +1828,7 @@ impl InferenceEngine {
                     width,
                     height,
                     bbox_xywh,
+                    frame_modality,
                     carry_pad_score,
                     false,
                     false,

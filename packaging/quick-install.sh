@@ -381,7 +381,7 @@ case "$DISTRO_FAMILY" in
     ;;
 esac
 
-# 5. Download & SHA-256 verify the 7 ONNX models unless --skip-models
+# 5. Download & SHA-256 verify the 8 ONNX models unless --skip-models
 if [[ "$SKIP_MODELS" -eq 0 ]]; then
   log "Fetching & verifying ONNX models into /var/lib/miru/models..."
   run_root /usr/share/miru/fetch-models.sh --dir /var/lib/miru/models

@@ -8,8 +8,8 @@ use face_core::attention::{
     AttentionRejectReason, check_head_pose, extract_eye_crop_nchw_rgb, parse_eye_open_prob,
 };
 use face_core::camera_pin::{PinError, device_holders, verify_device_pin, verify_sysfs_pin};
-use face_core::capture::CameraSession;
-use face_core::config::{AttentionConfig, FaceConfig, PadModelConfig};
+use face_core::capture::{CameraSession, FrameModality};
+use face_core::config::{AttentionConfig, FaceConfig, PadModality, PadModelConfig};
 use face_core::inference::{
     InferenceEngine, InferenceError, cosine_similarity, silent_face_crop_rgb,
     verify_ort_dylib_sha256,
@@ -95,6 +95,7 @@ model_sha256 = "{att_sha}"
             norm: None,
             live_index: None,
             intra_threads: None,
+            modality: PadModality::Rgb,
         });
     }
 
@@ -161,7 +162,7 @@ fn config_parses_render_config_and_template() {
 
     assert!((cfg.recognition.cosine_threshold - expected_cos_thr).abs() < 1e-4);
     assert!((cfg.pad.threshold - expected_pad_thr).abs() < 1e-4);
-    assert_eq!(cfg.pad.models.len(), 4);
+    assert_eq!(cfg.pad.models.len(), 5);
 
     let resolved: Vec<_> = cfg
         .pad
@@ -171,10 +172,14 @@ fn config_parses_render_config_and_template() {
         .collect();
     assert_eq!(resolved[0].input_size, [80, 80]);
     assert_eq!(resolved[0].live_index, 1);
-    assert_eq!(resolved[2].input_size, [224, 224]);
+    assert_eq!(resolved[1].input_size, [80, 80]);
+    assert_eq!(resolved[1].live_index, 1);
+    assert_eq!(resolved[2].input_size, [112, 112]);
     assert_eq!(resolved[2].live_index, 0);
-    assert_eq!(resolved[3].input_size, [256, 256]);
+    assert_eq!(resolved[3].input_size, [224, 224]);
     assert_eq!(resolved[3].live_index, 0);
+    assert_eq!(resolved[4].input_size, [224, 224]);
+    assert_eq!(resolved[4].live_index, 0);
 
     let tmpl_cfg = FaceConfig::load(&root.join("packaging/config/config.toml.template"))
         .expect("parse config.toml.template");
@@ -364,7 +369,7 @@ fn ort_parity_and_latency_against_python_m1() {
         .expect("face detected in Abdullah_Gul_0001");
 
     // Python reference from benchmarks/common_vision.py + live_pai_harness.py:
-    // bbox=[70.749, 64.049, 170.381, 196.942], kps0=[88.659, 111.97], pad=7.88802
+    // bbox=[70.749, 64.049, 170.381, 196.942], kps0=[88.659, 111.97], pad=1.86570
     assert!((inf.detection.bbox_xyxy[0] - 70.749).abs() < 1.0);
     assert!((inf.detection.bbox_xyxy[1] - 64.049).abs() < 1.0);
     assert!((inf.detection.bbox_xyxy[2] - 170.381).abs() < 1.0);
@@ -375,11 +380,31 @@ fn ort_parity_and_latency_against_python_m1() {
     let emb_norm: f32 = inf.embedding.iter().map(|v| v * v).sum::<f32>().sqrt();
     assert!((emb_norm - 1.0).abs() < 1e-4, "embedding norm={emb_norm}");
     assert!(
-        (inf.pad_score - 7.88802).abs() < 0.15,
-        "Rust pad_score={} vs Python 7.88802 (probs={:?})",
+        (inf.pad_score - 1.86570).abs() < 0.15,
+        "Rust pad_score={} vs Python 1.86570 (probs={:?})",
         inf.pad_score,
         inf.pad_model_probs
     );
+
+    // Frame-2 fast-confirm must NOT bypass molkaatb_liveness even when carry_pad_score is high.
+    let (_fc_score, fc_probs, _) = engine
+        .run_pad_with_fast_confirm(&rgb, w, h, inf.detection.bbox_xywh(), Some(5.0))
+        .expect("run_pad_with_fast_confirm");
+    assert_eq!(
+        fc_probs.len(),
+        5,
+        "molkaatb_liveness must not be bypassed on Frame 2: {fc_probs:?}"
+    );
+    assert!(
+        fc_probs.iter().any(|(n, _)| n.contains("molkaatb")),
+        "expected molkaatb in Frame-2 probs: {fc_probs:?}"
+    );
+
+    // IR frame modality with RGB-only PAD models must fail closed.
+    assert!(matches!(
+        engine.run_pad_for_modality(&rgb, w, h, inf.detection.bbox_xywh(), FrameModality::IrGray8),
+        Err(InferenceError::InvalidInput(_))
+    ));
 
     // Compare full 512-d embedding against M1 Python output via benchmarks/.venv/bin/python.
     let py = root.join("benchmarks/.venv/bin/python");
@@ -769,8 +794,8 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
 
     // 2. Replay genuine face with passive PAD + centroid match (flash off) -> Unlocked
     let tmp_ok = tempfile::tempdir().unwrap();
-    fs::copy(lfw_dir.join("Abdullah_Gul_0006.jpg"), tmp_ok.path().join("001.jpg")).unwrap();
-    fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_ok.path().join("002.jpg")).unwrap();
+    fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_ok.path().join("001.jpg")).unwrap();
+    fs::copy(lfw_dir.join("Abdullah_Gul_0008.jpg"), tmp_ok.path().join("002.jpg")).unwrap();
     cfg.camera.test_sequence_dir = Some(tmp_ok.path().to_path_buf());
     let mut cam = CameraSession::open(&cfg.camera).unwrap();
     let dec = run_verification_scan(
@@ -779,7 +804,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
     .unwrap();
     cam.close();
     assert!(
-        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.42 && pad_score >= 3.2653),
+        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.42 && pad_score >= 1.7461),
         "expected Unlocked, got {dec:?}"
     );
 
@@ -811,7 +836,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
 
     // 4. Replay genuine face with active flash coordinator -> Unlocked (flash_verified: true)
     let tmp_flash = tempfile::tempdir().unwrap();
-    let base_img = image::open(lfw_dir.join("Abdullah_Gul_0006.jpg")).unwrap().to_rgb8();
+    let base_img = image::open(lfw_dir.join("Abdullah_Gul_0007.jpg")).unwrap().to_rgb8();
     let (bw, bh) = base_img.dimensions();
     let base_raw = base_img.into_raw();
     let base_inf = engine.infer_frame(&base_raw, bw, bh).unwrap().unwrap();
@@ -919,15 +944,15 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
                 pad_score,
                 flash_verified: true,
                 ..
-            } if similarity >= 0.42 && pad_score >= 3.2653
+            } if similarity >= 0.42 && pad_score >= 1.7461
         ),
         "expected Unlocked with flash_verified=true, got {dec_flash:?}"
     );
 
     // 5. Enrollment PAD threshold enforcement (rejects frames below config.pad.threshold)
     let tmp_enroll = tempfile::tempdir().unwrap();
-    fs::copy(lfw_dir.join("Abdullah_Gul_0006.jpg"), tmp_enroll.path().join("001.jpg")).unwrap();
-    fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_enroll.path().join("002.jpg")).unwrap();
+    fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_enroll.path().join("001.jpg")).unwrap();
+    fs::copy(lfw_dir.join("Abdullah_Gul_0008.jpg"), tmp_enroll.path().join("002.jpg")).unwrap();
     cfg.camera.test_sequence_dir = Some(tmp_enroll.path().to_path_buf());
 
     let mut strict_cfg = cfg.clone();
@@ -955,8 +980,8 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
         let strict_att_engine = InferenceEngine::from_config(&impossible_eye_cfg).unwrap();
 
         let tmp_att = tempfile::tempdir().unwrap();
-        fs::copy(lfw_dir.join("Abdullah_Gul_0006.jpg"), tmp_att.path().join("001.jpg")).unwrap();
-        fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_att.path().join("002.jpg")).unwrap();
+        fs::copy(lfw_dir.join("Abdullah_Gul_0007.jpg"), tmp_att.path().join("001.jpg")).unwrap();
+        fs::copy(lfw_dir.join("Abdullah_Gul_0008.jpg"), tmp_att.path().join("002.jpg")).unwrap();
         impossible_eye_cfg.camera.test_sequence_dir = Some(tmp_att.path().to_path_buf());
 
         // With require_attention=true and impossible eye threshold -> AttentionFailed (and EyesClosed progress)
@@ -984,8 +1009,8 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
         assert!(seen_progress.contains(&ScanProgress::EyesClosed));
 
         // Verify infer_frame_for_scan skips heavy PAD models when attention rejects,
-        // while still running the full 4-model PAD ensemble when attention passes.
-        let sample_img = image::open(lfw_dir.join("Abdullah_Gul_0006.jpg")).unwrap().to_rgb8();
+        // while still running the full 5-model PAD ensemble when attention passes.
+        let sample_img = image::open(lfw_dir.join("Abdullah_Gul_0007.jpg")).unwrap().to_rgb8();
         let (sw, sh) = sample_img.dimensions();
         let sample_raw = sample_img.into_raw();
         let att_rej_inf = strict_att_engine
@@ -1009,8 +1034,8 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
             .expect("face detected");
         assert_eq!(
             att_ok_inf.pad_model_probs.len(),
-            4,
-            "expected full 4-model PAD ensemble when attention passes, got {:?}",
+            5,
+            "expected full 5-model PAD ensemble when attention passes, got {:?}",
             att_ok_inf.pad_model_probs
         );
 

@@ -12,7 +12,8 @@ use face_core::config::FaceConfig;
 use face_core::inference::InferenceEngine;
 use face_core::liveness_flash::FlashChallenge;
 use face_core::pipeline::FlashCoordinator;
-use face_core::store::validate_username;
+use face_core::store::{LoadedMasterKey, validate_username};
+use face_core::tpm2::ZeroizingKey;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tracing::{info, warn};
 
@@ -21,6 +22,8 @@ use crate::protocol::{ui_flash_challenge_event, ui_state_event_detail};
 pub struct RuntimeEnv {
     pub config: FaceConfig,
     pub engine: Arc<InferenceEngine>,
+    pub master_key: ZeroizingKey,
+    pub key_storage: String,
 }
 
 pub enum CameraSlot {
@@ -117,12 +120,19 @@ pub fn is_lid_closed() -> bool {
 }
 
 impl DaemonState {
-    pub fn new(config_path: PathBuf, config: FaceConfig, engine: InferenceEngine) -> Arc<Self> {
+    pub fn new(
+        config_path: PathBuf,
+        config: FaceConfig,
+        engine: InferenceEngine,
+        loaded_key: LoadedMasterKey,
+    ) -> Arc<Self> {
         Arc::new(Self {
             config_path,
             runtime: RwLock::new(Arc::new(RuntimeEnv {
                 config,
                 engine: Arc::new(engine),
+                master_key: loaded_key.key,
+                key_storage: loaded_key.storage,
             })),
             camera_slot: Mutex::new(CameraSlot::Idle),
             camera_notify: Notify::new(),

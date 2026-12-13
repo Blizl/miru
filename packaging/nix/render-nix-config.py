@@ -67,6 +67,7 @@ def main() -> None:
     if opts.get("serial"):
         lines.append(f"serial = {toml_str(str(opts['serial']))}")
     lines.extend([
+        f"modality = {toml_str(str(opts.get('modality') or 'rgb'))}",
         f"width = {int(opts['width'])}",
         f"height = {int(opts['height'])}",
         f"fps = {int(opts['fps'])}",
@@ -107,7 +108,7 @@ def main() -> None:
         f"max_roll_deg = {float(att.get('max_roll_deg', 25.0)):.1f}",
         "",
         "[pad]",
-        f"threshold = {float(pad.get('threshold', 3.5)):.6f}",
+        f"threshold = {float(pad.get('threshold', 1.7461)):.6f}",
     ])
     if pad.get("score_space"):
         lines.append(f"score_space = {toml_str(str(pad['score_space']))}")
@@ -137,6 +138,7 @@ def main() -> None:
                 lines.append(f"live_index = {int(m['live_index'])}")
             if m.get("intra_threads") is not None:
                 lines.append(f"intra_threads = {int(m['intra_threads'])}")
+            lines.append(f"modality = {toml_str(str(m.get('modality', 'rgb')))}")
 
     parallel = ep.get("parallel_branches", {}) if isinstance(ep.get("parallel_branches"), dict) else {}
     lines.extend([

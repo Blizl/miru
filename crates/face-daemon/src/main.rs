@@ -23,8 +23,8 @@ use face_core::pipeline::{
     run_verification_scan_timed,
 };
 use face_core::store::{
-    StoreError, build_enrolled_template, delete_template, list_enrolled_users, load_master_key,
-    load_template, save_template, validate_username,
+    StoreError, build_enrolled_template, delete_template, ensure_master_key_with_policy,
+    list_enrolled_users, load_template, save_template, validate_username,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::{UnixListener, UnixStream};
@@ -602,6 +602,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "pad_threshold": env.config.pad.threshold,
             "execution_provider": env.config.security.execution_provider,
             "device": env.config.security.device,
+            "key_storage": env.key_storage,
             "pam": detect_pam_status(),
             "last_verdict": last_verdict,
         }));
@@ -845,28 +846,10 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
         return;
     }
 
-    // Load master key and enrolled template
-    let master_key = match load_master_key(&env.config.paths.master_key_path) {
-        Ok(k) => k,
-        Err(e) => {
-            error!(error = %e, "failed to load master key");
-            let resp = auth_fail_json(
-                "device_error",
-                &payload.user,
-                None,
-                None,
-                None,
-                t_start.elapsed().as_millis() as u64,
-                Some(e.to_string()),
-            );
-            write_line_and_flush(&mut stream, &resp).await;
-            return;
-        }
-    };
-
+    // Load enrolled template using cached ZeroizingKey
     let template = match load_template(
         &env.config.paths.templates_dir,
-        &master_key,
+        &env.master_key,
         &payload.user,
         &env.config.recognition.model_sha256,
     ) {
@@ -1426,6 +1409,7 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 "attention_model_loaded": env.engine.has_attention_model(),
                 "execution_provider": env.config.security.execution_provider,
                 "device": env.config.security.device,
+                "key_storage": env.key_storage,
                 "model_sha256": env.config.recognition.model_sha256,
             }))
         }
@@ -1465,14 +1449,7 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             }
             let captures = payload.captures.clamp(1, 20);
             let env = state.env();
-            let master_key = match load_master_key(&env.config.paths.master_key_path) {
-                Ok(k) => k,
-                Err(e) => {
-                    write_line_and_flush(&mut stream, &error_json(&format!("device_error: {e}")))
-                        .await;
-                    return;
-                }
-            };
+            let master_key = env.master_key.clone();
 
             let _scan_guard = state.scan_lock.lock().await;
             let (mut cam, _) = match state.acquire_camera_for_scan(&env.config.camera).await {
@@ -1524,9 +1501,15 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             let reload_res = tokio::task::spawn_blocking(move || -> anyhow::Result<RuntimeEnv> {
                 let cfg = FaceConfig::load(&cfg_path)?;
                 let eng = InferenceEngine::from_config(&cfg)?;
+                let loaded_key = ensure_master_key_with_policy(
+                    &cfg.paths.master_key_path,
+                    &cfg.paths.templates_dir,
+                )?;
                 Ok(RuntimeEnv {
                     config: cfg,
                     engine: Arc::new(eng),
+                    master_key: loaded_key.key,
+                    key_storage: loaded_key.storage,
                 })
             })
             .await;
@@ -1723,6 +1706,11 @@ async fn main() -> Result<()> {
         .with_context(|| format!("failed to load config {}", cli.config.display()))?;
     let engine = InferenceEngine::from_config(&config)
         .context("failed to initialize face-core InferenceEngine")?;
+    let loaded_key = ensure_master_key_with_policy(
+        &config.paths.master_key_path,
+        &config.paths.templates_dir,
+    )
+    .context("failed to initialize master key storage")?;
 
     let sock_dir = config.paths.socket_dir.clone();
     fs::create_dir_all(&sock_dir)
@@ -1742,10 +1730,11 @@ async fn main() -> Result<()> {
         auth_sock = %auth_path.display(),
         ctl_sock = %ctl_path.display(),
         ui_sock = %ui_path.display(),
+        key_storage = %loaded_key.storage,
         "mirud listening"
     );
 
-    let state = DaemonState::new(cli.config.clone(), config, engine);
+    let state = DaemonState::new(cli.config.clone(), config, engine, loaded_key);
 
     // Prewarm TTL & unlock-state reaper loop
     let reaper_state = state.clone();

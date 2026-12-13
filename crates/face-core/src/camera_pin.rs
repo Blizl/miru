@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::config::{CameraConfig, CameraPinMode};
+use crate::config::{CameraConfig, CameraModality, CameraPinMode};
 
 pub const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
 pub const V4L2_CAP_VIDEO_CAPTURE_MPLANE: u32 = 0x0000_1000;
@@ -720,7 +720,11 @@ fn scan_and_open_usb(
             matching.push((name, is_ir));
         }
     }
-    matching.sort_by_key(|(_, is_ir)| *is_ir);
+    if config.modality == CameraModality::Ir {
+        matching.sort_by_key(|(_, is_ir)| !*is_ir);
+    } else {
+        matching.sort_by_key(|(_, is_ir)| *is_ir);
+    }
     for (name, _) in matching {
         let dev_path = PathBuf::from("/dev").join(name);
         if let Ok(res) = open_and_verify_single(
@@ -766,7 +770,11 @@ fn scan_and_open_platform(
             candidates.push((name, is_ir));
         }
     }
-    candidates.sort_by_key(|(_, is_ir)| *is_ir);
+    if config.modality == CameraModality::Ir {
+        candidates.sort_by_key(|(_, is_ir)| !*is_ir);
+    } else {
+        candidates.sort_by_key(|(_, is_ir)| *is_ir);
+    }
 
     for (name, _) in candidates {
         let dev_path = PathBuf::from("/dev").join(name);

@@ -80,7 +80,7 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.25,
+        "weight": 0.0569,
     },
     {
         "name": "4_0_0_80x80_MiniFASNetV1SE",
@@ -89,25 +89,34 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.25,
+        "weight": 0.024,
+    },
+    {
+        "name": "dinov2_liveness",
+        "scale": 1.2,
+        "input_size": [112, 112],
+        "channel_order": "RGB",
+        "norm": "imagenet",
+        "live_index": 0,
+        "weight": 0.0158,
     },
     {
         "name": "vit_liveness",
         "scale": 1.2,
         "input_size": [224, 224],
         "channel_order": "RGB",
-        "norm": "imagenet",
+        "norm": "half",
         "live_index": 0,
-        "weight": 0.35,
+        "weight": 0.1178,
     },
     {
-        "name": "mobilevitv2_liveness",
+        "name": "molkaatb_liveness",
         "scale": 1.2,
-        "input_size": [256, 256],
+        "input_size": [224, 224],
         "channel_order": "RGB",
-        "norm": "imagenet",
+        "norm": "half",
         "live_index": 0,
-        "weight": 0.15,
+        "weight": 0.7855,
     },
 ]
 
@@ -197,7 +206,7 @@ def verify_usb_camera_pin(
         "vendor_id": vid,
         "product_id": pid,
         "product": product_name,
-        "serial": serial,
+        "serial": "<redacted>" if serial else None,
         "pinned_ok": True,
     }
 
@@ -463,6 +472,8 @@ def _preprocess_pad_patch(patch_bgr: np.ndarray, channel_order: str, norm: str) 
         pass
     elif norm == "imagenet":
         arr = (arr / 255.0 - _IMAGENET_MEAN) / _IMAGENET_STD
+    elif norm == "half":
+        arr = (arr / 255.0 - 0.5) / 0.5
     elif norm == "unit_0_1":
         arr = arr / 255.0
     else:
@@ -503,7 +514,7 @@ def infer_frame(
     def run_pad() -> dict[str, Any]:
         tp0 = time.perf_counter()
         score_space = str(active_pad_cfg.get("score_space", "logit"))
-        pad_threshold = float(active_pad_cfg.get("threshold", 3.5))
+        pad_threshold = float(active_pad_cfg.get("threshold", 1.7461))
         pad_model_probs: dict[str, float] = {}
         pad_score = 0.0
 
@@ -548,6 +559,10 @@ def infer_frame(
             res["s_mobvit"] = pad_model_probs["mobilevitv2_liveness"]
         if "dinov2_liveness" in pad_model_probs:
             res["s_dino"] = pad_model_probs["dinov2_liveness"]
+        if "molkaatb_liveness" in pad_model_probs:
+            res["s_molkaatb"] = pad_model_probs["molkaatb_liveness"]
+        if "molkaatb_liveness_int8" in pad_model_probs:
+            res["s_molkaatb"] = pad_model_probs["molkaatb_liveness_int8"]
         return res
 
     f_rec = pipe["pool"].submit(run_rec_and_att)
@@ -926,7 +941,7 @@ def cmd_smoke(
             "detector": pipe["det_name"],
             "recognizer": pipe["rec_name"],
             "pad_models": [e["file"] for e in pipe["pad_runners"]],
-            "pad_threshold": float(pad_cfg.get("threshold", 3.5)),
+            "pad_threshold": float(pad_cfg.get("threshold", 1.7461)),
             "pad_score_space": str(pad_cfg.get("score_space", "logit")),
             "attention_model": pipe["att_name"],
         },
@@ -982,7 +997,7 @@ def cmd_trial(
 
     pipe = load_pipeline_runners(sel)
     pad_cfg = sel.get("pad", {})
-    pad_thresh = float(pad_cfg.get("threshold", 3.5))
+    pad_thresh = float(pad_cfg.get("threshold", 1.7461))
 
     cap_res = run_capture_frames(device=device, width=640, height=480, fps=30, n_frames=n_frames)
     gl_light = MultiFrameGlanceEvaluator(mode=LivenessMode.LIGHT)

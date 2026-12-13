@@ -14,6 +14,7 @@ let
     vendorId = cfg.camera.vendorId;
     productId = cfg.camera.productId;
     serial = cfg.camera.serial;
+    modality = cfg.camera.modality;
     width = cfg.camera.width;
     height = cfg.camera.height;
     fps = cfg.camera.fps;
@@ -107,6 +108,11 @@ in
         default = null;
         description = "Optional USB serial pin.";
       };
+      modality = lib.mkOption {
+        type = lib.types.enum [ "rgb" "ir" "auto" ];
+        default = "rgb";
+        description = "Camera sensor modality (rgb default; extensible ir or auto).";
+      };
       width = lib.mkOption {
         type = lib.types.int;
         default = 640;
@@ -155,7 +161,11 @@ in
       text = ''
         ${pkgs.coreutils}/bin/install -d -m 0755 /etc/miru /var/lib/miru /var/lib/miru/models /var/lib/miru/prefs /run/miru
         ${pkgs.coreutils}/bin/install -d -m 0700 /etc/miru/backup /var/lib/miru/templates
-        if [ ! -e /etc/miru/master.key ]; then
+        if [ -f /etc/miru/master.key ] && [ -e /dev/tpmrm0 ]; then
+          if ! ${cfg.package}/bin/miru --config ${generatedConfig} migrate-tpm-key >/dev/null 2>&1; then
+            echo "[miru] TPM 2.0 key migration skipped or failed; preserving /etc/miru/master.key" >&2
+          fi
+        elif [ ! -e /etc/miru/master.key ] && [ ! -e /var/lib/miru/master.key.tpm2 ] && [ ! -e /dev/tpmrm0 ]; then
           tmp_key="$(${pkgs.coreutils}/bin/mktemp /etc/miru/master.key.tmp.XXXXXX)"
           ${pkgs.coreutils}/bin/dd if=/dev/urandom of="$tmp_key" bs=32 count=1 status=none
           ${pkgs.coreutils}/bin/chmod 0400 "$tmp_key"
@@ -211,6 +221,7 @@ in
           "/dev/udmabuf rw"
           "char-drm rw"
           "char-accel rw"
+          "/dev/tpmrm0 rw"
           "/dev/urandom r"
         ];
 

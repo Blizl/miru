@@ -14,7 +14,7 @@
 Name:           miru
 Version:        0.1.3
 Release:        1
-Summary:        Class-2 RGB face unlock for Linux with 4-model ViT-Base anti-spoofing and eyes-open attention gate
+Summary:        Offline RGB face unlock for Linux with 5-model Apache-2.0 anti-spoofing, eyes-open attention gate, and TPM 2.0 sealing
 License:        MIT
 URL:            https://github.com/Blizl/miru
 ExclusiveArch:  x86_64 aarch64
@@ -26,11 +26,13 @@ Requires:       curl
 Requires:       authselect
 Requires:       policycoreutils
 Requires:       libselinux-utils
+Requires:       tpm2-tss
 
 %description
 Miru provides local root-isolated biometric face unlock for Linux lock screens
-and PAM services with a 4-model ViT-Base anti-spoofing cascade, eyes-open
-attention gate, SELinux policy module, and ChaCha20-Poly1305 encrypted
+and PAM services with a 5-model Apache-2.0 anti-spoofing ensemble (<7% spoof
+rate across photos, masks, and video replays), eyes-open attention gate,
+TPM 2.0 master-key sealing, SELinux policy module, and ChaCha20-Poly1305 encrypted
 per-user templates.
 Experimental support for Snapdragon / aarch64 Linux laptops and tablets.
 
@@ -106,18 +108,18 @@ if command -v semodule >/dev/null 2>&1; then
   semodule -i /usr/share/selinux/packages/miru.pp >/dev/null 2>&1 || :
 fi
 
-# 2. Ensure state/config/runtime directories & 0400 master.key
+# 2. Ensure state/config/runtime directories & master key (TPM 2.0 when /dev/tpmrm0 exists, plaintext fallback otherwise)
 install -d -m 0755 /etc/miru
 install -d -m 0700 /etc/miru/backup
 install -d -m 0755 /var/lib/miru /var/lib/miru/models /var/lib/miru/prefs
 install -d -m 0700 /var/lib/miru/templates
 install -d -m 0755 /run/miru
 
-if [ ! -e /etc/miru/master.key ]; then
+if [ ! -e /etc/miru/master.key ] && [ ! -e /var/lib/miru/master.key.tpm2 ]; then
   if [ -f /etc/faceunlock/master.key ]; then
     install -D -m 0400 /etc/faceunlock/master.key /etc/miru/master.key
     chown root:root /etc/miru/master.key
-  else
+  elif [ ! -e /dev/tpmrm0 ]; then
     tmp_key="$(mktemp /etc/miru/master.key.tmp.XXXXXX)"
     dd if=/dev/urandom of="$tmp_key" bs=32 count=1 status=none
     chmod 0400 "$tmp_key"
@@ -238,6 +240,13 @@ except Exception:
         pass
     raise
 PY
+fi
+
+# 3b. Migrate existing plaintext master.key into TPM 2.0 when /dev/tpmrm0 is accessible
+if [ -f /etc/miru/master.key ] && [ -e /dev/tpmrm0 ] && [ -x /usr/bin/miru ]; then
+  if ! /usr/bin/miru --config /etc/miru/config.toml migrate-tpm-key >/dev/null 2>&1; then
+    echo "[miru][WARN] TPM 2.0 key migration skipped or failed; preserving /etc/miru/master.key." >&2
+  fi
 fi
 
 # 4. Restore SELinux file contexts

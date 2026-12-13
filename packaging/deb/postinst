@@ -10,7 +10,7 @@ _miru_ensure_dirs() {
 }
 
 _miru_ensure_master_key() {
-  if [[ -e /etc/miru/master.key ]]; then
+  if [[ -e /etc/miru/master.key || -e /var/lib/miru/master.key.tpm2 ]]; then
     return 0
   fi
   if [[ -f /etc/faceunlock/master.key ]]; then
@@ -25,6 +25,10 @@ _miru_ensure_master_key() {
     fi
     return 0
   fi
+  if [[ -e /dev/tpmrm0 ]]; then
+    echo "[miru] Detected /dev/tpmrm0; mirud will seal master key into /var/lib/miru/master.key.tpm2."
+    return 0
+  fi
 
   local tmp_key
   tmp_key="$(mktemp /etc/miru/master.key.tmp.XXXXXX)"
@@ -33,6 +37,14 @@ _miru_ensure_master_key() {
   chown root:root "$tmp_key"
   mv -n "$tmp_key" /etc/miru/master.key
   rm -f "$tmp_key"
+}
+
+_miru_migrate_tpm_key() {
+  if [[ -f /etc/miru/master.key && -e /dev/tpmrm0 && -x /usr/bin/miru ]]; then
+    if ! /usr/bin/miru --config /etc/miru/config.toml migrate-tpm-key >/dev/null 2>&1; then
+      echo "[miru][WARN] TPM 2.0 key migration skipped or failed; preserving /etc/miru/master.key." >&2
+    fi
+  fi
 }
 
 _miru_render_config() {
@@ -180,6 +192,7 @@ case "${1:-}" in
     else
       _miru_migrate_config
     fi
+    _miru_migrate_tpm_key
     if [[ -d /run/systemd/system ]]; then
       systemctl daemon-reload >/dev/null 2>&1 || true
       if systemctl is-active --quiet mirud.service 2>/dev/null; then

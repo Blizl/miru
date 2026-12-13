@@ -19,20 +19,22 @@ use face_core::capture::{
     CamStreamFormat, LibcameraCamera, PipewireCamera, discover_libcamera_cameras_from_output,
 };
 use face_core::capture::{
-    CaptureError, V4L2_PIX_FMT_BGR24,
+    CaptureError, FrameModality, V4L2_PIX_FMT_BGR24, V4L2_PIX_FMT_GREY,
     V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_NV12M, V4L2_PIX_FMT_NV21, V4L2_PIX_FMT_NV21M,
     V4L2_PIX_FMT_RGB24, V4L2_PIX_FMT_UYVY, V4L2_PIX_FMT_YU12, V4L2_PIX_FMT_YU12M,
     V4L2_PIX_FMT_YUYV, bgr24_to_rgb24, decode_v4l2_planes_to_rgb24,
-    filter_and_rank_libcamera_cameras, nv12_to_rgb24, nv21_to_rgb24, parse_cam_list_output,
-    parse_cam_negotiated_format, parse_gst_device_monitor_output, parse_pw_dump_cameras,
-    parse_pw_dump_cameras_with_sysfs, resolve_pipewire_runtime_dir_in, rgb24_to_rgb24,
-    select_pipewire_camera, should_try_platform_backend_for_auto_device, uyvy_to_rgb24,
-    yu12_to_rgb24, yuyv_to_rgb24_strided,
+    filter_and_rank_libcamera_cameras, grey8_to_rgb24, is_supported_v4l2_pixfmt_for_modality,
+    nv12_to_rgb24, nv21_to_rgb24, parse_cam_list_output, parse_cam_negotiated_format,
+    parse_gst_device_monitor_output, parse_pw_dump_cameras, parse_pw_dump_cameras_with_sysfs,
+    resolve_pipewire_runtime_dir_in, rgb24_to_rgb24, select_pipewire_camera,
+    should_try_platform_backend_for_auto_device, uyvy_to_rgb24, yu12_to_rgb24,
+    yuyv_to_rgb24_strided,
 };
 #[cfg(feature = "test-camera")]
 use face_core::capture::{CameraSession, ReplayCamera};
 use face_core::config::{
-    CameraBackend, CameraConfig, CameraPinMode, FaceConfig, SecurityConfig,
+    CameraBackend, CameraConfig, CameraModality, CameraPinMode, FaceConfig, PadModality,
+    SecurityConfig,
 };
 
 fn base_toml_with_camera(camera_section: &str) -> String {
@@ -906,4 +908,91 @@ product_id = "0825"
         !should_try_platform_backend_for_auto_device(&cfg_auto, tmp_uvc.path()),
         "uvcvideo on video0 must return false to enforce USB pinning"
     );
+}
+
+#[test]
+fn ir_modality_extensibility_preserves_rgb_defaults() {
+    let rgb_cfg = FaceConfig::from_toml_str(&base_toml_with_camera(r#"device = "/dev/video0""#))
+        .expect("parse default modality");
+    assert_eq!(rgb_cfg.camera.modality, CameraModality::Rgb);
+
+    let ir_cfg = FaceConfig::from_toml_str(&base_toml_with_camera(
+        r#"
+device = "/dev/video2"
+modality = "ir"
+"#,
+    ))
+    .expect("parse ir modality");
+    assert_eq!(ir_cfg.camera.modality, CameraModality::Ir);
+
+    let auto_cfg = FaceConfig::from_toml_str(&base_toml_with_camera(r#"modality = "auto""#))
+        .expect("parse auto modality");
+    assert_eq!(auto_cfg.camera.modality, CameraModality::Auto);
+    assert_eq!(PadModality::default(), PadModality::Rgb);
+
+    // GREY format rejected under RGB-only default, allowed under IR and Auto.
+    assert!(!is_supported_v4l2_pixfmt_for_modality(
+        V4L2_PIX_FMT_GREY,
+        CameraModality::Rgb
+    ));
+    assert!(is_supported_v4l2_pixfmt_for_modality(
+        V4L2_PIX_FMT_GREY,
+        CameraModality::Ir
+    ));
+    assert!(is_supported_v4l2_pixfmt_for_modality(
+        V4L2_PIX_FMT_GREY,
+        CameraModality::Auto
+    ));
+
+    // Strided GREY -> 3-channel RGB24 replication.
+    let grey_padded = [10u8, 20, 30, 0xFF, 40, 50, 60, 0xFF];
+    let rep = grey8_to_rgb24(&grey_padded, 3, 2, 4);
+    assert_eq!(
+        rep,
+        vec![
+            10, 10, 10, 20, 20, 20, 30, 30, 30, 40, 40, 40, 50, 50, 50, 60, 60, 60
+        ]
+    );
+    assert_eq!(
+        decode_v4l2_planes_to_rgb24(V4L2_PIX_FMT_GREY, 3, 2, &[&grey_padded], &[4]).unwrap(),
+        rep
+    );
+
+    // Libcamera ranking prioritizes IR sensor when CameraModality::Ir, while RGB stays first for Rgb.
+    let cam_out = "\
+1: ov7251 IR Front (/base/soc@0/i2c-bus@1/ov7251@60)
+2: Front RGB Camera (/base/soc@0/i2c-bus@0/ov5693@36)
+";
+    let parsed_rgb = filter_and_rank_libcamera_cameras(
+        parse_cam_list_output(cam_out),
+        &rgb_cfg.camera,
+    )
+    .unwrap();
+    assert_eq!(parsed_rgb[0].model, "Front RGB Camera");
+
+    let parsed_ir = filter_and_rank_libcamera_cameras(
+        parse_cam_list_output(cam_out),
+        &ir_cfg.camera,
+    )
+    .unwrap();
+    assert_eq!(parsed_ir[0].model, "ov7251 IR Front");
+
+    #[cfg(feature = "test-camera")]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let img = image::RgbImage::from_raw(4, 4, vec![99u8; 4 * 4 * 3]).unwrap();
+        img.save(tmp.path().join("001.png")).unwrap();
+        fs::write(
+            tmp.path().join("manifest.json"),
+            r#"{"frames": ["001.png"], "modality": "ir_gray8"}"#,
+        )
+        .unwrap();
+        let mut rep_cfg = CameraConfig::default();
+        rep_cfg.modality = CameraModality::Ir;
+        rep_cfg.test_sequence_dir = Some(tmp.path().to_path_buf());
+        let mut sess = CameraSession::open(&rep_cfg).unwrap();
+        let frm = sess.next_frame(500).unwrap();
+        assert_eq!(frm.modality, FrameModality::IrGray8);
+        sess.close();
+    }
 }

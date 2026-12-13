@@ -15,7 +15,7 @@ use crate::camera_pin::{
     self, PinError, PinnedDeviceInfo, V4L2_CAP_STREAMING, V4L2_CAP_VIDEO_CAPTURE,
     V4L2_CAP_VIDEO_CAPTURE_MPLANE,
 };
-use crate::config::{CameraBackend, CameraConfig, CameraPinMode};
+use crate::config::{CameraBackend, CameraConfig, CameraModality, CameraPinMode};
 use crate::monotonic_ns;
 
 const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
@@ -35,6 +35,7 @@ pub const V4L2_PIX_FMT_YU12: u32 = u32::from_le_bytes(*b"YU12");
 pub const V4L2_PIX_FMT_YU12M: u32 = u32::from_le_bytes(*b"YM12");
 pub const V4L2_PIX_FMT_RGB24: u32 = u32::from_le_bytes(*b"RGB3");
 pub const V4L2_PIX_FMT_BGR24: u32 = u32::from_le_bytes(*b"BGR3");
+pub const V4L2_PIX_FMT_GREY: u32 = u32::from_le_bytes(*b"GREY");
 
 const VIDIOC_S_FMT: c_ulong = 0xc0d0_5605;
 const VIDIOC_REQBUFS: c_ulong = 0xc014_5608;
@@ -285,6 +286,14 @@ pub enum CaptureError {
     Replay(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrameModality {
+    #[default]
+    Rgb,
+    IrGray8,
+    IrGray16,
+}
+
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
     pub rgb: Vec<u8>,
@@ -292,6 +301,7 @@ pub struct CapturedFrame {
     pub height: u32,
     pub timestamp_mono_ns: u64,
     pub sequence: u32,
+    pub modality: FrameModality,
 }
 
 impl CapturedFrame {
@@ -645,6 +655,29 @@ pub fn rgb24_to_rgb24(src: &[u8], width: u32, height: u32, stride: u32) -> Vec<u
     rgb
 }
 
+pub fn grey8_to_rgb24(grey: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let row_stride = (stride as usize).max(w);
+    let mut rgb = vec![0u8; w * h * 3];
+    for row in 0..h {
+        let src_row = row * row_stride;
+        let dst_row = row * w * 3;
+        for col in 0..w {
+            let s = src_row + col;
+            if s >= grey.len() {
+                break;
+            }
+            let v = grey[s];
+            let d = dst_row + col * 3;
+            rgb[d] = v;
+            rgb[d + 1] = v;
+            rgb[d + 2] = v;
+        }
+    }
+    rgb
+}
+
 /// Decodes raw V4L2 single-planar or multi-planar frame slices into packed RGB24.
 pub fn decode_v4l2_planes_to_rgb24(
     pixelformat: u32,
@@ -660,6 +693,7 @@ pub fn decode_v4l2_planes_to_rgb24(
         V4L2_PIX_FMT_UYVY => Ok(uyvy_to_rgb24(p0, width, height, s0)),
         V4L2_PIX_FMT_RGB24 => Ok(rgb24_to_rgb24(p0, width, height, s0)),
         V4L2_PIX_FMT_BGR24 => Ok(bgr24_to_rgb24(p0, width, height, s0)),
+        V4L2_PIX_FMT_GREY => Ok(grey8_to_rgb24(p0, width, height, s0)),
         V4L2_PIX_FMT_NV12 | V4L2_PIX_FMT_NV12M => {
             let y_stride = s0.max(width);
             if planes.len() >= 2 {
@@ -721,7 +755,10 @@ pub fn decode_v4l2_planes_to_rgb24(
     }
 }
 
-fn is_supported_v4l2_pixfmt(pixfmt: u32) -> bool {
+pub fn is_supported_v4l2_pixfmt_for_modality(pixfmt: u32, modality: CameraModality) -> bool {
+    if pixfmt == V4L2_PIX_FMT_GREY {
+        return matches!(modality, CameraModality::Ir | CameraModality::Auto);
+    }
     matches!(
         pixfmt,
         V4L2_PIX_FMT_MJPEG
@@ -738,7 +775,7 @@ fn is_supported_v4l2_pixfmt(pixfmt: u32) -> bool {
     )
 }
 
-const V4L2_FORMAT_PRIORITY: &[u32] = &[
+const V4L2_FORMAT_PRIORITY_RGB: &[u32] = &[
     V4L2_PIX_FMT_MJPEG,
     V4L2_PIX_FMT_YUYV,
     V4L2_PIX_FMT_UYVY,
@@ -751,6 +788,44 @@ const V4L2_FORMAT_PRIORITY: &[u32] = &[
     V4L2_PIX_FMT_RGB24,
     V4L2_PIX_FMT_BGR24,
 ];
+
+const V4L2_FORMAT_PRIORITY_IR: &[u32] = &[
+    V4L2_PIX_FMT_GREY,
+    V4L2_PIX_FMT_MJPEG,
+    V4L2_PIX_FMT_YUYV,
+    V4L2_PIX_FMT_UYVY,
+    V4L2_PIX_FMT_NV12,
+    V4L2_PIX_FMT_NV12M,
+    V4L2_PIX_FMT_NV21,
+    V4L2_PIX_FMT_NV21M,
+    V4L2_PIX_FMT_YU12,
+    V4L2_PIX_FMT_YU12M,
+    V4L2_PIX_FMT_RGB24,
+    V4L2_PIX_FMT_BGR24,
+];
+
+const V4L2_FORMAT_PRIORITY_AUTO: &[u32] = &[
+    V4L2_PIX_FMT_MJPEG,
+    V4L2_PIX_FMT_YUYV,
+    V4L2_PIX_FMT_UYVY,
+    V4L2_PIX_FMT_NV12,
+    V4L2_PIX_FMT_NV12M,
+    V4L2_PIX_FMT_NV21,
+    V4L2_PIX_FMT_NV21M,
+    V4L2_PIX_FMT_YU12,
+    V4L2_PIX_FMT_YU12M,
+    V4L2_PIX_FMT_RGB24,
+    V4L2_PIX_FMT_BGR24,
+    V4L2_PIX_FMT_GREY,
+];
+
+fn v4l2_format_priority(modality: CameraModality) -> &'static [u32] {
+    match modality {
+        CameraModality::Rgb => V4L2_FORMAT_PRIORITY_RGB,
+        CameraModality::Ir => V4L2_FORMAT_PRIORITY_IR,
+        CameraModality::Auto => V4L2_FORMAT_PRIORITY_AUTO,
+    }
+}
 
 pub struct V4l2Camera {
     fd: Option<OwnedFd>,
@@ -781,7 +856,7 @@ fn try_negotiate_single_planar(
     raw_fd: i32,
     config: &CameraConfig,
 ) -> Option<(u32, u32, u32, usize, [u32; VIDEO_MAX_PLANES])> {
-    for &pixfmt in V4L2_FORMAT_PRIORITY {
+    for &pixfmt in v4l2_format_priority(config.modality) {
         // SAFETY: zeroed union + valid fields.
         let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
         fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -802,7 +877,7 @@ fn try_negotiate_single_planar(
         if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
             // SAFETY: `pix` is the active union field for `V4L2_BUF_TYPE_VIDEO_CAPTURE`.
             let pix = unsafe { fmt.fmt.pix };
-            if is_supported_v4l2_pixfmt(pix.pixelformat) {
+            if is_supported_v4l2_pixfmt_for_modality(pix.pixelformat, config.modality) {
                 let mut strides = [0u32; VIDEO_MAX_PLANES];
                 strides[0] = pix.bytesperline;
                 return Some((
@@ -822,7 +897,7 @@ fn try_negotiate_mplane(
     raw_fd: i32,
     config: &CameraConfig,
 ) -> Option<(u32, u32, u32, usize, [u32; VIDEO_MAX_PLANES])> {
-    for &pixfmt in V4L2_FORMAT_PRIORITY {
+    for &pixfmt in v4l2_format_priority(config.modality) {
         // SAFETY: zeroed union + valid fields.
         let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
         fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
@@ -843,7 +918,7 @@ fn try_negotiate_mplane(
         if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
             // SAFETY: `pix_mp` is the active union field for `V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE`.
             let pix_mp = unsafe { fmt.fmt.pix_mp };
-            if is_supported_v4l2_pixfmt(pix_mp.pixelformat) {
+            if is_supported_v4l2_pixfmt_for_modality(pix_mp.pixelformat, config.modality) {
                 let num_planes = (pix_mp.num_planes as usize).clamp(1, VIDEO_MAX_PLANES);
                 let mut strides = [0u32; VIDEO_MAX_PLANES];
                 for p in 0..num_planes {
@@ -1175,6 +1250,12 @@ impl V4l2Camera {
         let (rgb, width, height) = decode_res?;
         q_res?;
 
+        let modality = if self.pixelformat == V4L2_PIX_FMT_GREY {
+            FrameModality::IrGray8
+        } else {
+            FrameModality::Rgb
+        };
+
         Ok((
             CapturedFrame {
                 rgb,
@@ -1182,6 +1263,7 @@ impl V4l2Camera {
                 height,
                 timestamp_mono_ns: ts_ns,
                 sequence: seq,
+                modality,
             },
             stale_dropped,
         ))
@@ -1714,6 +1796,11 @@ pub fn filter_and_rank_libcamera_cameras(
     physical.sort_by_key(|c| {
         let is_ir = camera_pin::is_ir_or_depth_sensor_name(&c.model)
             || camera_pin::is_ir_or_depth_sensor_name(&c.id);
+        let ir_rank = if config.modality == CameraModality::Ir {
+            !is_ir
+        } else {
+            is_ir
+        };
         let loc_rank = match c.location.as_deref() {
             Some("front") => 0u8,
             None => 1u8,
@@ -1721,7 +1808,7 @@ pub fn filter_and_rank_libcamera_cameras(
             Some("back") => 3u8,
             Some(_) => 2u8,
         };
-        (is_ir, loc_rank)
+        (ir_rank, loc_rank)
     });
 
     Ok(physical)
@@ -1808,7 +1895,17 @@ pub fn parse_cam_negotiated_format(log_text: &str) -> Option<CamStreamFormat> {
 }
 
 fn cam_format_frame_bytes(fmt: &CamStreamFormat) -> Result<usize, CaptureError> {
-    if camera_pin::is_ir_or_depth_format_name(&fmt.pixelformat) {
+    cam_format_frame_bytes_for_modality(fmt, CameraModality::Rgb)
+}
+
+fn cam_format_frame_bytes_for_modality(
+    fmt: &CamStreamFormat,
+    modality: CameraModality,
+) -> Result<usize, CaptureError> {
+    let upper = fmt.pixelformat.trim().to_ascii_uppercase();
+    let allow_grey = matches!(modality, CameraModality::Ir | CameraModality::Auto)
+        && matches!(upper.as_str(), "GREY" | "GRAY8");
+    if !allow_grey && camera_pin::is_ir_or_depth_format_name(&fmt.pixelformat) {
         return Err(CaptureError::UnsupportedPixelFormat(0));
     }
     let w = fmt.width as usize;
@@ -1819,7 +1916,7 @@ fn cam_format_frame_bytes(fmt: &CamStreamFormat) -> Result<usize, CaptureError> 
             message: "negotiated zero frame dimensions".to_string(),
         });
     }
-    match fmt.pixelformat.as_str() {
+    match upper.as_str() {
         "RGB888" | "RGB24" | "BGR888" | "BGR24" => {
             let st = fmt.stride.unwrap_or(fmt.width * 3) as usize;
             Ok(st.max(w * 3) * h)
@@ -1835,13 +1932,17 @@ fn cam_format_frame_bytes(fmt: &CamStreamFormat) -> Result<usize, CaptureError> 
             let uv_bytes = st.max(w) * uv_rows;
             Ok(y_bytes + uv_bytes)
         }
+        "GREY" | "GRAY8" if allow_grey => {
+            let st = fmt.stride.unwrap_or(fmt.width) as usize;
+            Ok(st.max(w) * h)
+        }
         _ => Err(CaptureError::UnsupportedPixelFormat(0)),
     }
 }
 
 fn decode_cam_format_frame(fmt: &CamStreamFormat, raw: &[u8]) -> Result<Vec<u8>, CaptureError> {
     let st = fmt.stride.unwrap_or(0);
-    match fmt.pixelformat.as_str() {
+    match fmt.pixelformat.trim().to_ascii_uppercase().as_str() {
         "RGB888" | "RGB24" => Ok(rgb24_to_rgb24(raw, fmt.width, fmt.height, st)),
         "BGR888" | "BGR24" => Ok(bgr24_to_rgb24(raw, fmt.width, fmt.height, st)),
         "YUYV" => Ok(yuyv_to_rgb24_strided(raw, fmt.width, fmt.height, st)),
@@ -1867,6 +1968,7 @@ fn decode_cam_format_frame(fmt: &CamStreamFormat, raw: &[u8]) -> Result<Vec<u8>,
             &[raw],
             &[st],
         ),
+        "GREY" | "GRAY8" => Ok(grey8_to_rgb24(raw, fmt.width, fmt.height, st)),
         _ => Err(CaptureError::UnsupportedPixelFormat(0)),
     }
 }
@@ -2130,7 +2232,7 @@ impl LibcameraCamera {
             }
         };
 
-        let frame_bytes = match cam_format_frame_bytes(&negotiated) {
+        let frame_bytes = match cam_format_frame_bytes_for_modality(&negotiated, config.modality) {
             Ok(sz) => sz,
             Err(e) => {
                 terminate_child(&mut child);
@@ -2191,6 +2293,14 @@ impl LibcameraCamera {
             self.stderr_tail.as_ref(),
         )?;
         let rgb = decode_cam_format_frame(&self.format, &raw)?;
+        let modality = if matches!(
+            self.format.pixelformat.trim().to_ascii_uppercase().as_str(),
+            "GREY" | "GRAY8"
+        ) {
+            FrameModality::IrGray8
+        } else {
+            FrameModality::Rgb
+        };
         let seq = self.sequence;
         self.sequence = self.sequence.wrapping_add(1);
         Ok(CapturedFrame {
@@ -2199,6 +2309,7 @@ impl LibcameraCamera {
             height: self.format.height,
             timestamp_mono_ns: monotonic_ns(),
             sequence: seq,
+            modality,
         })
     }
 
@@ -2548,10 +2659,17 @@ pub fn select_pipewire_camera<'a>(
         });
     }
 
-    filtered
-        .into_iter()
-        .next()
-        .ok_or(CaptureError::Pin(PinError::NoMatchingPlatformDevice))
+        if config.modality == CameraModality::Ir {
+            filtered.sort_by_key(|n| {
+                let is_ir = camera_pin::is_ir_or_depth_sensor_name(&n.description)
+                    || camera_pin::is_ir_or_depth_sensor_name(&n.node_name);
+                !is_ir
+            });
+        }
+        filtered
+            .into_iter()
+            .next()
+            .ok_or(CaptureError::Pin(PinError::NoMatchingPlatformDevice))
 }
 
 pub fn discover_pipewire_cameras(
@@ -2737,6 +2855,7 @@ impl PipewireCamera {
             height: self.height,
             timestamp_mono_ns: monotonic_ns(),
             sequence: seq,
+            modality: FrameModality::Rgb,
         })
     }
 
@@ -2794,6 +2913,8 @@ mod replay {
         pace_realtime: bool,
         #[serde(default)]
         mock_sysfs: Option<String>,
+        #[serde(default)]
+        modality: Option<String>,
     }
 
     pub struct ReplayCamera {
@@ -2804,6 +2925,7 @@ mod replay {
         open_mono_ns: u64,
         cursor: usize,
         closed: bool,
+        modality: FrameModality,
         pub pin_info: PinnedDeviceInfo,
     }
 
@@ -2964,6 +3086,18 @@ mod replay {
                 }
             }
 
+            let modality = match manifest
+                .modality
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("ir") | Some("ir_gray8") | Some("grey") => FrameModality::IrGray8,
+                Some("ir_gray16") => FrameModality::IrGray16,
+                _ => FrameModality::Rgb,
+            };
+
             Ok(Self {
                 frame_paths,
                 timestamps_ms: manifest.timestamps_ms,
@@ -2972,6 +3106,7 @@ mod replay {
                 open_mono_ns: monotonic_ns(),
                 cursor: 0,
                 closed: false,
+                modality,
                 pin_info,
             })
         }
@@ -3029,6 +3164,7 @@ mod replay {
                 height: h,
                 timestamp_mono_ns,
                 sequence: idx as u32,
+                modality: self.modality,
             })
         }
 

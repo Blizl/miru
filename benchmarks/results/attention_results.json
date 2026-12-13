@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-11T06:31:12Z",
+  "timestamp": "2026-12-13T23:42:33Z",
   "model": "ocec_m.onnx",
   "model_size_bytes": 1693332,
   "sha256": "810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e",
@@ -20,11 +20,11 @@
   },
   "camera_pin": {
     "device": "/dev/video0",
-    "profile": "logitech",
+    "profile": "auto",
     "driver": "uvcvideo",
-    "vendor_id": "046d",
-    "product_id": "085c",
-    "product": "C922 Pro Stream Webcam",
+    "vendor_id": "32ac",
+    "product_id": "001c",
+    "product": "Laptop Webcam Module (2nd Gen)",
     "serial": "<redacted>",
     "pinned_ok": true
   },
@@ -32,22 +32,22 @@
     "threads_1": {
       "intra_threads": 1,
       "allow_spinning": false,
-      "single_eye_p50_ms": 0.324,
-      "single_eye_p95_ms": 0.335,
-      "single_eye_mean_ms": 0.327,
-      "two_eyes_p50_ms": 0.648,
-      "two_eyes_p95_ms": 0.657,
-      "two_eyes_mean_ms": 0.649
+      "single_eye_p50_ms": 0.408,
+      "single_eye_p95_ms": 0.413,
+      "single_eye_mean_ms": 0.409,
+      "two_eyes_p50_ms": 0.815,
+      "two_eyes_p95_ms": 0.822,
+      "two_eyes_mean_ms": 0.816
     },
     "threads_2": {
       "intra_threads": 2,
       "allow_spinning": false,
-      "single_eye_p50_ms": 0.33,
-      "single_eye_p95_ms": 0.35,
-      "single_eye_mean_ms": 0.33,
-      "two_eyes_p50_ms": 0.677,
-      "two_eyes_p95_ms": 0.692,
-      "two_eyes_mean_ms": 0.657
+      "single_eye_p50_ms": 0.417,
+      "single_eye_p95_ms": 0.423,
+      "single_eye_mean_ms": 0.417,
+      "two_eyes_p50_ms": 0.834,
+      "two_eyes_p95_ms": 0.848,
+      "two_eyes_mean_ms": 0.835
     }
   },
   "head_pose_sanity": {
@@ -115,19 +115,48 @@
       }
     }
   },
-  "live_face_evaluation": {
-    "frames_with_face": 12,
-    "attention_passed_frames": 12,
-    "attention_pass_rate": 1.0,
-    "det_p50_ms": 10.64,
-    "rec_p50_ms": 37.82,
-    "att_p50_ms": 1.34,
-    "att_p95_ms": 1.49,
-    "pad_p50_ms": 114.11,
-    "full_pipeline_p50_ms": 124.69,
-    "full_pipeline_p95_ms": 128.63,
-    "mean_left_eye_open_prob": 0.9861,
-    "mean_right_eye_open_prob": 0.997
-  },
-  "reference_probe": null
+  "live_face_evaluation": null,
+  "reference_probe": {
+    "image": "assets/datasets/lfw/lfw_funneled/AJ_Cook/AJ_Cook_0001.jpg",
+    "face_detected": true,
+    "embedding_norm": 1.0,
+    "pad_model_probs": {
+      "2.7_80x80_MiniFASNetV2": 0.8942618370056152,
+      "4_0_0_80x80_MiniFASNetV1SE": 0.9345861673355103,
+      "dinov2_liveness": 0.9843956232070923,
+      "vit_liveness": 0.9999866485595703,
+      "molkaatb_liveness": 0.5921064019203186
+    },
+    "pad_score": 1.865703343850813,
+    "pad_threshold": 1.7461,
+    "pad_passed": true,
+    "pad_ms": 184.83965999621432,
+    "s_v2": 0.8942618370056152,
+    "s_v1": 0.9345861673355103,
+    "s_fast": 0.9144240021705627,
+    "s_vit": 0.9999866485595703,
+    "s_dino": 0.9843956232070923,
+    "s_molkaatb": 0.5921064019203186,
+    "det_ms": 9.808195994992275,
+    "rec_ms": 38.33950200350955,
+    "att_ms": 1.7990970009122975,
+    "total_inf_ms": 195.3233079984784,
+    "attention": {
+      "pose": {
+        "yaw_ratio": -0.1248,
+        "pitch_ratio": 0.48832,
+        "roll_deg": -6.233,
+        "inter_ocular_px": 45.743,
+        "eye_to_mouth_px": 49.186,
+        "facing_screen": true,
+        "reason": null
+      },
+      "left_eye_open_prob": 0.23784,
+      "right_eye_open_prob": 0.84102,
+      "eyes_open": false,
+      "passed": false,
+      "reason": "EyesClosed",
+      "attention_ms": 1.7990970009122975
+    }
+  }
 }

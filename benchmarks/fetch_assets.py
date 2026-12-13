@@ -253,55 +253,122 @@ def fetch_minifasnet_models() -> dict[str, str]:
     return checksums
 
 
-def fetch_vit_pad_models() -> dict[str, str]:
+def _assert_single_file_onnx(onnx_path: Path) -> None:
+    """Ensure ONNX model has no external tensor data sidecar."""
+    import onnx
+
+    sidecar = Path(f"{onnx_path}.data")
+    if sidecar.exists():
+        m = onnx.load(str(onnx_path), load_external_data=True)
+        onnx.save_model(m, str(onnx_path), save_as_external_data=False)
+        sidecar.unlink(missing_ok=True)
+    if Path(f"{onnx_path}.data").exists():
+        raise RuntimeError(f"Expected single-file ONNX for {onnx_path}, found external .data sidecar")
+
+
+def _export_hf_classifier_onnx(
+    repo_id: str,
+    out_path: Path,
+    sz: int,
+    subfolder: str | None = None,
+) -> None:
     from transformers import AutoModelForImageClassification
 
+    print(f"Fetching & exporting {repo_id}" + (f" ({subfolder})" if subfolder else "") + f" -> {out_path.name}...")
+    kwargs = {"subfolder": subfolder} if subfolder else {}
+    model = AutoModelForImageClassification.from_pretrained(repo_id, **kwargs)
+    model.eval()
+
+    id2label = {int(k): str(v).lower() for k, v in (model.config.id2label or {}).items()}
+    if id2label.get(0) not in ("live", "real"):
+        raise RuntimeError(f"Unexpected id2label for {repo_id}: {model.config.id2label} (expected live_index == 0)")
+    print(f"  Verified id2label={model.config.id2label} (live_index == 0)")
+
+    class LogitsWrap(torch.nn.Module):
+        def __init__(self, m):
+            super().__init__()
+            self.m = m
+
+        def forward(self, x):
+            return self.m(pixel_values=x).logits
+
+    wrap = LogitsWrap(model).eval()
+    dummy = torch.randn(1, 3, sz, sz)
+    try:
+        torch.onnx.export(
+            wrap,
+            dummy,
+            str(out_path),
+            input_names=["pixel_values"],
+            output_names=["logits"],
+            dynamic_axes={"pixel_values": {0: "batch"}, "logits": {0: "batch"}},
+            opset_version=17,
+            dynamo=False,
+        )
+    except Exception as e:
+        print(f"  Legacy ONNX export failed ({type(e).__name__}: {e}), using dynamo=True export...")
+        ep = torch.onnx.export(
+            wrap,
+            (dummy,),
+            input_names=["pixel_values"],
+            output_names=["logits"],
+            dynamic_shapes={"x": {0: torch.export.Dim("batch", min=1, max=64)}},
+            opset_version=18,
+            dynamo=True,
+        )
+        ep.save(str(out_path))
+    _assert_single_file_onnx(out_path)
+    verify_onnx_ort(out_path, wrap, dummy, atol=1e-3)
+
+
+def fetch_vit_pad_models(force: bool = False) -> dict[str, str]:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     checksums: dict[str, str] = {}
     specs = [
-        ("nguyenkhoa/mobilevitv2_Liveness_detection_v1.0", "mobilevitv2_liveness.onnx", 256),
-        ("nguyenkhoa/dinov2_Liveness_detection_v2.2.3", "dinov2_liveness.onnx", 112),
-        ("nguyenkhoa/vit_Liveness_detection_v1.0", "vit_liveness.onnx", 224),
+        ("nguyenkhoa/dinov2_Liveness_detection_v2.2", None, "dinov2_liveness.onnx", 112),
+        ("nguyenkhoa/vit_Liveness_detection_v1.0", None, "vit_liveness.onnx", 224),
+        ("Molkaatb/Liveness_Vit", "checkpoint-1268", "molkaatb_liveness_fp32.onnx", 224),
     ]
-    for repo_id, out_name, sz in specs:
+    sel = load_selection()
+    sel_shas = {
+        f"{m['name']}.onnx": str(m.get("sha256", "")).strip().lower()
+        for m in sel.get("pad", {}).get("models", [])
+        if isinstance(m, dict) and m.get("name")
+    }
+    for repo_id, subfolder, out_name, sz in specs:
         out_path = MODELS_DIR / out_name
-        if not out_path.exists():
-            print(f"Fetching & exporting {repo_id} -> {out_name}...")
-            model = AutoModelForImageClassification.from_pretrained(repo_id)
-            model.eval()
-            class LogitsWrap(torch.nn.Module):
-                def __init__(self, m):
-                    super().__init__()
-                    self.m = m
-                def forward(self, x):
-                    return self.m(pixel_values=x).logits
-            wrap = LogitsWrap(model).eval()
-            dummy = torch.randn(1, 3, sz, sz)
-            try:
-                torch.onnx.export(
-                    wrap,
-                    dummy,
-                    str(out_path),
-                    input_names=["pixel_values"],
-                    output_names=["logits"],
-                    dynamic_axes={"pixel_values": {0: "batch"}, "logits": {0: "batch"}},
-                    opset_version=17,
-                    dynamo=False,
-                )
-            except Exception as e:
-                print(f"  Legacy ONNX export failed ({type(e).__name__}), using dynamo=True export...")
-                ep = torch.onnx.export(
-                    wrap,
-                    (dummy,),
-                    input_names=["pixel_values"],
-                    output_names=["logits"],
-                    dynamic_shapes={"x": {0: torch.export.Dim("batch", min=1, max=64)}},
-                    opset_version=18,
-                    dynamo=True,
-                )
-                ep.save(str(out_path))
-            verify_onnx_ort(out_path, wrap, dummy, atol=1e-3)
+        expected_sha = sel_shas.get(out_name, "")
+        needs_export = force or not out_path.exists()
+        if not needs_export and expected_sha:
+            cur_sha = sha256_file(out_path)
+            if cur_sha != expected_sha:
+                print(f"Existing {out_name} SHA-256 ({cur_sha[:12]}...) != selection.json ({expected_sha[:12]}...), re-exporting...")
+                needs_export = True
+        if needs_export:
+            _export_hf_classifier_onnx(repo_id, out_path, sz, subfolder=subfolder)
         checksums[out_name] = sha256_file(out_path)
+
+    # Produce canonical shipped dynamic-INT8 molkaatb_liveness.onnx (83 MB, 2.7x faster ORT CPU)
+    molka_fp32 = MODELS_DIR / "molkaatb_liveness_fp32.onnx"
+    molka_shipped = MODELS_DIR / "molkaatb_liveness.onnx"
+    expected_molka_sha = sel_shas.get("molkaatb_liveness.onnx", "")
+    needs_quant = force or not molka_shipped.exists()
+    if not needs_quant and expected_molka_sha:
+        cur_sha = sha256_file(molka_shipped)
+        if cur_sha != expected_molka_sha:
+            print(f"Existing {molka_shipped.name} SHA-256 ({cur_sha[:12]}...) != selection.json ({expected_molka_sha[:12]}...), re-quantizing...")
+            needs_quant = True
+    if needs_quant:
+        from onnxruntime.quantization import QuantType, quantize_dynamic
+
+        print(f"Quantizing {molka_fp32.name} -> {molka_shipped.name} (dynamic QUInt8)...")
+        quantize_dynamic(
+            str(molka_fp32),
+            str(molka_shipped),
+            weight_type=QuantType.QUInt8,
+        )
+        _assert_single_file_onnx(molka_shipped)
+    checksums[molka_shipped.name] = sha256_file(molka_shipped)
     return checksums
 
 
@@ -739,6 +806,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--models", action="store_true")
+    parser.add_argument("--force-pad", action="store_true")
     parser.add_argument("--attention", action="store_true")
     parser.add_argument("--identity-datasets", action="store_true")
     parser.add_argument("--pad-datasets", action="store_true")
@@ -751,7 +819,7 @@ def main() -> None:
         checksums.update(fetch_insightface_models())
         checksums.update(fetch_adaface_models())
         checksums.update(fetch_minifasnet_models())
-        checksums.update(fetch_vit_pad_models())
+        checksums.update(fetch_vit_pad_models(force=args.force_pad))
         checksums.update(fetch_attention_model())
         cs_path = MODELS_DIR / "checksums.json"
         cs_path.write_text(json.dumps(checksums, indent=2))

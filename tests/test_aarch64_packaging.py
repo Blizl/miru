@@ -237,7 +237,13 @@ def test_render_config_py(repo_root: pathlib.Path, work_dir: pathlib.Path) -> No
         parsed = tomllib.loads(out_cfg.read_text(encoding="utf-8"))
         assert parsed["security"]["ort_dylib_sha256"] == exp_sha, (arch_arg, parsed["security"])
         assert parsed["camera"]["reject_v4l2loopback"] is True
-        assert len(parsed["pad"]["models"]) == 4
+        assert parsed["camera"].get("modality") == "rgb", parsed["camera"]
+        assert abs(float(parsed["pad"]["threshold"]) - 1.7461) < 1e-4, parsed["pad"]
+        assert len(parsed["pad"]["models"]) == 5, parsed["pad"]
+        pad_names = [m["name"] for m in parsed["pad"]["models"]]
+        assert "molkaatb_liveness.onnx" in pad_names, pad_names
+        assert "dinov2_liveness.onnx" in pad_names, pad_names
+        assert "mobilevitv2_liveness.onnx" not in pad_names, pad_names
 
     # Verify fallback template is valid TOML
     tomllib.loads(tmpl_path.read_text(encoding="utf-8"))
@@ -317,11 +323,16 @@ def test_shellcheck_and_installers(repo_root: pathlib.Path, work_dir: pathlib.Pa
         repo_root / "packaging" / "fetch-models.sh",
         repo_root / "packaging" / "arch" / "build-pkg.sh",
         repo_root / "packaging" / "deb" / "build-deb.sh",
+        repo_root / "packaging" / "deb" / "postinst",
+        repo_root / "packaging" / "deb" / "prerm",
+        repo_root / "packaging" / "deb" / "postrm",
         repo_root / "packaging" / "rpm" / "build-rpm.sh",
     ]
-    run_cmd(["bash", "-n", *[str(s) for s in scripts]])
+    miru_bin_install = repo_root / "packaging" / "arch" / "miru-bin.install"
+    run_cmd(["bash", "-n", *[str(s) for s in scripts], str(miru_bin_install)])
     if shutil.which("shellcheck"):
         run_cmd(["shellcheck", *[str(s) for s in scripts]])
+        run_cmd(["shellcheck", "-s", "bash", str(miru_bin_install)])
 
     quick = repo_root / "packaging" / "quick-install.sh"
     run_cmd(["bash", str(quick), "--help"])
@@ -425,6 +436,9 @@ def test_systemd_and_selinux(repo_root: pathlib.Path) -> None:
         "DeviceAllow=char-media rw",
         "DeviceAllow=char-dma_heap rw",
         "DeviceAllow=/dev/udmabuf rw",
+        "DeviceAllow=/dev/tpmrm0 rw",
+        "ReadOnlyPaths=/etc/miru /sys",
+        "ReadWritePaths=/var/lib/miru /run/miru",
     ):
         assert required in svc_text, f"mirud.service missing {required!r}"
 
@@ -437,6 +451,7 @@ def test_systemd_and_selinux(repo_root: pathlib.Path) -> None:
     assert "corecmd_exec_bin(mirud_t)" in te_text, "miru.te must use corecmd_exec_bin(mirud_t)"
     assert not re.search(r"\bbin_t\b", te_text), "miru.te must NOT reference bare bin_t"
     assert "dma_device_t" in te_text
+    assert "tpm_device_t" in te_text
     assert "optional_policy(" in te_text
     assert "v4l_device_t" in te_text
     assert "netlink_kobject_uevent_socket" in te_text
@@ -464,10 +479,13 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
         "char-media rw",
         "char-dma_heap rw",
         "/dev/udmabuf rw",
+        "/dev/tpmrm0 rw",
+        "migrate-tpm-key",
         "pinMode",
         "libcameraId",
         "backend",
         "driver",
+        "modality",
     ):
         assert tok in mod_text, f"module.nix missing {tok!r}"
     assert "experimental" in mod_text.lower(), "module.nix should mark aarch64-linux experimental"
@@ -505,6 +523,8 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
         )
         parsed = tomllib.loads(out_toml.read_text(encoding="utf-8"))
         assert parsed["security"]["ort_dylib_sha256"] == AARCH64_ORT_SHA
+        assert parsed["camera"].get("modality") == "rgb", parsed["camera"]
+        assert len(parsed["pad"]["models"]) == 5, parsed["pad"]
         if idx == 1:
             assert parsed["camera"].get("pin_mode") == "platform", parsed["camera"]
             assert parsed["camera"].get("driver") == "qcom-camss", parsed["camera"]
@@ -521,12 +541,35 @@ def test_distro_packaging_defs(repo_root: pathlib.Path) -> None:
     spec = (repo_root / "packaging" / "rpm" / "miru.spec").read_text(encoding="utf-8")
     assert "Version:        0.1.3" in spec or re.search(r"^Version:\s*0\.1\.3\b", spec, re.MULTILINE), spec
     assert re.search(r"^ExclusiveArch:\s*.*\bx86_64\b.*\baarch64\b", spec, re.MULTILINE), spec
+    assert re.search(r"^Requires:\s*tpm2-tss\b", spec, re.MULTILINE), spec
+    assert "/dev/tpmrm0" in spec and "migrate-tpm-key" in spec, "miru.spec missing TPM 2.0 installer logic"
+    assert "Class-2" not in spec and "4-model ViT-Base" not in spec, "miru.spec contains stale description"
     assert "experimental" in spec.lower()
+
+    deb_ctrl = (repo_root / "packaging" / "deb" / "control").read_text(encoding="utf-8")
+    for req_dep in (
+        "libtss2-esys-3.0.2-0 | libtss2-esys-3.0.2-0t64",
+        "libtss2-tctildr0 | libtss2-tctildr0t64",
+        "libtss2-mu0 | libtss2-mu-4.0.1-0t64",
+    ):
+        assert req_dep in deb_ctrl, f"deb/control missing {req_dep!r}"
+    assert "Class-2" not in deb_ctrl and "4-model ViT-Base" not in deb_ctrl, "deb/control contains stale description"
 
     pkgbuild = (repo_root / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
     assert "pkgver=0.1.3" in pkgbuild, pkgbuild
     assert "x86_64" in pkgbuild and "aarch64" in pkgbuild
+    assert "'tpm2-tss'" in pkgbuild, pkgbuild
+    assert "Class-2" not in pkgbuild and "4-model ViT-Base" not in pkgbuild, "PKGBUILD contains stale description"
     assert "ort_dylib_sha256_by_arch" in pkgbuild
+
+    for inst_rel in (
+        "packaging/install.sh",
+        "packaging/arch/miru-bin.install",
+        "packaging/deb/postinst",
+    ):
+        inst_txt = (repo_root / inst_rel).read_text(encoding="utf-8")
+        assert "/dev/tpmrm0" in inst_txt, f"{inst_rel} missing /dev/tpmrm0 check"
+        assert "migrate-tpm-key" in inst_txt, f"{inst_rel} missing migrate-tpm-key upgrade hook"
 
     for script_rel in (
         "packaging/deb/build-deb.sh",

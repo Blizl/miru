@@ -127,7 +127,7 @@ if [[ "$PURGE" -eq 1 ]]; then
   remove_path "$(stage_path /run/miru)"
   log "Purged master.key, templates, config, models, and backups."
 else
-  log "Preserved master.key and templates (pass --purge to delete)."
+  log "Preserved master.key, master.key.tpm2, and templates (pass --purge to delete)."
 fi
 
 log "Uninstall complete."

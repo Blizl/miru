@@ -33,8 +33,10 @@
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.25,
-        "sha256": "ef8d885eec8c0799ca856e051bedbd9c551ad58620dc1f856f9463e73c560fc8"
+        "weight": 0.0569,
+        "sha256": "ef8d885eec8c0799ca856e051bedbd9c551ad58620dc1f856f9463e73c560fc8",
+        "license": "Apache-2.0",
+        "source": "minivision-ai/Silent-Face-Anti-Spoofing"
       },
       {
         "name": "4_0_0_80x80_MiniFASNetV1SE",
@@ -43,46 +45,85 @@
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.25,
-        "sha256": "4ec7ec93d9f8f90dff596fe56456226b01e38f91d3bf5d1f538a3dd86d1e7008"
+        "weight": 0.024,
+        "sha256": "4ec7ec93d9f8f90dff596fe56456226b01e38f91d3bf5d1f538a3dd86d1e7008",
+        "license": "Apache-2.0",
+        "source": "minivision-ai/Silent-Face-Anti-Spoofing"
+      },
+      {
+        "name": "dinov2_liveness",
+        "scale": 1.2,
+        "input_size": [112, 112],
+        "channel_order": "RGB",
+        "norm": "imagenet",
+        "live_index": 0,
+        "intra_threads": 4,
+        "weight": 0.0158,
+        "sha256": "82d91d3642ef09e23297c021b756fa4dafa9c1c9a14d5243f0301d17857cb436",
+        "license": "Apache-2.0",
+        "source": "nguyenkhoa/dinov2_Liveness_detection_v2.2"
       },
       {
         "name": "vit_liveness",
         "scale": 1.2,
         "input_size": [224, 224],
         "channel_order": "RGB",
-        "norm": "imagenet",
-        "live_index": 0,
-        "intra_threads": 12,
-        "weight": 0.35,
-        "sha256": "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf"
-      },
-      {
-        "name": "mobilevitv2_liveness",
-        "scale": 1.2,
-        "input_size": [256, 256],
-        "channel_order": "RGB",
-        "norm": "imagenet",
+        "norm": "half",
         "live_index": 0,
         "intra_threads": 4,
-        "weight": 0.15,
-        "sha256": "f0e5d06366c49e78a6117369f6703e53294798840ef77742811b1eedd8c8ed30"
+        "weight": 0.1178,
+        "sha256": "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf",
+        "license": "Apache-2.0",
+        "source": "nguyenkhoa/vit_Liveness_detection_v1.0"
+      },
+      {
+        "name": "molkaatb_liveness",
+        "scale": 1.2,
+        "input_size": [224, 224],
+        "channel_order": "RGB",
+        "norm": "half",
+        "live_index": 0,
+        "intra_threads": 4,
+        "weight": 0.7855,
+        "quantization": "int8_dynamic",
+        "sha256": "0ec1478de3443ba00e3ad19649ce3ff15b864aeb01db638db9044a6e9e93ced4",
+        "license": "Apache-2.0",
+        "source": "Molkaatb/Liveness_Vit (checkpoint-1268)"
       }
     ],
     "score_space": "logit",
-    "threshold": 3.5,
-    "apcer_print": 0.052,
-    "apcer_screen": 0.089,
-    "apcer_replay": 0.170,
-    "apcer_mask": 0.004,
-    "apcer_eval_spoof": 0.055,
-    "bpcer": 0.0438,
+    "threshold": 1.7461,
+    "apcer_print": 0.01293,
+    "apcer_screen": 0.0249,
+    "apcer_replay": 0.06803,
+    "apcer_mask": 0.0,
+    "apcer_eval_spoof": 0.0012,
+    "apcer_max_all_categories": 0.06803,
+    "bpcer": 0.13488,
     "bpcer_by_dataset": {
-      "celeba_spoof": 0.0438,
-      "lcc_fasd": 0.1239
+      "celeba_spoof": 0.13488,
+      "lcc_fasd": 0.1928
     },
-    "pad_p95_ms": 24.94,
-    "cascade_p95_ms": 24.94
+    "before_baseline": {
+      "apcer_print": 0.06897,
+      "apcer_screen": 0.12033,
+      "apcer_replay": 0.20409,
+      "apcer_mask": 0.00847,
+      "apcer_eval_spoof": 0.05396,
+      "bpcer_by_dataset": {
+        "celeba_spoof": 0.0442,
+        "lcc_fasd": 0.1182
+      },
+      "cascade_sequential_p50_ms": 113.18,
+      "cascade_sequential_p95_ms": 114.05,
+      "cascade_parallel_p50_ms": 103.32,
+      "cascade_parallel_p95_ms": 104.49
+    },
+    "pad_p50_ms": 124.76,
+    "pad_p95_ms": 137.59,
+    "cascade_sequential_p50_ms": 173.01,
+    "cascade_sequential_p95_ms": 177.94,
+    "cascade_p95_ms": 137.59
   },
   "execution_provider": {
     "backend": "onnxruntime",

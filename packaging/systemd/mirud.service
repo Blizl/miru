@@ -30,7 +30,7 @@ ConfigurationDirectoryMode=0755
 Environment=ORT_DYLIB_PATH=/usr/lib/miru/libonnxruntime.so
 Environment=LD_LIBRARY_PATH=/usr/lib/miru
 
-# Camera & accelerator device access (physical USB/MIPI camera + iGPU/NPU + DMA heaps)
+# Camera, TPM 2.0 & accelerator device access (physical USB/MIPI camera + /dev/tpmrm0 + iGPU/NPU + DMA heaps)
 SupplementaryGroups=video render
 DevicePolicy=closed
 DeviceAllow=char-video4linux rw
@@ -39,6 +39,7 @@ DeviceAllow=char-dma_heap rw
 DeviceAllow=/dev/udmabuf rw
 DeviceAllow=char-drm rw
 DeviceAllow=char-accel rw
+DeviceAllow=/dev/tpmrm0 rw
 DeviceAllow=/dev/urandom r
 
 # Security hardening

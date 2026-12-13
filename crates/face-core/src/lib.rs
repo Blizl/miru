@@ -6,6 +6,7 @@ pub mod inference;
 pub mod liveness_flash;
 pub mod pipeline;
 pub mod store;
+pub mod tpm2;
 
 use std::fs::File;
 use std::io::{self, BufReader, Read};

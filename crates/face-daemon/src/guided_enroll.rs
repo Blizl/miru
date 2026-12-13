@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use face_core::capture::{CameraSession, CaptureError};
 use face_core::inference::{DetectedFace, InferenceEngine, cosine_similarity};
-use face_core::store::{build_enrolled_template, load_master_key, save_template, validate_username};
+use face_core::store::{build_enrolled_template, save_template, validate_username};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageBuffer, Rgb, imageops};
 use serde::Deserialize;
@@ -279,13 +279,7 @@ pub async fn handle_enroll_guided(
 
     let total_passes = payload.passes.clamp(1, 2);
     let env = state.env();
-    let master_key = match load_master_key(&env.config.paths.master_key_path) {
-        Ok(k) => k,
-        Err(e) => {
-            let _ = write_line(&mut write_half, &send_err(&format!("device_error: {e}"))).await;
-            return;
-        }
-    };
+    let master_key = env.master_key.clone();
 
     let _scan_guard = state.scan_lock.lock().await;
     let (cam, _) = match state.acquire_camera_for_scan(&env.config.camera).await {

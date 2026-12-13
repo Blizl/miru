@@ -9,8 +9,8 @@
 
 | Config | 1-Eye p50 (ms) | 1-Eye p95 (ms) | 2-Eye Pair p50 (ms) | 2-Eye Pair p95 (ms) |
 |---|---|---|---|---|
-| `intra_threads = 1` | 0.324 | 0.335 | 0.648 | 0.657 |
-| `intra_threads = 2` | 0.330 | 0.350 | 0.677 | 0.692 |
+| `intra_threads = 1` | 0.408 | 0.413 | 0.815 | 0.822 |
+| `intra_threads = 2` | 0.417 | 0.423 | 0.834 | 0.848 |
 
 ## Geometric 5-Landmark Head-Pose Sanity: `PASS`
 
@@ -23,10 +23,13 @@
 | `pitch_down_averted` | `False` | `False` | 0.0 | 0.84211 | 0.0 | `PoseAverted` |
 | `roll_35deg_averted` | `False` | `False` | 0.0 | 0.5 | 35.0 | `PoseAverted` |
 
-## Live Webcam Full Pipeline (`det + [rec + att || pad]`)
+## Live Webcam Face Evaluation
 
-- **Camera:** `C922 Pro Stream Webcam:085c` on `/dev/video0` (`uvcvideo`)
-- **Frames with face:** 12 (attention passed: 12, rate=1.0)
-- **Stage p50 (ms):** `det=10.64`, `rec=37.82`, `att=1.34` (p95 `1.49`), `pad=114.11`
-- **Full Frame p50 / p95 (ms):** `124.69` / `128.63`
-- **Mean Eye Open Prob:** left=0.9861, right=0.997
+- `live_faces_detected = 0` during headless automated capture (empty scene in front of camera; detector-only steady-state latency recorded in `live_smoke.json`).
+
+## Reference Face Probe (`det + [rec + att || pad]`)
+
+- **Image:** `assets/datasets/lfw/lfw_funneled/AJ_Cook/AJ_Cook_0001.jpg`
+- **Stage ms:** `det=9.81`, `rec=38.34`, `att=1.80`, `pad=184.84`, `total=195.32`
+- **PAD Score:** `1.8657` (threshold `1.7461`, passed=`True`)
+- **Attention:** `passed=False`, `left_open=0.23784`, `right_open=0.84102`

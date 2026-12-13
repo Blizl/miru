@@ -81,12 +81,23 @@ pub enum CameraPinMode {
     Platform,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraModality {
+    #[default]
+    Rgb,
+    Ir,
+    Auto,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CameraConfig {
     #[serde(default)]
     pub backend: CameraBackend,
     #[serde(default)]
     pub pin_mode: CameraPinMode,
+    #[serde(default)]
+    pub modality: CameraModality,
     #[serde(default)]
     pub device: Option<String>,
     #[serde(default = "default_vendor_id")]
@@ -126,6 +137,7 @@ impl Default for CameraConfig {
         Self {
             backend: CameraBackend::Auto,
             pin_mode: CameraPinMode::Auto,
+            modality: CameraModality::Rgb,
             device: None,
             vendor_id: default_vendor_id(),
             product_id: default_product_id(),
@@ -168,6 +180,8 @@ struct CameraConfigDe {
     backend: CameraBackend,
     #[serde(default)]
     pin_mode: CameraPinMode,
+    #[serde(default)]
+    modality: CameraModality,
     #[serde(default)]
     device: Option<String>,
     #[serde(default)]
@@ -217,6 +231,7 @@ impl<'de> Deserialize<'de> for CameraConfig {
         Ok(Self {
             backend: raw.backend,
             pin_mode: raw.pin_mode,
+            modality: raw.modality,
             device: raw.device,
             vendor_id: raw.vendor_id.unwrap_or_else(default_vendor_id),
             product_id: raw.product_id.unwrap_or_else(default_product_id),
@@ -439,6 +454,15 @@ impl PadNorm {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PadModality {
+    #[default]
+    Rgb,
+    Ir,
+    Any,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PadModelConfig {
     pub name: String,
@@ -458,6 +482,8 @@ pub struct PadModelConfig {
     pub live_index: Option<usize>,
     #[serde(default)]
     pub intra_threads: Option<usize>,
+    #[serde(default)]
+    pub modality: PadModality,
 }
 
 #[derive(Debug, Clone)]
@@ -472,6 +498,7 @@ pub struct ResolvedPadModel {
     pub norm: PadNorm,
     pub live_index: usize,
     pub intra_threads: Option<usize>,
+    pub modality: PadModality,
 }
 
 impl PadModelConfig {
@@ -485,6 +512,8 @@ impl PadModelConfig {
                 ([112, 112], ChannelOrder::RGB, PadNorm::Imagenet, 0)
             } else if lower.contains("mobilevitv2") {
                 ([256, 256], ChannelOrder::RGB, PadNorm::Imagenet, 0)
+            } else if lower.contains("molkaatb") {
+                ([224, 224], ChannelOrder::RGB, PadNorm::Half, 0)
             } else if lower.contains("vit") {
                 ([224, 224], ChannelOrder::RGB, PadNorm::Half, 0)
             } else {
@@ -514,13 +543,14 @@ impl PadModelConfig {
             norm: self.norm.unwrap_or(def_norm),
             live_index: self.live_index.unwrap_or(def_live),
             intra_threads: self.intra_threads,
+            modality: self.modality,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PadConfig {
-    #[serde(default)]
+    #[serde(default = "default_pad_models")]
     pub models: Vec<PadModelConfig>,
     #[serde(default = "default_pad_threshold")]
     pub threshold: f32,
@@ -531,15 +561,85 @@ pub struct PadConfig {
 impl Default for PadConfig {
     fn default() -> Self {
         Self {
-            models: Vec::new(),
+            models: default_pad_models(),
             threshold: default_pad_threshold(),
             score_space: PadScoreSpace::Logit,
         }
     }
 }
 
+pub fn default_pad_models() -> Vec<PadModelConfig> {
+    vec![
+        PadModelConfig {
+            name: "2.7_80x80_MiniFASNetV2.onnx".to_string(),
+            path: None,
+            scale: 2.7,
+            weight: 0.0569,
+            sha256: "ef8d885eec8c0799ca856e051bedbd9c551ad58620dc1f856f9463e73c560fc8".to_string(),
+            input_size: Some([80, 80]),
+            channel_order: Some(ChannelOrder::BGR),
+            norm: Some(PadNorm::Raw0_255),
+            live_index: Some(1),
+            intra_threads: None,
+            modality: PadModality::Rgb,
+        },
+        PadModelConfig {
+            name: "4_0_0_80x80_MiniFASNetV1SE.onnx".to_string(),
+            path: None,
+            scale: 4.0,
+            weight: 0.024,
+            sha256: "4ec7ec93d9f8f90dff596fe56456226b01e38f91d3bf5d1f538a3dd86d1e7008".to_string(),
+            input_size: Some([80, 80]),
+            channel_order: Some(ChannelOrder::BGR),
+            norm: Some(PadNorm::Raw0_255),
+            live_index: Some(1),
+            intra_threads: None,
+            modality: PadModality::Rgb,
+        },
+        PadModelConfig {
+            name: "dinov2_liveness.onnx".to_string(),
+            path: None,
+            scale: 1.2,
+            weight: 0.0158,
+            sha256: "82d91d3642ef09e23297c021b756fa4dafa9c1c9a14d5243f0301d17857cb436".to_string(),
+            input_size: Some([112, 112]),
+            channel_order: Some(ChannelOrder::RGB),
+            norm: Some(PadNorm::Imagenet),
+            live_index: Some(0),
+            intra_threads: Some(4),
+            modality: PadModality::Rgb,
+        },
+        PadModelConfig {
+            name: "vit_liveness.onnx".to_string(),
+            path: None,
+            scale: 1.2,
+            weight: 0.1178,
+            sha256: "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf".to_string(),
+            input_size: Some([224, 224]),
+            channel_order: Some(ChannelOrder::RGB),
+            norm: Some(PadNorm::Half),
+            live_index: Some(0),
+            intra_threads: Some(4),
+            modality: PadModality::Rgb,
+        },
+        PadModelConfig {
+            name: "molkaatb_liveness.onnx".to_string(),
+            path: None,
+            scale: 1.2,
+            weight: 0.7855,
+            sha256: "0ec1478de3443ba00e3ad19649ce3ff15b864aeb01db638db9044a6e9e93ced4".to_string(),
+            input_size: Some([224, 224]),
+            channel_order: Some(ChannelOrder::RGB),
+            norm: Some(PadNorm::Half),
+            live_index: Some(0),
+            intra_threads: Some(4),
+            modality: PadModality::Rgb,
+        },
+    ]
+}
+
 fn default_pad_threshold() -> f32 {
-    3.2653
+    1.7461
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -897,5 +997,49 @@ detector_path = "/tmp/d.onnx"
         assert_eq!(plat.camera.backend, CameraBackend::Libcamera);
         assert_eq!(plat.camera.pin_mode, CameraPinMode::Platform);
         assert_eq!(plat.camera.driver.as_deref(), Some("qcom-camss"));
+    }
+
+    #[test]
+    fn pad_model_resolve_handles_molkaatb_dinov2_vit_and_modalities() {
+        let dir = Path::new("/tmp/models");
+        let molka = PadModelConfig {
+            name: "molkaatb_liveness".to_string(),
+            path: None,
+            scale: 1.2,
+            weight: 0.75,
+            sha256: String::new(),
+            input_size: None,
+            channel_order: None,
+            norm: None,
+            live_index: None,
+            intra_threads: None,
+            modality: PadModality::default(),
+        }
+        .resolve(dir);
+        assert_eq!(molka.input_size, [224, 224]);
+        assert_eq!(molka.channel_order, ChannelOrder::RGB);
+        assert_eq!(molka.norm, PadNorm::Half);
+        assert_eq!(molka.live_index, 0);
+        assert_eq!(molka.modality, PadModality::Rgb);
+
+        let dino = PadModelConfig {
+            name: "dinov2_liveness".to_string(),
+            path: None,
+            scale: 1.2,
+            weight: 0.05,
+            sha256: String::new(),
+            input_size: None,
+            channel_order: None,
+            norm: None,
+            live_index: None,
+            intra_threads: None,
+            modality: PadModality::Any,
+        }
+        .resolve(dir);
+        assert_eq!(dino.input_size, [112, 112]);
+        assert_eq!(dino.channel_order, ChannelOrder::RGB);
+        assert_eq!(dino.norm, PadNorm::Imagenet);
+        assert_eq!(dino.live_index, 0);
+        assert_eq!(dino.modality, PadModality::Any);
     }
 }

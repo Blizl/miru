@@ -8,6 +8,7 @@ models_dir = "/var/lib/miru/models"
 device = "/dev/video0"
 backend = "auto"
 pin_mode = "auto"
+modality = "rgb"
 # Auto-populated by packaging/config/render_config.py from sysfs / libcamera:
 # USB webcam pin:
 # vendor_id = "0000"
@@ -53,7 +54,8 @@ max_roll_deg = 25.0
 
 [pad]
 models = []
-threshold = 0.50
+threshold = 1.7461
+score_space = "logit"
 
 [flash]
 mode = "off"

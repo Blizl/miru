@@ -1,7 +1,9 @@
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -13,6 +15,9 @@ use thiserror::Error;
 
 use crate::config::MatchStrategy;
 use crate::inference::{cosine_similarity, l2_normalize_512};
+use crate::tpm2::{
+    DEFAULT_TPM_TCTI, Tpm2Error, TpmSealBackend, Tss2EsysBackend, ZeroizingKey,
+};
 
 const MAGIC: &[u8; 8] = b"FULTMPL1";
 const FORMAT_VERSION: u32 = 1;
@@ -46,6 +51,16 @@ pub enum StoreError {
     DecryptionOrModelMismatch(String),
     #[error("enrollment quality error: {0}")]
     EnrollmentQuality(String),
+    #[error("invalid MIRU_TPM_MODE '{0}' (expected auto, required, or disabled)")]
+    InvalidTpmMode(String),
+    #[error("master key not found (checked sealed {sealed} and plaintext {plaintext})")]
+    MasterKeyMissing { plaintext: PathBuf, sealed: PathBuf },
+    #[error("TPM 2.0 mode is required, but sealed key {sealed} does not exist (migrate plaintext {plaintext})")]
+    TpmRequiredForPlaintext { plaintext: PathBuf, sealed: PathBuf },
+    #[error("TPM 2.0 sealed key verification failed for {sealed}: {detail}")]
+    MigrationVerificationFailed { sealed: PathBuf, detail: String },
+    #[error(transparent)]
+    Tpm(#[from] Tpm2Error),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +147,429 @@ pub fn load_master_key(path: &Path) -> Result<[u8; 32], StoreError> {
     let mut key = [0u8; 32];
     key.copy_from_slice(&bytes);
     Ok(key)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TpmKeyMode {
+    Auto,
+    Required,
+    Disabled,
+}
+
+impl TpmKeyMode {
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "required" => Ok(Self::Required),
+            "disabled" => Ok(Self::Disabled),
+            other => Err(StoreError::InvalidTpmMode(other.to_string())),
+        }
+    }
+
+    pub fn from_env() -> Result<Self, StoreError> {
+        match std::env::var("MIRU_TPM_MODE") {
+            Ok(v) => Self::parse(&v),
+            Err(_) => Ok(Self::Auto),
+        }
+    }
+}
+
+pub fn resolve_tcti_from_env() -> String {
+    match std::env::var("MIRU_TPM_TCTI") {
+        Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => DEFAULT_TPM_TCTI.to_string(),
+    }
+}
+
+pub fn resolve_sealed_key_path(master_key_path: &Path, templates_dir: &Path) -> PathBuf {
+    if let Ok(override_path) = std::env::var("MIRU_TPM_SEALED_KEY_PATH") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    templates_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| master_key_path.parent().filter(|p| !p.as_os_str().is_empty()))
+        .map(|p| p.join("master.key.tpm2"))
+        .unwrap_or_else(|| PathBuf::from("/var/lib/miru/master.key.tpm2"))
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedMasterKey {
+    pub key: ZeroizingKey,
+    pub storage: String,
+}
+
+fn read_sealed_key_blob(path: &Path) -> Result<Vec<u8>, StoreError> {
+    let meta = fs::symlink_metadata(path).map_err(|source| StoreError::MasterKeyIo {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(StoreError::InsecureMasterKeyPermissions {
+            path: path.to_path_buf(),
+            mode: meta.permissions().mode() & 0o777,
+        });
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if (mode & 0o077) != 0 {
+        return Err(StoreError::InsecureMasterKeyPermissions {
+            path: path.to_path_buf(),
+            mode,
+        });
+    }
+    // SAFETY: `geteuid()` is thread-safe and infallible.
+    if unsafe { libc::geteuid() } == 0 && meta.uid() != 0 {
+        return Err(StoreError::InsecureMasterKeyPermissions {
+            path: path.to_path_buf(),
+            mode,
+        });
+    }
+    fs::read(path).map_err(|source| StoreError::MasterKeyIo {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static KEY_PROVISION_LOCK: Mutex<()> = Mutex::new(());
+
+fn tmp_path_for(dst: &Path) -> PathBuf {
+    let fname = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("master.key");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    dst.with_file_name(format!(".{fname}.tmp.{}.{seq}", std::process::id()))
+}
+
+fn write_tmp_file_0600(dst: &Path, bytes: &[u8]) -> Result<PathBuf, StoreError> {
+    if let Some(parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|source| StoreError::MasterKeyIo {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let tmp_path = tmp_path_for(dst);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp_path)
+        .map_err(|source| StoreError::MasterKeyIo {
+            path: tmp_path.clone(),
+            source,
+        })?;
+    if let Err(source) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+        .and_then(|_| file.write_all(bytes))
+        .and_then(|_| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(StoreError::MasterKeyIo {
+            path: tmp_path,
+            source,
+        });
+    }
+    drop(file);
+    Ok(tmp_path)
+}
+
+fn write_file_0600_atomic(dst: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let tmp_path = write_tmp_file_0600(dst, bytes)?;
+    fs::rename(&tmp_path, dst).map_err(|source| {
+        let _ = fs::remove_file(&tmp_path);
+        StoreError::MasterKeyIo {
+            path: dst.to_path_buf(),
+            source,
+        }
+    })?;
+    Ok(())
+}
+
+/// Publishes `tmp_path` to `dst` without overwriting an existing destination.
+/// Returns `Ok(true)` if this caller won the race, `Ok(false)` if `dst` already existed.
+fn publish_exclusive_from_tmp(tmp_path: &Path, dst: &Path) -> Result<bool, StoreError> {
+    match fs::hard_link(tmp_path, dst) {
+        Ok(()) => {
+            let _ = fs::remove_file(tmp_path);
+            Ok(true)
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(tmp_path);
+            Ok(false)
+        }
+        Err(e) if e.kind() == ErrorKind::Unsupported => {
+            if path_exists_no_follow(dst) {
+                let _ = fs::remove_file(tmp_path);
+                return Ok(false);
+            }
+            fs::rename(tmp_path, dst).map_err(|source| {
+                let _ = fs::remove_file(tmp_path);
+                StoreError::MasterKeyIo {
+                    path: dst.to_path_buf(),
+                    source,
+                }
+            })?;
+            Ok(true)
+        }
+        Err(source) => {
+            let _ = fs::remove_file(tmp_path);
+            Err(StoreError::MasterKeyIo {
+                path: dst.to_path_buf(),
+                source,
+            })
+        }
+    }
+}
+
+fn path_exists_no_follow(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+pub fn load_master_key_with_backend(
+    master_key_path: &Path,
+    sealed_key_path: &Path,
+    mode: TpmKeyMode,
+    backend: &dyn TpmSealBackend,
+) -> Result<LoadedMasterKey, StoreError> {
+    if mode == TpmKeyMode::Disabled {
+        let key = ZeroizingKey::new(load_master_key(master_key_path)?);
+        return Ok(LoadedMasterKey {
+            key,
+            storage: "file".to_string(),
+        });
+    }
+
+    if path_exists_no_follow(sealed_key_path) {
+        let blob = read_sealed_key_blob(sealed_key_path)?;
+        let key = backend.unseal_key(&blob)?;
+        return Ok(LoadedMasterKey {
+            key,
+            storage: backend.backend_id(),
+        });
+    }
+
+    if path_exists_no_follow(master_key_path) {
+        if mode == TpmKeyMode::Required {
+            return Err(StoreError::TpmRequiredForPlaintext {
+                plaintext: master_key_path.to_path_buf(),
+                sealed: sealed_key_path.to_path_buf(),
+            });
+        }
+        let key = ZeroizingKey::new(load_master_key(master_key_path)?);
+        return Ok(LoadedMasterKey {
+            key,
+            storage: "file".to_string(),
+        });
+    }
+
+    Err(StoreError::MasterKeyMissing {
+        plaintext: master_key_path.to_path_buf(),
+        sealed: sealed_key_path.to_path_buf(),
+    })
+}
+
+pub fn ensure_master_key_with_backend(
+    master_key_path: &Path,
+    sealed_key_path: &Path,
+    mode: TpmKeyMode,
+    backend: &dyn TpmSealBackend,
+) -> Result<LoadedMasterKey, StoreError> {
+    match load_master_key_with_backend(master_key_path, sealed_key_path, mode, backend) {
+        Ok(loaded) => return Ok(loaded),
+        Err(StoreError::MasterKeyMissing { .. }) => {}
+        Err(e) => return Err(e),
+    }
+
+    // Serialize in-process fresh-install provisioning and re-check disk state once inside the lock
+    // so concurrent callers never race or return divergent keys.
+    let _provision_guard = KEY_PROVISION_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    match load_master_key_with_backend(master_key_path, sealed_key_path, mode, backend) {
+        Ok(loaded) => return Ok(loaded),
+        Err(StoreError::MasterKeyMissing { .. }) => {}
+        Err(e) => return Err(e),
+    }
+
+    let create_plaintext_fallback = || -> Result<LoadedMasterKey, StoreError> {
+        let mut raw = [0u8; 32];
+        OsRng.fill_bytes(&mut raw);
+        let key = ZeroizingKey::new(raw);
+        for b in &mut raw {
+            // SAFETY: stack buffer owned by this function.
+            unsafe { std::ptr::write_volatile(b, 0u8) };
+        }
+        let tmp_path = write_tmp_file_0600(master_key_path, key.as_bytes())?;
+        if publish_exclusive_from_tmp(&tmp_path, master_key_path)? {
+            Ok(LoadedMasterKey {
+                key,
+                storage: "file".to_string(),
+            })
+        } else {
+            load_master_key_with_backend(master_key_path, sealed_key_path, mode, backend)
+        }
+    };
+
+    if mode == TpmKeyMode::Disabled {
+        return create_plaintext_fallback();
+    }
+
+    // Fresh install: attempt TPM RNG + Owner ECC P-256 SRK seal + round-trip unseal verification.
+    let tpm_attempt = (|| -> Result<LoadedMasterKey, StoreError> {
+        let key = backend.get_random_32()?;
+        let blob = backend.seal_key(key.as_bytes())?;
+        let tmp_path = write_tmp_file_0600(sealed_key_path, &blob)?;
+
+        let persisted = match fs::read(&tmp_path) {
+            Ok(b) => b,
+            Err(source) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(StoreError::MasterKeyIo {
+                    path: tmp_path,
+                    source,
+                });
+            }
+        };
+        let verified = match backend.unseal_key(&persisted) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(StoreError::Tpm(e));
+            }
+        };
+        if verified.as_bytes() != key.as_bytes() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(StoreError::MigrationVerificationFailed {
+                sealed: sealed_key_path.to_path_buf(),
+                detail: "round-trip unseal bytes did not match generated key".to_string(),
+            });
+        }
+        if publish_exclusive_from_tmp(&tmp_path, sealed_key_path)? {
+            Ok(LoadedMasterKey {
+                key,
+                storage: backend.backend_id(),
+            })
+        } else {
+            load_master_key_with_backend(master_key_path, sealed_key_path, mode, backend)
+        }
+    })();
+
+    match tpm_attempt {
+        Ok(loaded) => Ok(loaded),
+        Err(StoreError::Tpm(tpm_err))
+            if mode == TpmKeyMode::Auto && tpm_err.is_unavailable_or_eacces() =>
+        {
+            create_plaintext_fallback()
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn migrate_plaintext_key_with_backend(
+    master_key_path: &Path,
+    sealed_key_path: &Path,
+    backend: &dyn TpmSealBackend,
+) -> Result<LoadedMasterKey, StoreError> {
+    let key = ZeroizingKey::new(load_master_key(master_key_path)?);
+
+    // If `.tpm2` already exists alongside plaintext (e.g., interrupted prior migration),
+    // verify the existing sealed key unseals to the exact plaintext key before removing plaintext.
+    if path_exists_no_follow(sealed_key_path) {
+        let existing = read_sealed_key_blob(sealed_key_path)?;
+        let unsealed = backend.unseal_key(&existing).map_err(|e| {
+            StoreError::MigrationVerificationFailed {
+                sealed: sealed_key_path.to_path_buf(),
+                detail: format!("existing sealed key failed verification: {e}"),
+            }
+        })?;
+        if unsealed.as_bytes() != key.as_bytes() {
+            return Err(StoreError::MigrationVerificationFailed {
+                sealed: sealed_key_path.to_path_buf(),
+                detail: "existing sealed key does not match plaintext master key".to_string(),
+            });
+        }
+        fs::remove_file(master_key_path).map_err(|source| StoreError::MasterKeyIo {
+            path: master_key_path.to_path_buf(),
+            source,
+        })?;
+        return Ok(LoadedMasterKey {
+            key,
+            storage: backend.backend_id(),
+        });
+    }
+
+    let blob = backend.seal_key(key.as_bytes())?;
+    write_file_0600_atomic(sealed_key_path, &blob)?;
+
+    // Mandatory round-trip Esys_Load + Esys_Unseal verification against the persisted `.tpm2`
+    // BEFORE removing plaintext `master_key_path`. On failure, remove unverified `.tpm2` and
+    // preserve plaintext `master_key_path`.
+    let verify_res = (|| -> Result<(), StoreError> {
+        let persisted = read_sealed_key_blob(sealed_key_path)?;
+        let unsealed = backend.unseal_key(&persisted)?;
+        if unsealed.as_bytes() != key.as_bytes() {
+            return Err(StoreError::MigrationVerificationFailed {
+                sealed: sealed_key_path.to_path_buf(),
+                detail: "round-trip unseal bytes did not match plaintext master key".to_string(),
+            });
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = verify_res {
+        let _ = fs::remove_file(sealed_key_path);
+        return Err(match err {
+            StoreError::MigrationVerificationFailed { .. } => err,
+            other => StoreError::MigrationVerificationFailed {
+                sealed: sealed_key_path.to_path_buf(),
+                detail: other.to_string(),
+            },
+        });
+    }
+
+    fs::remove_file(master_key_path).map_err(|source| StoreError::MasterKeyIo {
+        path: master_key_path.to_path_buf(),
+        source,
+    })?;
+
+    Ok(LoadedMasterKey {
+        key,
+        storage: backend.backend_id(),
+    })
+}
+
+pub fn load_master_key_with_policy(
+    master_key_path: &Path,
+    templates_dir: &Path,
+) -> Result<LoadedMasterKey, StoreError> {
+    let mode = TpmKeyMode::from_env()?;
+    let sealed_key_path = resolve_sealed_key_path(master_key_path, templates_dir);
+    let backend = Tss2EsysBackend::new(resolve_tcti_from_env());
+    load_master_key_with_backend(master_key_path, &sealed_key_path, mode, &backend)
+}
+
+pub fn ensure_master_key_with_policy(
+    master_key_path: &Path,
+    templates_dir: &Path,
+) -> Result<LoadedMasterKey, StoreError> {
+    let mode = TpmKeyMode::from_env()?;
+    let sealed_key_path = resolve_sealed_key_path(master_key_path, templates_dir);
+    let backend = Tss2EsysBackend::new(resolve_tcti_from_env());
+    ensure_master_key_with_backend(master_key_path, &sealed_key_path, mode, &backend)
+}
+
+pub fn migrate_plaintext_key_to_tpm(
+    master_key_path: &Path,
+    templates_dir: &Path,
+) -> Result<LoadedMasterKey, StoreError> {
+    let sealed_key_path = resolve_sealed_key_path(master_key_path, templates_dir);
+    let backend = Tss2EsysBackend::new(resolve_tcti_from_env());
+    migrate_plaintext_key_with_backend(master_key_path, &sealed_key_path, &backend)
 }
 
 /// Filters `K` capture embeddings for outlier consistency (`cosine >= 0.65` to median frame)
@@ -244,28 +682,37 @@ pub fn save_template(
     envelope.extend_from_slice(&nonce_bytes);
     envelope.extend_from_slice(&ciphertext);
 
-    let tmp_path = templates_dir.join(format!(".{}.bin.tmp.{}", payload.username, std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = templates_dir.join(format!(
+        ".{}.bin.tmp.{}.{seq}",
+        payload.username,
+        std::process::id()
+    ));
     let mut file = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&tmp_path)
         .map_err(|source| StoreError::TemplateIo {
             path: tmp_path.clone(),
             source,
         })?;
-    file.write_all(&envelope)
-        .and_then(|_| file.sync_all())
-        .map_err(|source| StoreError::TemplateIo {
-            path: tmp_path.clone(),
+    if let Err(source) = file.write_all(&envelope).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(StoreError::TemplateIo {
+            path: tmp_path,
             source,
-        })?;
+        });
+    }
     drop(file);
 
-    fs::rename(&tmp_path, &dst).map_err(|source| StoreError::TemplateIo {
-        path: dst.clone(),
-        source,
+    fs::rename(&tmp_path, &dst).map_err(|source| {
+        let _ = fs::remove_file(&tmp_path);
+        StoreError::TemplateIo {
+            path: dst.clone(),
+            source,
+        }
     })?;
     Ok(dst)
 }

@@ -315,10 +315,13 @@ make_dir 0700 "$TEMPLATES_DIR"
 make_dir 0755 "$PREFS_DIR"
 make_dir 0755 "$RUN_DIR"
 
-# Generate (or preserve / migrate) ChaCha20Poly1305 master key (0400)
+# Generate (or preserve / migrate) ChaCha20Poly1305 master key (TPM 2.0 when /dev/tpmrm0 exists, 0400 plaintext fallback otherwise)
 MASTER_KEY="$ETC_DIR/master.key"
+SEALED_KEY="$(stage_path /var/lib/miru/master.key.tpm2)"
 if [[ -e "$MASTER_KEY" ]]; then
   log "Preserving existing master key at $MASTER_KEY"
+elif [[ -e "$SEALED_KEY" ]]; then
+  log "Preserving existing TPM 2.0 sealed master key at $SEALED_KEY"
 elif [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 && -f /etc/faceunlock/master.key ]]; then
   install -D -m 0400 /etc/faceunlock/master.key "$MASTER_KEY"
   chown root:root "$MASTER_KEY"
@@ -330,6 +333,8 @@ elif [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 && -f /etc/faceunlock/master.key ]]
       log "Migrated existing template $(basename "$tf")"
     done
   fi
+elif [[ -e /dev/tpmrm0 ]]; then
+  log "Detected /dev/tpmrm0; skipping plaintext $MASTER_KEY (mirud will seal into $SEALED_KEY)"
 else
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '[dry-run] generate 32-byte CSPRNG key at %s (mode 0400)\n' "$MASTER_KEY"
@@ -343,7 +348,7 @@ else
   fi
 fi
 
-# 4. Fetch & stage the 7 default production models from benchmarks/selection.json
+# 4. Fetch & stage the 8 default production models from benchmarks/selection.json
 SELECTION_PATH="$REPO_ROOT/benchmarks/selection.json"
 if [[ -f "$SELECTION_PATH" ]]; then
   if [[ "$DRY_RUN" -eq 0 && -x "$SCRIPT_DIR/fetch-models.sh" ]]; then
@@ -403,6 +408,19 @@ else
     --output "$CFG_DST"
   chmod 0644 "$CFG_DST"
   log "Wrote config to $CFG_DST"
+fi
+
+# 5b. Migrate legacy plaintext master.key into TPM 2.0 on live upgrades when /dev/tpmrm0 is accessible
+if [[ "$IS_LIVE" -eq 1 && -f "$MASTER_KEY" && -e /dev/tpmrm0 ]]; then
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[dry-run] /usr/bin/miru --config %s migrate-tpm-key\n' "$CFG_DST"
+  elif [[ -x /usr/bin/miru ]]; then
+    if /usr/bin/miru --config "$CFG_DST" migrate-tpm-key >/dev/null 2>&1; then
+      log "Migrated plaintext master.key into TPM 2.0 (/var/lib/miru/master.key.tpm2)"
+    else
+      warn "TPM 2.0 key migration skipped or failed; preserving plaintext $MASTER_KEY"
+    fi
+  fi
 fi
 
 # 6. Multi-distro PAM integration (idempotent injection with backup)

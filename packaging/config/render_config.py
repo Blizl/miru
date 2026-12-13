@@ -342,8 +342,8 @@ def render_from_selection(
     max_roll_deg = float(att.get("max_roll_deg", 25.0))
     att_intra_threads = int(att.get("intra_threads", 2) or 2)
 
-    pad_threshold = float(pad.get("threshold", 0.50) or 0.50)
-    pad_score_space = pad.get("score_space")
+    pad_threshold = float(pad.get("threshold", 1.7461) or 1.7461)
+    pad_score_space = pad.get("score_space") or "logit"
     pad_models = pad.get("models", [])
     if not isinstance(pad_models, list):
         pad_models = []
@@ -372,6 +372,7 @@ def render_from_selection(
 
     cam_lines = detect_camera_config()
     cam_lines.extend([
+        'modality = "rgb"',
         "width = 640",
         "height = 480",
         "fps = 30",
@@ -459,6 +460,7 @@ def render_from_selection(
                 lines.append(f"live_index = {int(m['live_index'])}")
             if m.get("intra_threads") is not None:
                 lines.append(f"intra_threads = {int(m['intra_threads'])}")
+            lines.append(f"modality = {toml_str(str(m.get('modality', 'rgb')))}")
 
     lines.extend([
         "",

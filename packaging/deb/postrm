@@ -12,7 +12,7 @@ case "${1:-}" in
     if [[ -d /run/systemd/system ]]; then
       systemctl daemon-reload >/dev/null 2>&1 || true
     fi
-    echo "[miru] Preserved /etc/miru/master.key and /var/lib/miru/templates. Run 'dpkg --purge miru' to delete."
+    echo "[miru] Preserved /etc/miru/master.key, /var/lib/miru/master.key.tpm2, and /var/lib/miru/templates. Run 'dpkg --purge miru' to delete."
     ;;
 esac
 

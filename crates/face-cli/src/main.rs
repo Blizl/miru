@@ -9,7 +9,11 @@ use face_core::camera_pin::device_holders;
 use face_core::capture::CameraSession;
 use face_core::config::FaceConfig;
 use face_core::inference::InferenceEngine;
-use face_core::store::validate_username;
+use face_core::store::{
+    migrate_plaintext_key_with_backend, resolve_sealed_key_path, resolve_tcti_from_env,
+    validate_username,
+};
+use face_core::tpm2::Tss2EsysBackend;
 use serde_json::Value;
 
 const EXIT_OK: u8 = 0;
@@ -158,6 +162,13 @@ enum Commands {
     UnwirePam {
         #[arg(long)]
         service: Option<String>,
+    },
+    /// Seal existing plaintext master.key into TPM 2.0 and remove plaintext only after verified unseal.
+    MigrateTpmKey {
+        #[arg(long)]
+        tcti: Option<String>,
+        #[arg(long)]
+        sealed_path: Option<PathBuf>,
     },
     Prewarm {
         #[arg(long, value_enum, default_value_t = PrewarmReason::LidOpen)]
@@ -981,6 +992,9 @@ fn run(cli: Cli) -> Result<u8, u8> {
                     payload["execution_provider"].as_str().unwrap_or("unknown"),
                     payload["device"].as_str().unwrap_or("CPU")
                 );
+                if let Some(ks) = payload.get("key_storage").and_then(|v| v.as_str()) {
+                    println!("key_storage: {ks}");
+                }
                 println!(
                     "flash_mode: {}",
                     payload["flash_mode"].as_str().unwrap_or("auto")
@@ -1530,6 +1544,32 @@ fn run(cli: Cli) -> Result<u8, u8> {
                 Err((code, msg)) => {
                     eprintln!("{msg}");
                     Ok(code)
+                }
+            }
+        }
+        Commands::MigrateTpmKey { tcti, sealed_path } => {
+            let cfg = load_config(&cli.config)?;
+            let dst_sealed = sealed_path.unwrap_or_else(|| {
+                resolve_sealed_key_path(&cfg.paths.master_key_path, &cfg.paths.templates_dir)
+            });
+            let tcti_spec = tcti.unwrap_or_else(resolve_tcti_from_env);
+            let backend = Tss2EsysBackend::new(tcti_spec);
+            match migrate_plaintext_key_with_backend(
+                &cfg.paths.master_key_path,
+                &dst_sealed,
+                &backend,
+            ) {
+                Ok(loaded) => {
+                    println!(
+                        "Migrated master key to {} ({})",
+                        dst_sealed.display(),
+                        loaded.storage
+                    );
+                    Ok(EXIT_OK)
+                }
+                Err(e) => {
+                    eprintln!("TPM key migration failed: {e}");
+                    Ok(EXIT_UNAVAILABLE)
                 }
             }
         }
