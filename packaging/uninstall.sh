@@ -100,7 +100,9 @@ if [[ -d "$PLUGIN_BACKUP" ]]; then
   for fname in FaceUnlockModel.js Service.qml LockView.qml; do
     restore_file "$PLUGIN_BACKUP/$fname" "$PLUGIN_DST/$fname" 0644 || true
   done
-  [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 && -d "$PLUGIN_DST" ]] && chown -R "$TARGET_USER:$TARGET_USER" "$PLUGIN_DST" || true
+  if [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 && -d "$PLUGIN_DST" ]]; then
+    chown -R "$TARGET_USER:$TARGET_USER" "$PLUGIN_DST" || true
+  fi
 fi
 
 # 3. Remove staged binaries, multi-distro PAM modules, libs, units, hooks, indicator
