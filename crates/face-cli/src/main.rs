@@ -300,6 +300,12 @@ fn vendor_marker_path(backup_dir: &Path, svc: &str) -> PathBuf {
 }
 
 fn lockscreen_hookup_guide(wired_target: &str) -> String {
+    let omarchy_shell_lock =
+        Path::new("/usr/share/omarchy/shell/plugins/lock/Service.qml").is_file();
+    lockscreen_hookup_guide_inner(wired_target, omarchy_shell_lock)
+}
+
+fn lockscreen_hookup_guide_inner(wired_target: &str, omarchy_shell_lock: bool) -> String {
     let (target_desc, trigger_hint) = match wired_target {
         "authselect" => (
             "your Fedora/RHEL desktop lock screen and greeter via authselect (GDM/GNOME, KDE/SDDM, and system PAM)",
@@ -333,9 +339,22 @@ fn lockscreen_hookup_guide(wired_target: &str) -> String {
             "the Swaylock Wayland lock screen",
             "Wake your lock screen and press Enter with an empty password field to start face unlock.",
         ),
-        "omarchy-lock-password" => (
-            "the Omarchy lock screen (omarchy-lock / Hyprlock)",
-            "Wake your lock screen (or press Enter with an empty password field if prompted) — Miru scans automatically and displays the built-in status ring.",
+        "omarchy-lock-password" => {
+            if omarchy_shell_lock {
+                (
+                    "the Omarchy 4.x shell lock screen (omarchy-lock-password)",
+                    "Note: Omarchy 4.x's Quickshell lock only triggers omarchy-lock-password after a non-empty password is typed. For automatic wake-on-face unlock, install the companion omarchy-miru plugin or wire `sudo miru setup-pam --service omarchy-lock-fingerprint` (already allowlisted in /etc/miru/config.toml).",
+                )
+            } else {
+                (
+                    "the Omarchy lock screen (omarchy-lock / Hyprlock)",
+                    "Wake your lock screen (or press Enter with an empty password field if prompted) — Miru scans automatically.",
+                )
+            }
+        }
+        "omarchy-lock-fingerprint" => (
+            "the Omarchy 4.x shell wake-biometric stack (omarchy-lock-fingerprint)",
+            "Omarchy 4.x starts omarchy-lock-fingerprint automatically on lock/wake (when fprintd-list reports an enrollment); Miru's daemon also backs off automatically on repeated scan failures.",
         ),
         other => (
             other,
@@ -354,6 +373,7 @@ fn lockscreen_hookup_guide(wired_target: &str) -> String {
             | "hyprlock"
             | "swaylock"
             | "omarchy-lock-password"
+            | "omarchy-lock-fingerprint"
     ) {
         format!("Miru plugged directly into {target_desc} via PAM (no custom lock screen needed).")
     } else {
@@ -1077,10 +1097,20 @@ fn run(cli: Cli) -> Result<u8, u8> {
             )?;
             if resp["ok"].as_bool().unwrap_or(false) {
                 let p = &resp["payload"];
+                let pad_note = match (
+                    p["best_pad_score"].as_f64(),
+                    p["pad_threshold"].as_f64(),
+                ) {
+                    (Some(score), Some(thr)) => {
+                        format!(" (best pad_score={score:.2}, threshold={thr:.2})")
+                    }
+                    _ => String::new(),
+                };
                 println!(
-                    "Enrolled user '{}' ({} captures kept) -> {}",
+                    "Enrolled user '{}' ({} captures kept){} -> {}",
                     p["user"].as_str().unwrap_or(&user),
                     p["captures"].as_u64().unwrap_or(0),
+                    pad_note,
                     p["path"].as_str().unwrap_or("")
                 );
                 Ok(EXIT_OK)
@@ -1226,7 +1256,31 @@ fn run(cli: Cli) -> Result<u8, u8> {
                     .as_str()
                     .or_else(|| resp["error"].as_str())
                     .unwrap_or(outcome);
-                eprintln!("Verification failed: outcome={outcome} ({reason})");
+                if outcome == "spoof_denied"
+                    && let Some(score) = p["pad_score"].as_f64()
+                {
+                    if let Some(thr) = p["pad_threshold"].as_f64() {
+                        eprintln!(
+                            "Verification failed: outcome=spoof_denied (pad_score={score:.4} < threshold={thr:.4}; lighting may be too dim or backlit — add light in front of you)"
+                        );
+                    } else {
+                        eprintln!(
+                            "Verification failed: outcome=spoof_denied (pad_score={score:.4}; {reason})"
+                        );
+                    }
+                } else if outcome == "no_match"
+                    && let Some(sim) = p["similarity"].as_f64()
+                {
+                    let pad_info = p["pad_score"]
+                        .as_f64()
+                        .map(|s| format!(", pad_score={s:.4}"))
+                        .unwrap_or_default();
+                    eprintln!(
+                        "Verification failed: outcome=no_match (similarity={sim:.4}{pad_info}; {reason})"
+                    );
+                } else {
+                    eprintln!("Verification failed: outcome={outcome} ({reason})");
+                }
                 match outcome {
                     "device_error" | "permission_denied" => Ok(EXIT_UNAVAILABLE),
                     _ => Ok(EXIT_REJECTED),
@@ -2203,7 +2257,7 @@ auth        required                                     pam_env.so
             ("omarchy-lock-password", "Omarchy"),
         ];
         for (target, expected_label) in targets {
-            let guide = lockscreen_hookup_guide(target);
+            let guide = lockscreen_hookup_guide_inner(target, false);
             assert!(
                 guide.contains(expected_label),
                 "missing label '{expected_label}' in guide for {target}:\n{guide}"
@@ -2234,6 +2288,24 @@ auth        required                                     pam_env.so
                 "missing status/unwire commands in guide for {target}"
             );
         }
+
+        // Issue #2 regression: Omarchy 4.x Quickshell lock does not trigger
+        // omarchy-lock-password on empty password, so guide must be accurate
+        // and cover omarchy-lock-fingerprint too.
+        let omarchy4_pw = lockscreen_hookup_guide_inner("omarchy-lock-password", true);
+        assert!(
+            omarchy4_pw.contains("Quickshell") && omarchy4_pw.contains("omarchy-lock-fingerprint"),
+            "Omarchy 4.x guide should explain Quickshell behavior:\n{omarchy4_pw}"
+        );
+        assert!(
+            !omarchy4_pw.contains("empty password field"),
+            "Omarchy 4.x guide must not mislead users with empty-password hint:\n{omarchy4_pw}"
+        );
+        let omarchy4_fp = lockscreen_hookup_guide_inner("omarchy-lock-fingerprint", true);
+        assert!(
+            omarchy4_fp.contains("omarchy-lock-fingerprint") && omarchy4_fp.contains("backs off"),
+            "omarchy-lock-fingerprint guide should describe wake-biometric and backoff:\n{omarchy4_fp}"
+        );
 
         let generic = lockscreen_hookup_guide("my-custom-pam");
         assert!(generic.contains("my-custom-pam"));

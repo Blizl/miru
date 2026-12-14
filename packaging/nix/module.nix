@@ -195,6 +195,7 @@ in
       environment = {
         ORT_DYLIB_PATH = "${cfg.onnxruntimePackage}/lib/libonnxruntime.so";
         LD_LIBRARY_PATH = "${cfg.onnxruntimePackage}/lib";
+        MESA_SHADER_CACHE_DISABLE = "true";
       };
 
       serviceConfig = {

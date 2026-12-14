@@ -21,7 +21,7 @@ usage() {
 Usage: install-miru.sh [OPTIONS]
 
 Options:
-  --version <TAG>        Install a specific release tag (e.g. v0.2.1) instead of latest
+  --version <TAG>        Install a specific release tag (e.g. v0.2.2) instead of latest
   --local-dist <DIR>     Install from a local dist directory (offline/container testing)
   --pam-service <NAME>   Pass --service <NAME> to `miru setup-pam`
   --no-pam               Skip automatic `miru setup-pam` lock-screen wiring
@@ -104,7 +104,7 @@ esac
 
 if [[ "$arch" == "aarch64" ]]; then
   printf '[miru-install][EXPERIMENTAL] Snapdragon / aarch64 Linux laptops and tablets (including Surface Pro 12) are EXPERIMENTAL.\n'
-  printf '[miru-install][EXPERIMENTAL] Integrated MIPI/SoC cameras require runtime packages such as libcamera, v4l-utils, gst-plugin-libcamera (Arch/Omarchy) or libcamera-tools, gstreamer1.0-libcamera, v4l-utils (Debian/Ubuntu/Fedora).\n'
+  printf '[miru-install][EXPERIMENTAL] Integrated MIPI/SoC cameras require runtime packages such as libcamera, libcamera-tools, v4l-utils, gst-plugin-libcamera (Arch/Omarchy) or libcamera-tools, gstreamer1.0-libcamera, v4l-utils (Debian/Ubuntu/Fedora).\n'
 fi
 
 # 2. Detect distribution
@@ -201,7 +201,7 @@ print_arch_aarch64_source_instructions() {
   # or:
   sudo ./packaging/install.sh
 
-[miru-install] For integrated MIPI cameras, install: sudo pacman -S --needed libcamera v4l-utils gst-plugin-libcamera
+[miru-install] For integrated MIPI cameras, install: sudo pacman -S --needed libcamera libcamera-tools v4l-utils gst-plugin-libcamera
 EOF
 }
 
@@ -447,7 +447,7 @@ log "Miru ${TAG} installed!"
 if [[ "$arch" == "aarch64" ]]; then
   printf '[miru-install][EXPERIMENTAL] For integrated Snapdragon MIPI cameras, ensure camera tools are installed:\n'
   if [[ "$DISTRO_FAMILY" == "arch" ]]; then
-    printf '  sudo pacman -S --needed libcamera v4l-utils gst-plugin-libcamera\n'
+    printf '  sudo pacman -S --needed libcamera libcamera-tools v4l-utils gst-plugin-libcamera\n'
   elif [[ "$DISTRO_FAMILY" == "deb" ]]; then
     printf '  sudo apt-get install -y libcamera-tools gstreamer1.0-libcamera v4l-utils\n'
   elif [[ "$DISTRO_FAMILY" == "rpm" ]]; then

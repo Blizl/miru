@@ -371,4 +371,40 @@ for o in objs:
 )
 ```
 
-Share the generated `~/miru-diag-*.txt` file when reporting Snapdragon / Surface Pro 12 test results.
+Share the generated `~/miru-diag-*.txt` file when reporting Snapdragon / Surface Pro 11/12 test results.
+
+---
+
+## 5. Known Hardware Notes & Troubleshooting (Surface Pro 11 / Snapdragon X Elite `x1e80100`)
+
+### 5.1 SoftISP DMA-Heap / CMA Allocation Failure (`cma: alloc failed`)
+
+On Surface Pro 11 (`x1e80100`) and similar high-resolution MIPI sensors (e.g., `imx681` at `3840×2640`), libcamera's SoftISP allocates ~30–40 MiB per buffer and can exhaust the device tree's default `128 MiB` CMA region with:
+
+```text
+DmaBufAllocator: dma-heap allocation failure
+kernel: cma: alloc failed, req-size: 7500/9900 pages
+```
+
+**Fix (kernel command line):**
+
+> **Warning:** A plain `cma=512M` kernel parameter can **fail to reserve** below 4 GiB due to memory fragmentation on `x1e80100`, leaving the system with **`CmaTotal: 0 kB`** (no CMA at all).
+
+Place the CMA pool above 4 GiB instead (adjust range to match your RAM size; verified on 32 GB Surface Pro 11):
+
+```text
+cma=512M@34G-64G
+```
+
+After rebooting, confirm `grep Cma /proc/meminfo` shows `CmaTotal: 524288 kB` and `cam -l` / `miru bench` capture cleanly.
+
+### 5.2 PipeWire Fallback & `mirud.service` Sandboxing
+
+`mirud.service` runs as `root` with `ProtectHome=true`, which hides `/run/user/<uid>/pipewire-0`. On MIPI/Snapdragon hosts, **prefer the `libcamera` backend** by installing `libcamera`, `libcamera-tools` (provides `cam`), and `gst-plugin-libcamera` (or `gstreamer1.0-libcamera`). If you explicitly want the PipeWire backend instead, you must add a systemd drop-in overriding `ProtectHome=false` and granting access to your user's `/run/user/<uid>` socket.
+
+### 5.3 Omarchy 4.x Quickshell Lock (`omarchy-shell`)
+
+On Omarchy 4.x (Quickshell lock screen rather than Hyprlock):
+- `/etc/pam.d/omarchy-lock-password` is only started by `omarchy-shell` **after** a non-empty password is submitted, so wiring `pam_miru.so` there alone will not auto-scan on wake.
+- `omarchy-shell` only auto-starts `/etc/pam.d/omarchy-lock-fingerprint` on lock/wake (and only when `fprintd-list "$USER"` reports an enrolled finger).
+- Miru `v0.2.2+` includes `omarchy-lock-fingerprint` in `allowed_user_services` by default so `sudo miru setup-pam --service omarchy-lock-fingerprint` works without manual config edits, and automatically backs off on rapid repeated lock-screen scan failures. For native wake-on-face UX on Omarchy 4.x, pair Miru with the companion [`omarchy-miru`](https://github.com/Blizl/omarchy-miru) integration.

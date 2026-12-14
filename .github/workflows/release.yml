@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build/upload (e.g. v0.2.0)"
+        description: "Release tag to build/upload (e.g. v0.2.2)"
         required: true
-        default: "v0.2.0"
+        default: "v0.2.2"
 
 permissions:
   contents: write
@@ -95,13 +95,14 @@ jobs:
           notes="$(cat <<EOF
           ## Miru ${TAG}
 
-          - **Upgraded RGB Anti-Spoofing (`≤5.54%` spoof acceptance, `<5%` BPCER, `59.6 MB`, `~43 ms` CPU):** Replaces the 349 MB `ViT-Base + MobileViTv2` models with a 100% MIT/Apache-2.0 4-model INT8 ensemble (`ConvNeXt-Tiny` + `DINOv2-Small` + `MiniFASNetV2` + `MiniFASNetV1SE` @ `+2.09` logit threshold). Cuts video replay spoofing **3.7×** (`20.41% -> 5.54%`), keeps `3.95% / 4.88%` BPCER on held-out `test_m`, and generalizes to unseen zero-shot CASIA-FASD (`0.70%–1.55%` APCER) and NUAA (`0.05%` APCER).
-          - **Tighter Identity Security (`≤1/100,000` pooled FAR):** Raises `w600k_r50` centroid `cosine_threshold` to `0.45` (`3 / 1,500,000` empirical false accepts = `1 in 500,000`, `2.70%` mean FRR).
-          - **TPM 2.0 Master-Key Sealing (`/dev/tpmrm0`):** Seals the 32-byte ChaCha20-Poly1305 master key to the host TPM 2.0 ECC P-256 SRK (`/var/lib/miru/master.key.tpm2`) via `dlopen` `libtss2`, with clean non-TPM fallback and safe `miru migrate-tpm-key` migration.
-          - **Native 1080p MJPG Auto-Selection & Extensible IR Modality Hooks:** Automatically prefers `1920x1080` MJPG when supported and adds `modality` (`rgb` / `ir` / `auto`) plumbing for future IR camera support.
-          - **Model Pack (`models-v2`):** Uses the new leaner `models-v2` release (`~232 MB` total across all 7 verified ONNX models); `models-v1` remains unchanged for older `v0.1.x` installations.
+          Surface Pro 11 / Snapdragon \`aarch64\` & Omarchy 4.x usability fixes (closing issues #1–#4):
 
-          > **Upgrading from `v0.1.x`:** Re-run `sudo /usr/share/miru/fetch-models.sh --dir /var/lib/miru/models` (or `install-miru.sh`) to fetch the new `models-v2` PAD models and update `/etc/miru/config.toml`. Existing enrolled templates and TPM/master keys are preserved—no re-enrollment needed.
+          - **Front vs. rear MIPI camera selection (#1):** Fixed \`infer_libcamera_location()\` (and \`render_config.py\`) so \`"Internal back camera"\` is never misclassified as front; queries libcamera's authoritative \`Location\` property (\`CameraLocationFront/Back/External\`) when available and pins the detected front \`libcamera_id\` at install time.
+          - **Omarchy 4.x Quickshell lock & rapid-retry backoff (#2):** Added \`omarchy-lock-fingerprint\` to default \`allowed_user_services\`, updated \`miru setup-pam\` with accurate Omarchy 4.x lock messaging, and added bounded per-user rapid-retry backoff (\`1s -> 2s -> 4s -> 5s\`) on lock-screen retry loops to prevent MIPI/SoftISP camera thrashing.
+          - **Clearer \`aarch64\` / MIPI diagnostics & packaging (#3):** Added \`libcamera-tools\` to Arch/Omarchy install hints and \`PKGBUILD\` \`optdepends\`, combined errors across all attempted \`backend = "auto"\` backends instead of masking libcamera failures behind PipeWire, set \`MESA_SHADER_CACHE_DISABLE=true\` in \`mirud.service\` + NixOS module while prioritizing real \`ERROR\` stderr lines, and documented Surface Pro 11 SoftISP \`cma=512M@34G-64G\` in \`docs/snapdragon-aarch64-testing.md\`.
+          - **Enrollment PAD gating & \`miru verify\` score output (#4):** Guided enrollment now requires at least one PAD-passing baseline frame and warns clearly when lighting is too dim or backlit; headless \`miru enroll\` reports \`low_liveness\` with best \`pad_score < threshold\`; \`miru verify\` prints exact \`pad_score\` vs \`pad_threshold\` on \`spoof_denied\`.
+
+          > Uses the existing \`models-v2\` model pack (~231 MB total, SHA-256 verified). Existing \`v0.2.x\` enrollments and TPM 2.0 keys are preserved—no re-enrollment needed.
           EOF
           )"
           if gh release view "$TAG" >/dev/null 2>&1; then

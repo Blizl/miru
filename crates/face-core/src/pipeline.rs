@@ -629,15 +629,28 @@ pub fn run_verification_scan_timed(
 }
 
 /// Helper to capture `K` face embeddings for enrollment using an open `CameraSession`.
-pub fn capture_enrollment_embeddings(
+#[derive(Debug, Clone)]
+pub struct EnrollmentCaptureDiag {
+    pub embeddings: Vec<[f32; 512]>,
+    pub faces_seen: usize,
+    pub pad_passed: usize,
+    pub best_pad_score: Option<f32>,
+    pub pad_threshold: f32,
+}
+
+pub fn capture_enrollment_embeddings_with_diag(
     camera: &mut CameraSession,
     engine: &InferenceEngine,
     captures: usize,
     timeout_ms: u64,
-) -> Result<Vec<[f32; 512]>, PipelineError> {
+) -> Result<EnrollmentCaptureDiag, PipelineError> {
     let _ = camera.drain_stale()?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let pad_threshold = engine.pad_threshold();
     let mut embeddings = Vec::with_capacity(captures);
+    let mut faces_seen = 0usize;
+    let mut pad_passed = 0usize;
+    let mut best_pad_score: Option<f32> = None;
 
     while embeddings.len() < captures && Instant::now() < deadline {
         match camera.next_latest_frame(1000) {
@@ -648,9 +661,16 @@ pub fn capture_enrollment_embeddings(
                     frame.height,
                     frame.modality,
                     false,
-                )? && inf.pad_score >= engine.pad_threshold()
-                {
-                    embeddings.push(inf.embedding);
+                )? {
+                    faces_seen += 1;
+                    best_pad_score = Some(match best_pad_score {
+                        Some(prev) => prev.max(inf.pad_score),
+                        None => inf.pad_score,
+                    });
+                    if inf.pad_score >= pad_threshold {
+                        pad_passed += 1;
+                        embeddings.push(inf.embedding);
+                    }
                 }
             }
             Err(CaptureError::Timeout(_)) => continue,
@@ -658,7 +678,23 @@ pub fn capture_enrollment_embeddings(
             Err(e) => return Err(PipelineError::Capture(e)),
         }
     }
-    Ok(embeddings)
+    Ok(EnrollmentCaptureDiag {
+        embeddings,
+        faces_seen,
+        pad_passed,
+        best_pad_score,
+        pad_threshold,
+    })
+}
+
+pub fn capture_enrollment_embeddings(
+    camera: &mut CameraSession,
+    engine: &InferenceEngine,
+    captures: usize,
+    timeout_ms: u64,
+) -> Result<Vec<[f32; 512]>, PipelineError> {
+    capture_enrollment_embeddings_with_diag(camera, engine, captures, timeout_ms)
+        .map(|d| d.embeddings)
 }
 
 pub type SharedInferenceEngine = Arc<InferenceEngine>;

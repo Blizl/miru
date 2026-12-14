@@ -103,6 +103,8 @@ pub struct AuthFailurePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pad_score: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pad_threshold: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub frames: Option<usize>,
     pub latency_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

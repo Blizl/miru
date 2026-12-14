@@ -312,6 +312,19 @@ def test_render_config_py(repo_root: pathlib.Path, work_dir: pathlib.Path) -> No
         assert parsed_usb.get("vendor_id") == "046d", parsed_usb
         assert parsed_usb.get("product_id") == "085c", parsed_usb
 
+        # Surface Pro 11 regression (Issue #1): "Internal back camera" must never beat "Internal front camera"
+        sp11_cam_out = "\n".join([
+            "Available cameras:",
+            "1: Internal back camera (/base/soc@0/cci@ac15000/i2c-bus@1/camera@10)",
+            "2: 'vd55g0' (/base/soc@0/cci@ac15000/i2c-bus@0/camera@60)",
+            "3: Internal front camera (/base/soc@0/cci@ac16000/i2c-bus@1/camera@1a)",
+        ])
+        sp11_cams = render_config.parse_libcamera_list_output(sp11_cam_out)
+        assert sp11_cams[0]["id"] == "/base/soc@0/cci@ac16000/i2c-bus@1/camera@1a", sp11_cams
+        assert sp11_cams[0]["location"] == "front", sp11_cams
+        assert sp11_cams[-1]["id"] == "/base/soc@0/cci@ac15000/i2c-bus@1/camera@10", sp11_cams
+        assert sp11_cams[-1]["location"] == "back", sp11_cams
+
     print("[PASS] render_config.py compiles and renders arch-accurate TOML configs")
 
 
@@ -468,7 +481,7 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
     for tok in (
         "x86_64-linux",
         "aarch64-linux",
-        'version = "0.2.1"',
+        'version = "0.2.2"',
         AARCH64_WHEEL_SHA,
         "manylinux_2_28_aarch64.whl",
         "{ pkgs, lib, ... }:",
@@ -540,7 +553,7 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
 def test_distro_packaging_defs(repo_root: pathlib.Path) -> None:
     print("\n=== [6/8] Distro Packaging Definitions (Arch, DEB, RPM) ===")
     spec = (repo_root / "packaging" / "rpm" / "miru.spec").read_text(encoding="utf-8")
-    assert "Version:        0.2.1" in spec or re.search(r"^Version:\s*0\.2\.1\b", spec, re.MULTILINE), spec
+    assert "Version:        0.2.2" in spec or re.search(r"^Version:\s*0\.2\.2\b", spec, re.MULTILINE), spec
     assert re.search(r"^ExclusiveArch:\s*.*\bx86_64\b.*\baarch64\b", spec, re.MULTILINE), spec
     assert re.search(r"^Requires:\s*tpm2-tss\b", spec, re.MULTILINE), spec
     assert "/dev/tpmrm0" in spec and "migrate-tpm-key" in spec, "miru.spec missing TPM 2.0 installer logic"
@@ -557,11 +570,16 @@ def test_distro_packaging_defs(repo_root: pathlib.Path) -> None:
     assert "Class-2" not in deb_ctrl and "4-model ViT-Base" not in deb_ctrl, "deb/control contains stale description"
 
     pkgbuild = (repo_root / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
-    assert "pkgver=0.2.1" in pkgbuild, pkgbuild
+    assert "pkgver=0.2.2" in pkgbuild, pkgbuild
     assert "x86_64" in pkgbuild and "aarch64" in pkgbuild
     assert "'tpm2-tss'" in pkgbuild, pkgbuild
+    assert "libcamera-tools" in pkgbuild, "PKGBUILD missing libcamera-tools optdepend"
     assert "Class-2" not in pkgbuild and "4-model ViT-Base" not in pkgbuild, "PKGBUILD contains stale description"
     assert "ort_dylib_sha256_by_arch" in pkgbuild
+    unit_txt = (repo_root / "packaging" / "systemd" / "mirud.service").read_text(encoding="utf-8")
+    assert "MESA_SHADER_CACHE_DISABLE=true" in unit_txt, "mirud.service missing MESA_SHADER_CACHE_DISABLE=true"
+    qi_txt = (repo_root / "packaging" / "quick-install.sh").read_text(encoding="utf-8")
+    assert "libcamera libcamera-tools v4l-utils gst-plugin-libcamera" in qi_txt, "quick-install.sh missing libcamera-tools in Arch hint"
 
     for inst_rel in (
         "packaging/install.sh",

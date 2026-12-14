@@ -1412,8 +1412,7 @@ impl PipeStreamSource {
                     if n == 0 {
                         let diag = stderr_tail
                             .and_then(|s| s.lock().ok())
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty());
+                            .and_then(|s| select_meaningful_stderr_line(&s));
                         if let Some(msg) = diag
                             && pending.is_empty()
                         {
@@ -1523,6 +1522,47 @@ fn gst_element_available(element: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Extracts the most actionable error line from camera subprocess stderr,
+/// skipping harmless Mesa shader-cache notices caused by `ProtectSystem=strict`.
+pub fn select_meaningful_stderr_line(stderr: &str) -> Option<String> {
+    let mut non_benign: Vec<&str> = Vec::new();
+    let mut error_lines: Vec<&str> = Vec::new();
+    let mut fallback_last: Option<&str> = None;
+
+    for raw in stderr.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        fallback_last = Some(line);
+        let lower = line.to_ascii_lowercase();
+        let is_benign_mesa = lower.contains("shader cache")
+            || lower.contains("failed to create /root/.cache")
+            || lower.contains("mesa-loader")
+            || lower.contains("libgl error");
+        if is_benign_mesa {
+            continue;
+        }
+        non_benign.push(line);
+        if lower.contains("error")
+            || lower.contains("fatal")
+            || lower.contains("failed")
+            || lower.contains("dma-heap")
+            || lower.contains("allocation failure")
+            || lower.contains("cannot allocate")
+        {
+            error_lines.push(line);
+        }
+    }
+
+    error_lines
+        .last()
+        .copied()
+        .or_else(|| non_benign.last().copied())
+        .or(fallback_last)
+        .map(str::to_string)
+}
+
 fn spawn_bounded_stderr_drain(mut stderr: impl Read + Send + 'static) -> Arc<Mutex<String>> {
     let buf = Arc::new(Mutex::new(String::new()));
     let buf_clone = Arc::clone(&buf);
@@ -1562,12 +1602,51 @@ pub struct CamStreamFormat {
     pub stride: Option<u32>,
 }
 
+fn normalize_libcamera_location_token(raw: &str) -> Option<String> {
+    let lower = raw.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.contains("back") || lower.contains("rear") {
+        Some("back".to_string())
+    } else if lower.contains("front") || lower.contains("user") {
+        Some("front".to_string())
+    } else if lower.contains("external") || lower.contains("usb") {
+        Some("external".to_string())
+    } else {
+        None
+    }
+}
+
+/// Parses libcamera's authoritative `Location` property from `cam -c <id> -p` / `cam -l -p` output.
+pub fn parse_libcamera_location_property(props_stdout: &str) -> Option<String> {
+    for line in props_stdout.lines() {
+        let t = line.trim();
+        let lower = t.to_ascii_lowercase();
+        if let Some((_, rhs)) = t.split_once('=')
+            && (lower.starts_with("location") || lower.contains(".location"))
+            && let Some(norm) = normalize_libcamera_location_token(rhs)
+        {
+            return Some(norm);
+        }
+        if let Some((_, rhs)) = t.split_once(':')
+            && lower.starts_with("location")
+            && let Some(norm) = normalize_libcamera_location_token(rhs)
+        {
+            return Some(norm);
+        }
+    }
+    None
+}
+
 fn infer_libcamera_location(model: &str, id: &str) -> Option<String> {
     let combo = format!("{} {}", model.to_ascii_lowercase(), id.to_ascii_lowercase());
-    if combo.contains("front") || combo.contains("internal") || combo.contains("camf") {
-        Some("front".to_string())
-    } else if combo.contains("back") || combo.contains("rear") || combo.contains("camb") {
+    // Check explicit back/rear before front, and never treat "internal" alone as front:
+    // libcamera names rear sensors "Internal back camera" on devices like Surface Pro 11.
+    if combo.contains("back") || combo.contains("rear") || combo.contains("camb") {
         Some("back".to_string())
+    } else if combo.contains("front") || combo.contains("camf") || combo.contains("user") {
+        Some("front".to_string())
     } else if combo.contains("external") || combo.contains("usb") {
         Some("external".to_string())
     } else {
@@ -1576,9 +1655,17 @@ fn infer_libcamera_location(model: &str, id: &str) -> Option<String> {
 }
 
 pub fn parse_cam_list_output(stdout: &str) -> Vec<LibcameraCameraInfo> {
-    let mut out = Vec::new();
+    let mut out: Vec<LibcameraCameraInfo> = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
+        // Support indented `Location = CameraLocationFront` lines from `cam -l -p` output.
+        if (line.starts_with(' ') || line.starts_with('\t'))
+            && let Some(last) = out.last_mut()
+            && let Some(loc) = parse_libcamera_location_property(trimmed)
+        {
+            last.location = Some(loc);
+            continue;
+        }
         let Some((prefix, rest)) = trimmed.split_once(':') else {
             continue;
         };
@@ -1690,8 +1777,7 @@ pub fn parse_gst_device_monitor_output(stdout: &str) -> Vec<LibcameraCameraInfo>
         } else if t.contains("api.libcamera.location")
             && let Some((_, rhs)) = t.split_once('=')
         {
-            let loc = rhs.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
-            if !loc.is_empty() {
+            if let Some(loc) = normalize_libcamera_location_token(rhs) {
                 location = Some(loc);
             }
         }
@@ -1818,11 +1904,23 @@ pub fn discover_libcamera_cameras(
     config: &CameraConfig,
 ) -> Result<Vec<LibcameraCameraInfo>, CaptureError> {
     let mut raw = Vec::new();
-    if command_in_path("cam")
+    let has_cam = command_in_path("cam");
+    if has_cam
         && let Ok(out) = Command::new("cam").arg("-l").output()
         && out.status.success()
     {
         raw = parse_cam_list_output(&String::from_utf8_lossy(&out.stdout));
+        // Enrich with libcamera's authoritative Location property (CameraLocationFront/Back/External)
+        // when available so generic names like 'vd55g0' or "Internal ..." rank deterministically.
+        for cam in &mut raw {
+            if let Ok(prop_out) = Command::new("cam").args(["-c", &cam.id, "-p"]).output()
+                && prop_out.status.success()
+                && let Some(prop_loc) =
+                    parse_libcamera_location_property(&String::from_utf8_lossy(&prop_out.stdout))
+            {
+                cam.location = Some(prop_loc);
+            }
+        }
     }
     if raw.is_empty()
         && command_in_path("gst-device-monitor-1.0")
@@ -1832,6 +1930,12 @@ pub fn discover_libcamera_cameras(
         && out.status.success()
     {
         raw = parse_gst_device_monitor_output(&String::from_utf8_lossy(&out.stdout));
+    }
+    if raw.is_empty() && !has_cam && !command_in_path("gst-device-monitor-1.0") {
+        return Err(CaptureError::Backend {
+            backend: "libcamera",
+            message: "'cam' and 'gst-device-monitor-1.0' not found in PATH (install libcamera-tools / gst-plugin-libcamera)".to_string(),
+        });
     }
     filter_and_rank_libcamera_cameras(raw, config)
 }
@@ -3192,17 +3296,34 @@ fn is_fail_closed_pin_error(err: &CaptureError) -> bool {
 }
 
 fn open_platform_fallback_chain(config: &CameraConfig) -> Result<CameraSession, CaptureError> {
+    let mut errors: Vec<String> = Vec::new();
     match LibcameraCamera::open(config) {
         Ok(c) => return Ok(CameraSession::Libcamera(c)),
         Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
-        Err(_) => {}
+        Err(e) => errors.push(format!("libcamera: {e}")),
     }
     match V4l2Camera::open(config) {
         Ok(c) => return Ok(CameraSession::V4l2(c)),
         Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
-        Err(_) => {}
+        Err(e) => errors.push(format!("v4l2: {e}")),
     }
-    PipewireCamera::open(config).map(CameraSession::Pipewire)
+    // PipeWire requires a user session socket under /run/user/<uid>/pipewire-0, which is hidden
+    // under mirud.service's ProtectHome=true sandbox; report all prior failures rather than letting
+    // PipeWire's missing-socket error hide the actual libcamera/v4l2 cause.
+    match PipewireCamera::open(config) {
+        Ok(c) => Ok(CameraSession::Pipewire(c)),
+        Err(e) if is_fail_closed_pin_error(&e) => Err(e),
+        Err(e) => {
+            errors.push(format!("pipewire: {e}"));
+            Err(CaptureError::Backend {
+                backend: "auto",
+                message: format!(
+                    "all platform camera backends failed ({})",
+                    errors.join("; ")
+                ),
+            })
+        }
+    }
 }
 
 /// Determines whether `CameraBackend::Auto` should dispatch to the platform backend fallback chain

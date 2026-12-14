@@ -770,6 +770,7 @@ fn default_lockout_seconds() -> u64 {
 fn default_allowed_user_services() -> Vec<String> {
     vec![
         "omarchy-lock-password".to_string(),
+        "omarchy-lock-fingerprint".to_string(),
         "hyprlock".to_string(),
         "swaylock".to_string(),
         "gdm-password".to_string(),
@@ -791,6 +792,7 @@ fn default_allowed_root_services() -> Vec<String> {
         "password-auth".to_string(),
         "system-auth".to_string(),
         "omarchy-lock-password".to_string(),
+        "omarchy-lock-fingerprint".to_string(),
         "hyprlock".to_string(),
         "swaylock".to_string(),
         "gdm-password".to_string(),
@@ -910,6 +912,7 @@ mod tests {
 
         for required_both in [
             "omarchy-lock-password",
+            "omarchy-lock-fingerprint",
             "hyprlock",
             "swaylock",
             "gdm-password",

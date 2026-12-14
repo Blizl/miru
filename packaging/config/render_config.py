@@ -177,6 +177,78 @@ def _scan_sysfs_cameras(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> list
     return nodes
 
 
+def _normalize_libcamera_location(raw: str) -> str | None:
+    lower = raw.strip().strip("'\"").lower()
+    if not lower:
+        return None
+    if "back" in lower or "rear" in lower or "camb" in lower:
+        return "back"
+    if "front" in lower or "camf" in lower or "user" in lower:
+        return "front"
+    if "external" in lower or "usb" in lower:
+        return "external"
+    return None
+
+
+def _probe_libcamera_location_property(cam_bin: str, cam_id: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            [cam_bin, "-c", cam_id, "-p"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        t = line.strip()
+        lower = t.lower()
+        if "=" in t and (lower.startswith("location") or ".location" in lower):
+            loc = _normalize_libcamera_location(t.split("=", 1)[1])
+            if loc:
+                return loc
+        if ":" in t and lower.startswith("location"):
+            loc = _normalize_libcamera_location(t.split(":", 1)[1])
+            if loc:
+                return loc
+    return None
+
+
+def parse_libcamera_list_output(stdout: str, cam_bin: str | None = None) -> list[dict]:
+    cameras: list[dict] = []
+    for line in stdout.splitlines():
+        m = re.match(r"^\s*\d+:\s+(.+?)\s+\(([^)]+)\)\s*$", line)
+        if not m:
+            continue
+        name = m.group(1).strip().strip("'\"")
+        cam_id = m.group(2).strip()
+        if not cam_id or is_virtual_camera_name(name) or is_virtual_camera_name(cam_id):
+            continue
+        # Exclude plain /dev/video* UVC entries if libcamera exposes them as UVC
+        if cam_id.startswith("/dev/video"):
+            continue
+        # Never treat "internal" alone as front ("Internal back camera" is rear!)
+        location = (
+            (_probe_libcamera_location_property(cam_bin, cam_id) if cam_bin else None)
+            or _normalize_libcamera_location(f"{name} {cam_id}")
+        )
+        is_ir = is_ir_or_metadata_name(name) or is_ir_or_metadata_name(cam_id)
+        loc_rank = {"front": 0, None: 1, "external": 2, "back": 3}.get(location, 2)
+        cameras.append({
+            "name": name,
+            "id": cam_id,
+            "location": location,
+            "is_front": location == "front",
+            "is_ir": is_ir,
+            "loc_rank": loc_rank,
+        })
+    cameras.sort(key=lambda c: (c["is_ir"], c["loc_rank"]))
+    return cameras
+
+
 def _discover_libcamera_cameras() -> list[dict]:
     cam_bin = shutil.which("cam")
     if not cam_bin:
@@ -193,30 +265,7 @@ def _discover_libcamera_cameras() -> list[dict]:
         return []
     if proc.returncode != 0:
         return []
-
-    cameras: list[dict] = []
-    for line in proc.stdout.splitlines():
-        m = re.match(r"^\s*\d+:\s+(.+?)\s+\(([^)]+)\)\s*$", line)
-        if not m:
-            continue
-        name = m.group(1).strip().strip("'\"")
-        cam_id = m.group(2).strip()
-        if not cam_id or is_virtual_camera_name(name) or is_virtual_camera_name(cam_id):
-            continue
-        # Exclude plain /dev/video* UVC entries if libcamera exposes them as UVC
-        if cam_id.startswith("/dev/video"):
-            continue
-        lower_name = name.lower()
-        is_front = "front" in lower_name or "internal" in lower_name or "user" in lower_name
-        is_ir = is_ir_or_metadata_name(name) or is_ir_or_metadata_name(cam_id)
-        cameras.append({
-            "name": name,
-            "id": cam_id,
-            "is_front": is_front,
-            "is_ir": is_ir,
-        })
-    cameras.sort(key=lambda c: (c["is_ir"], not c["is_front"]))
-    return cameras
+    return parse_libcamera_list_output(proc.stdout, cam_bin=cam_bin)
 
 
 def detect_usb_camera_pin(device: str = "/dev/video0") -> tuple[str | None, str | None, str | None]:

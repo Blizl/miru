@@ -392,6 +392,9 @@ fn run_guided_loop(
     let mut baseline_pitch: f32 = 0.48;
     let mut ref_emb: Option<[f32; 512]> = None;
     let mut all_embeddings: Vec<[f32; 512]> = Vec::with_capacity(32);
+    let mut baseline_pad_passed: bool = false;
+    let mut last_baseline_pad: Option<f32> = None;
+    let pad_threshold = engine.pad_threshold();
 
     let mut sectors_mask: u32 = 0;
     let mut smooth_dx: f32 = 0.0;
@@ -494,7 +497,7 @@ fn run_guided_loop(
         let preview_b64 = encode_mirrored_preview_jpeg_b64(&frame.rgb, frame.width, frame.height, crop)
             .unwrap_or_default();
 
-        let mut hint = "Move your head slowly to complete the circle";
+        let mut hint = String::from("Move your head slowly to complete the circle");
         let mut angle_deg: f32 = 0.0;
         let mut radius: f32 = 0.0;
         let mut captured_sector: i32 = -1;
@@ -502,32 +505,51 @@ fn run_guided_loop(
         match stage {
             Stage::Positioning => {
                 let (pos_hint, good) = positioning_hint(det.as_ref(), frame.width, frame.height);
-                hint = pos_hint;
+                hint = pos_hint.to_string();
                 if good && let Some(d) = det.as_ref() {
                     if let Some((yr, pr)) = raw_yaw_pitch(&d.kps5) {
                         steady_count += 1;
                         yaw_samples.push(yr);
                         pitch_samples.push(pr);
 
-                        // Capture frontal baseline embeddings on frames 2 and 4 and log live PAD diagnostics.
-                        if (steady_count == 2 || steady_count == 4)
+                        // Capture frontal baseline embeddings and verify PAD liveness before
+                        // allowing enrollment to advance (prevents enrolling under dim/backlit
+                        // conditions that would fail every subsequent unlock with spoof_denied).
+                        let should_probe_pad = (steady_count == 2 || steady_count == 4)
+                            || (steady_count > 4 && !baseline_pad_passed && steady_count % 2 == 0);
+                        if should_probe_pad
                             && let Ok(Some(inf)) =
                                 engine.infer_frame(&frame.rgb, frame.width, frame.height)
                         {
+                            last_baseline_pad = Some(inf.pad_score);
+                            let passed = inf.pad_score >= pad_threshold;
                             info!(
                                 user = %user,
                                 pad_score = inf.pad_score,
-                                pad_threshold = engine.pad_threshold(),
+                                pad_threshold,
+                                pad_passed = passed,
                                 models = ?inf.pad_model_probs,
                                 "guided enroll baseline frame diagnostics"
                             );
-                            if ref_emb.is_none() {
-                                ref_emb = Some(inf.embedding);
+                            if passed {
+                                baseline_pad_passed = true;
+                                if ref_emb.is_none() {
+                                    ref_emb = Some(inf.embedding);
+                                }
+                                all_embeddings.push(inf.embedding);
                             }
-                            all_embeddings.push(inf.embedding);
                         }
 
-                        if steady_count >= 4 && ref_emb.is_some() {
+                        if !baseline_pad_passed
+                            && let Some(score) = last_baseline_pad
+                            && score < pad_threshold
+                        {
+                            hint = format!(
+                                "Lighting looks dim or backlit (liveness {score:.2} < {pad_threshold:.2}) — add light in front of you"
+                            );
+                        }
+
+                        if steady_count >= 4 && baseline_pad_passed && ref_emb.is_some() {
                             baseline_yaw =
                                 yaw_samples.iter().sum::<f32>() / (yaw_samples.len() as f32);
                             baseline_pitch =
@@ -540,13 +562,16 @@ fn run_guided_loop(
                             );
                             stage = Stage::Scanning;
                             last_sector_capture = Instant::now();
-                            hint = "Move your head slowly to complete the circle";
+                            hint = "Move your head slowly to complete the circle".to_string();
                         }
                     }
                 } else {
                     steady_count = 0;
                     yaw_samples.clear();
                     pitch_samples.clear();
+                    if !baseline_pad_passed {
+                        last_baseline_pad = None;
+                    }
                 }
             }
             Stage::Scanning => {
@@ -610,7 +635,7 @@ fn run_guided_loop(
                                                 }
                                             } else {
                                                 accept = false;
-                                                hint = "Keep your face visible while turning";
+                                                hint = "Keep your face visible while turning".to_string();
                                             }
                                         }
                                     }
@@ -633,7 +658,7 @@ fn run_guided_loop(
                         if sectors_mask == ALL_SECTORS_MASK {
                             if pass < total_passes {
                                 stage = Stage::Pass1Complete;
-                                hint = "First Face ID scan complete.";
+                                hint = "First Face ID scan complete.".to_string();
                             } else {
                                 // Emit one final 100% frame before finalizing.
                                 let _ = emit(serde_json::json!({
@@ -667,12 +692,12 @@ fn run_guided_loop(
                         }
                     }
                 } else {
-                    hint = "Position your face within the frame";
+                    hint = "Position your face within the frame".to_string();
                     prev_active_angle = None;
                 }
             }
             Stage::Pass1Complete => {
-                hint = "First Face ID scan complete.";
+                hint = "First Face ID scan complete.".to_string();
             }
         }
 

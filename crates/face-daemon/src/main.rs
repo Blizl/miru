@@ -19,8 +19,8 @@ use clap::Parser;
 use face_core::config::{FaceConfig, FlashMode};
 use face_core::inference::InferenceEngine;
 use face_core::pipeline::{
-    FlashCoordinator, ScanDecision, ScanProgress, ScanTiming, capture_enrollment_embeddings,
-    run_verification_scan_timed,
+    FlashCoordinator, ScanDecision, ScanProgress, ScanTiming,
+    capture_enrollment_embeddings_with_diag, run_verification_scan_timed,
 };
 use face_core::store::{
     StoreError, build_enrolled_template, delete_template, ensure_master_key_with_policy,
@@ -310,11 +310,13 @@ async fn write_line_and_flush(stream: &mut UnixStream, line: &str) {
     let _ = stream.flush().await;
 }
 
-fn auth_fail_json(
+#[allow(clippy::too_many_arguments)]
+fn auth_fail_json_with_threshold(
     outcome: &'static str,
     user: &str,
     similarity: Option<f32>,
     pad_score: Option<f32>,
+    pad_threshold: Option<f32>,
     frames: Option<usize>,
     latency_ms: u64,
     reason: Option<String>,
@@ -324,6 +326,7 @@ fn auth_fail_json(
         user: user.to_string(),
         similarity,
         pad_score,
+        pad_threshold,
         frames,
         latency_ms,
         reason: reason.clone(),
@@ -334,6 +337,27 @@ fn auth_fail_json(
     );
     serde_json::to_string(&resp)
         .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialization_error\"}".to_string())
+}
+
+fn auth_fail_json(
+    outcome: &'static str,
+    user: &str,
+    similarity: Option<f32>,
+    pad_score: Option<f32>,
+    frames: Option<usize>,
+    latency_ms: u64,
+    reason: Option<String>,
+) -> String {
+    auth_fail_json_with_threshold(
+        outcome,
+        user,
+        similarity,
+        pad_score,
+        None,
+        frames,
+        latency_ms,
+        reason,
+    )
 }
 
 const PAM_MODULE_PATHS: &[&str] = &[
@@ -409,6 +433,7 @@ fn detect_pam_status_in(
 ) -> serde_json::Value {
     const CANDIDATES: &[&str] = &[
         "omarchy-lock-password",
+        "omarchy-lock-fingerprint",
         "hyprlock",
         "swaylock",
         "cosmic-greeter",
@@ -962,11 +987,33 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
         }
     };
 
+    // Back off on rapid repeated lock-screen retry loops (e.g. Omarchy shell's 250ms retry)
+    // so a failing camera or persistent spoof does not thrash MIPI/SoftISP hardware continuously.
+    let is_test_service =
+        payload.service == "miru-test" || payload.service == "faceunlock-test";
+    if !is_test_service && let Some(backoff) = state.rapid_retry_backoff(&payload.user) {
+        info!(
+            user = %payload.user,
+            service = %payload.service,
+            backoff_ms = backoff.as_millis() as u64,
+            "backing off rapid repeated authentication retry"
+        );
+        tokio::select! {
+            _ = tokio::time::sleep(backoff) => {}
+            _ = wait_client_disconnect(&stream) => {
+                return;
+            }
+        }
+    }
+
     // Acquire camera (from Prewarmed or fresh open)
     let t_cam = Instant::now();
     let (mut camera, was_prewarmed) = match state.acquire_camera_for_scan(&env.config.camera).await {
         Ok(res) => res,
         Err(e) => {
+            if !is_test_service {
+                state.record_rapid_failure(&payload.user);
+            }
             warn!(error = %e, "failed to acquire camera for authentication");
             let resp = auth_fail_json(
                 "device_error",
@@ -1090,6 +1137,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 frames,
             } => {
                 state.record_auth_success(&payload.user);
+                state.reset_rapid_failures(&payload.user);
                 state.record_verdict(
                     &payload.user,
                     "unlocked",
@@ -1161,20 +1209,26 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     Some(inf_ms),
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
-                auth_fail_json(
+                if !is_test_service {
+                    state.record_rapid_failure(&payload.user);
+                }
+                auth_fail_json_with_threshold(
                     "no_match",
                     &payload.user,
                     Some(best_similarity),
                     Some(pad_score),
+                    Some(env.engine.pad_threshold()),
                     Some(frames),
                     latency_ms,
                     Some("face embedding did not match template".to_string()),
                 )
             }
             ScanDecision::SpoofDenied { pad_score, frames } => {
+                let pad_thr = env.engine.pad_threshold();
                 info!(
                     user = %payload.user,
                     pad_score,
+                    pad_threshold = pad_thr,
                     frames,
                     latency_ms,
                     "authentication spoof_denied"
@@ -1184,6 +1238,9 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     env.config.security.max_failures,
                     env.config.security.lockout_seconds,
                 );
+                if !is_test_service {
+                    state.record_rapid_failure(&payload.user);
+                }
                 state.record_verdict(
                     &payload.user,
                     "spoof_denied",
@@ -1194,14 +1251,17 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     Some(inf_ms),
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
-                auth_fail_json(
+                auth_fail_json_with_threshold(
                     "spoof_denied",
                     &payload.user,
                     None,
                     Some(pad_score),
+                    Some(pad_thr),
                     Some(frames),
                     latency_ms,
-                    Some("presentation attack detected".to_string()),
+                    Some(format!(
+                        "presentation attack detected (pad_score={pad_score:.4} < threshold={pad_thr:.4})"
+                    )),
                 )
             }
             ScanDecision::AttentionFailed { reason, frames } => {
@@ -1212,6 +1272,9 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     latency_ms,
                     "authentication no_attention"
                 );
+                if !is_test_service {
+                    state.record_rapid_failure(&payload.user);
+                }
                 state.record_verdict(
                     &payload.user,
                     "no_attention",
@@ -1280,6 +1343,9 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 )
             }
             ScanDecision::NoFace { frames } => {
+                if !is_test_service {
+                    state.record_rapid_failure(&payload.user);
+                }
                 state.broadcast_ui_state(&payload.user, target_uid, "idle");
                 auth_fail_json(
                     "no_face",
@@ -1467,30 +1533,44 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             let env_clone = env.clone();
             let user_clone = payload.user.clone();
             let enroll_res = tokio::task::spawn_blocking(move || {
-                let cap_res = capture_enrollment_embeddings(&mut cam, &env_clone.engine, captures, 15_000);
+                let cap_res = capture_enrollment_embeddings_with_diag(
+                    &mut cam,
+                    &env_clone.engine,
+                    captures,
+                    15_000,
+                );
                 // Synchronously close camera before returning
                 cam.close();
-                let embs = cap_res.map_err(|e| format!("device_error: {e}"))?;
-                if embs.len() < captures.min(3) && embs.is_empty() {
+                let diag = cap_res.map_err(|e| format!("device_error: {e}"))?;
+                if diag.embeddings.is_empty() {
+                    if diag.faces_seen > 0 {
+                        let best = diag.best_pad_score.unwrap_or(f32::NEG_INFINITY);
+                        return Err(format!(
+                            "low_liveness: detected {} face(s) but none passed anti-spoofing (best pad_score={:.2} < threshold={:.2}); lighting may be too dim or backlit — add light in front of you",
+                            diag.faces_seen, best, diag.pad_threshold
+                        ));
+                    }
                     return Err("no_face: failed to capture face embeddings".to_string());
                 }
                 let tmpl = build_enrolled_template(
                     &user_clone,
                     &env_clone.config.recognition.model_sha256,
-                    &embs,
+                    &diag.embeddings,
                 )
                 .map_err(|e| format!("enrollment_quality: {e}"))?;
                 let path = save_template(&env_clone.config.paths.templates_dir, &master_key, &tmpl)
                     .map_err(|e| format!("store_error: {e}"))?;
-                Ok((tmpl.embeddings.len(), path))
+                Ok((tmpl.embeddings.len(), path, diag.best_pad_score, diag.pad_threshold))
             })
             .await;
 
             match enroll_res {
-                Ok(Ok((kept, path))) => ok_json(serde_json::json!({
+                Ok(Ok((kept, path, best_pad_score, pad_threshold))) => ok_json(serde_json::json!({
                     "user": payload.user,
                     "captures": kept,
                     "path": path.display().to_string(),
+                    "best_pad_score": best_pad_score,
+                    "pad_threshold": pad_threshold,
                 })),
                 Ok(Err(e)) => error_json(&e),
                 Err(_) => error_json("enroll_worker_panicked"),

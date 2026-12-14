@@ -1,12 +1,18 @@
 # Maintainer: BlizL <https://github.com/Blizl/miru>
 pkgname=miru-bin
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc="Offline RGB face unlock for Linux with 4-model Apache-2.0 anti-spoofing (<7% spoof rate), eyes-open attention gate, and TPM 2.0 key sealing (aarch64 experimental)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Blizl/miru"
 license=('MIT')
 depends=('libjpeg-turbo' 'pam' 'qt6-declarative' 'python' 'curl' 'tpm2-tss')
+optdepends=(
+  'libcamera: integrated MIPI/SoC camera support (e.g. Snapdragon aarch64)'
+  'libcamera-tools: cam CLI used for MIPI camera discovery and location detection'
+  'gst-plugin-libcamera: GStreamer libcamerasrc capture backend for MIPI cameras'
+  'v4l-utils: v4l2-ctl camera resolution auto-detection'
+)
 provides=('miru')
 conflicts=('miru')
 options=('!strip' '!debug')

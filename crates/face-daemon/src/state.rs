@@ -95,6 +95,7 @@ pub struct DaemonState {
     pub active_flash: Mutex<Option<ActiveFlashBinding>>,
     pub skip_next_auth: Mutex<HashMap<String, Instant>>,
     pub lockouts: Mutex<HashMap<String, LockoutEntry>>,
+    pub rapid_retry_state: Mutex<HashMap<String, (u32, Instant)>>,
     pub last_verdicts: Mutex<HashMap<String, LastVerdict>>,
     pub paused_users: Mutex<HashSet<String>>,
     pub attention_overrides: Mutex<HashMap<String, bool>>,
@@ -143,6 +144,7 @@ impl DaemonState {
             active_flash: Mutex::new(None),
             skip_next_auth: Mutex::new(HashMap::new()),
             lockouts: Mutex::new(HashMap::new()),
+            rapid_retry_state: Mutex::new(HashMap::new()),
             last_verdicts: Mutex::new(HashMap::new()),
             paused_users: Mutex::new(HashSet::new()),
             attention_overrides: Mutex::new(HashMap::new()),
@@ -203,6 +205,55 @@ impl DaemonState {
             .lock()
             .expect("paused_users mutex poisoned")
             .contains(user)
+    }
+
+    /// Computes a bounded backoff delay when a lock screen polls rapidly after
+    /// consecutive failed scans (e.g. Omarchy shell's 250ms retry loop), preventing
+    /// continuous camera/SoftISP start-stop thrashing on aarch64/MIPI hardware.
+    pub fn compute_rapid_retry_backoff(
+        count: u32,
+        last_failure_elapsed: Duration,
+    ) -> Option<Duration> {
+        const WINDOW: Duration = Duration::from_secs(10);
+        const MAX_BACKOFF: Duration = Duration::from_secs(5);
+        if count < 3 || last_failure_elapsed >= WINDOW {
+            return None;
+        }
+        let shift = (count - 3).min(4);
+        let target = Duration::from_secs(1u64 << shift).min(MAX_BACKOFF);
+        target.checked_sub(last_failure_elapsed).filter(|d| !d.is_zero())
+    }
+
+    pub fn rapid_retry_backoff(&self, user: &str) -> Option<Duration> {
+        let guard = self
+            .rapid_retry_state
+            .lock()
+            .expect("rapid_retry_state mutex poisoned");
+        let (count, last_at) = guard.get(user)?;
+        Self::compute_rapid_retry_backoff(*count, last_at.elapsed())
+    }
+
+    pub fn record_rapid_failure(&self, user: &str) {
+        let mut guard = self
+            .rapid_retry_state
+            .lock()
+            .expect("rapid_retry_state mutex poisoned");
+        let now = Instant::now();
+        let entry = guard.entry(user.to_string()).or_insert((0, now));
+        if entry.1.elapsed() >= Duration::from_secs(10) {
+            entry.0 = 1;
+        } else {
+            entry.0 = entry.0.saturating_add(1);
+        }
+        entry.1 = now;
+    }
+
+    pub fn reset_rapid_failures(&self, user: &str) {
+        let mut guard = self
+            .rapid_retry_state
+            .lock()
+            .expect("rapid_retry_state mutex poisoned");
+        guard.remove(user);
     }
 
     pub fn any_user_paused(&self) -> bool {
@@ -915,5 +966,38 @@ mod tests {
         assert_eq!(mode, 0o600);
         let raw = fs::read_to_string(&dst).unwrap();
         assert_eq!(raw.trim(), "false");
+    }
+
+    #[test]
+    fn rapid_retry_backoff_ramps_from_third_failure_and_caps_at_five_seconds() {
+        assert_eq!(
+            DaemonState::compute_rapid_retry_backoff(1, Duration::from_millis(250)),
+            None
+        );
+        assert_eq!(
+            DaemonState::compute_rapid_retry_backoff(2, Duration::from_millis(250)),
+            None
+        );
+        assert_eq!(
+            DaemonState::compute_rapid_retry_backoff(3, Duration::from_millis(250)),
+            Some(Duration::from_millis(750))
+        );
+        assert_eq!(
+            DaemonState::compute_rapid_retry_backoff(4, Duration::from_millis(250)),
+            Some(Duration::from_millis(1750))
+        );
+        assert_eq!(
+            DaemonState::compute_rapid_retry_backoff(5, Duration::from_millis(250)),
+            Some(Duration::from_millis(3750))
+        );
+        assert_eq!(
+            DaemonState::compute_rapid_retry_backoff(8, Duration::from_millis(250)),
+            Some(Duration::from_millis(4750))
+        );
+        // Idle past 10s resets cleanly to no backoff.
+        assert_eq!(
+            DaemonState::compute_rapid_retry_backoff(8, Duration::from_secs(11)),
+            None
+        );
     }
 }

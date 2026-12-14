@@ -25,8 +25,9 @@ use face_core::capture::{
     V4L2_PIX_FMT_YUYV, bgr24_to_rgb24, decode_v4l2_planes_to_rgb24,
     filter_and_rank_libcamera_cameras, grey8_to_rgb24, is_supported_v4l2_pixfmt_for_modality,
     nv12_to_rgb24, nv21_to_rgb24, parse_cam_list_output, parse_cam_negotiated_format,
-    parse_gst_device_monitor_output, parse_pw_dump_cameras, parse_pw_dump_cameras_with_sysfs,
-    resolve_pipewire_runtime_dir_in, rgb24_to_rgb24, select_pipewire_camera,
+    parse_gst_device_monitor_output, parse_libcamera_location_property, parse_pw_dump_cameras,
+    parse_pw_dump_cameras_with_sysfs, resolve_pipewire_runtime_dir_in, rgb24_to_rgb24,
+    select_meaningful_stderr_line, select_pipewire_camera,
     should_try_platform_backend_for_auto_device, uyvy_to_rgb24, yu12_to_rgb24,
     yuyv_to_rgb24_strided,
 };
@@ -995,4 +996,79 @@ modality = "ir"
         assert_eq!(frm.modality, FrameModality::IrGray8);
         sess.close();
     }
+}
+
+// ============================================================================
+// 11. Surface Pro 11 (x1e80100) regressions: Issues #1 & #3
+// ============================================================================
+
+#[test]
+fn surface_pro_11_internal_back_camera_never_beats_front() {
+    // Exact `cam -l` fixture from Surface Pro 11 (x1e80100) where both cameras
+    // contain "Internal" and the rear sensor is enumerated first.
+    let cam_out = "\
+Available cameras:
+1: Internal back camera (/base/soc@0/cci@ac15000/i2c-bus@1/camera@10)
+2: 'vd55g0' (/base/soc@0/cci@ac15000/i2c-bus@0/camera@60)
+3: Internal front camera (/base/soc@0/cci@ac16000/i2c-bus@1/camera@1a)
+";
+    let parsed = parse_cam_list_output(cam_out);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].location.as_deref(), Some("back"));
+    assert_eq!(parsed[1].location.as_deref(), None);
+    assert_eq!(parsed[2].location.as_deref(), Some("front"));
+
+    let ranked = filter_and_rank_libcamera_cameras(parsed, &CameraConfig::default()).unwrap();
+    assert_eq!(
+        ranked[0].id,
+        "/base/soc@0/cci@ac16000/i2c-bus@1/camera@1a",
+        "Front camera must always rank first even when 'Internal back camera' is listed first"
+    );
+    assert_eq!(
+        ranked.last().unwrap().id,
+        "/base/soc@0/cci@ac15000/i2c-bus@1/camera@10",
+        "Rear camera must rank last"
+    );
+
+    // Authoritative Location properties from `cam -c <id> -p` / `cam -l -p`
+    assert_eq!(
+        parse_libcamera_location_property("Location = CameraLocationFront\nModel = imx681\n"),
+        Some("front".to_string())
+    );
+    assert_eq!(
+        parse_libcamera_location_property("Location = CameraLocationBack\nModel = ov13858\n"),
+        Some("back".to_string())
+    );
+    assert_eq!(
+        parse_libcamera_location_property("Location = CameraLocationExternal\n"),
+        Some("external".to_string())
+    );
+
+    // Indented Location line overrides ambiguous sensor name in `cam -l -p`
+    let cam_lp = "\
+1: 'ov13858' (/base/soc@0/cci@ac15000/i2c-bus@1/camera@10)
+    Location = CameraLocationBack
+2: 'imx681' (/base/soc@0/cci@ac16000/i2c-bus@1/camera@1a)
+    Location = CameraLocationFront
+";
+    let ranked_lp =
+        filter_and_rank_libcamera_cameras(parse_cam_list_output(cam_lp), &CameraConfig::default())
+            .unwrap();
+    assert_eq!(ranked_lp[0].id, "/base/soc@0/cci@ac16000/i2c-bus@1/camera@1a");
+    assert_eq!(ranked_lp[0].location.as_deref(), Some("front"));
+    assert_eq!(ranked_lp[1].location.as_deref(), Some("back"));
+}
+
+#[test]
+fn stderr_selector_skips_benign_mesa_shader_cache_notice() {
+    let stderr = "\
+Failed to create /root/.cache for shader cache (Read-only file system)---disabling.
+[0:01:02.123456] INFO Camera camera_manager.cpp:325 libcamera v0.7.2
+[0:01:02.456789] ERROR DmaBufAllocator dma_buf_allocator.cpp:251 Could not allocate buffer: dma-heap allocation failure
+";
+    let chosen = select_meaningful_stderr_line(stderr).expect("error line");
+    assert!(
+        chosen.contains("DmaBufAllocator") && chosen.contains("dma-heap allocation failure"),
+        "Expected real DMA allocation error instead of Mesa cache notice, got: {chosen}"
+    );
 }

@@ -29,6 +29,8 @@ ConfigurationDirectoryMode=0755
 # Pinned runtime libraries (ONNX Runtime / OpenVINO) staged in /usr/lib/miru
 Environment=ORT_DYLIB_PATH=/usr/lib/miru/libonnxruntime.so
 Environment=LD_LIBRARY_PATH=/usr/lib/miru
+# Silence harmless Mesa SoftISP shader-cache stderr noise under ProtectSystem=strict
+Environment=MESA_SHADER_CACHE_DISABLE=true
 
 # Camera, TPM 2.0 & accelerator device access (physical USB/MIPI camera + /dev/tpmrm0 + iGPU/NPU + DMA heaps)
 SupplementaryGroups=video render
