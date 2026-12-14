@@ -401,12 +401,14 @@ if [[ ! -f /etc/miru/config.toml ]]; then
   run_root chmod 0644 /etc/miru/config.toml
 fi
 
-# 7. Enable & start mirud.service when systemd is active
+# 7. Enable & (re)start mirud.service when systemd is active
 if [[ -d /run/systemd/system ]]; then
   log "Enabling and starting mirud.service..."
-  run_root systemctl enable --now mirud.service
+  run_root systemctl daemon-reload
+  run_root systemctl enable mirud.service
+  run_root systemctl restart mirud.service
 else
-  warn "systemd is not running (/run/systemd/system absent); skipping systemctl enable --now mirud.service."
+  warn "systemd is not running (/run/systemd/system absent); skipping systemctl enable/restart mirud.service."
 fi
 
 # 8. Wire lock-screen PAM unless --no-pam
