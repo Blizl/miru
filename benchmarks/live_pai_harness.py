@@ -80,7 +80,7 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.06,
+        "weight": 0.10,
     },
     {
         "name": "4_0_0_80x80_MiniFASNetV1SE",
@@ -89,25 +89,25 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.08,
+        "weight": 0.10,
     },
     {
-        "name": "vit_liveness",
+        "name": "convnext_tiny_liveness",
         "scale": 1.2,
         "input_size": [224, 224],
         "channel_order": "RGB",
         "norm": "half",
         "live_index": 0,
-        "weight": 0.08,
+        "weight": 0.40,
     },
     {
-        "name": "molkaatb_liveness",
+        "name": "dinov2_small_liveness",
         "scale": 1.2,
         "input_size": [224, 224],
         "channel_order": "RGB",
         "norm": "half",
         "live_index": 0,
-        "weight": 0.78,
+        "weight": 0.40,
     },
 ]
 
@@ -550,6 +550,10 @@ def infer_frame(
             res["s_mobvit"] = pad_model_probs["mobilevitv2_liveness"]
         if "dinov2_liveness" in pad_model_probs:
             res["s_dino"] = pad_model_probs["dinov2_liveness"]
+        if "dinov2_small_liveness" in pad_model_probs:
+            res["s_dinov2_small"] = pad_model_probs["dinov2_small_liveness"]
+        if "convnext_tiny_liveness" in pad_model_probs:
+            res["s_convnext"] = pad_model_probs["convnext_tiny_liveness"]
         if "molkaatb_liveness" in pad_model_probs:
             res["s_molkaatb"] = pad_model_probs["molkaatb_liveness"]
         if "molkaatb_liveness_int8" in pad_model_probs:

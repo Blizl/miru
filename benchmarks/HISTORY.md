@@ -113,4 +113,7 @@ Verified via [`benchmarks/probe_pad_webcam.py`](probe_pad_webcam.py) with Ensemb
 ### Rust Parity & Safety Verification
 - **Rust vs Python parity (`celeba_spoof/test/live/9760_526108.png`):** Rust `+2.8991` (`v2=0.8273, v1=0.7962, conv=0.9509, dino=0.9721`) vs Python `+2.8636` (`v2=0.8246, v1=0.7845, conv=0.9483, dino=0.9718`).
 - **Frame-2 non-bypass:** Confirmed in `e2e_core.rs` that `run_pad_with_fast_confirm` executes all 4 models on Frame 2 (both `convnext_tiny_liveness` and `dinov2_small_liveness` have `weight = 0.40 > 0.25`, preventing single-frame replay blips from bypassing PAD).
-- **Pending hardware check:** Framework 13 acute/obtuse lid-angle live verification on `feat/pad-convnext-dinov2` (`models-v3-rc`).
+- **Completed hardware check (Framework Laptop 13, `32ac:001c`, Core Ultra X7 358H, `1920x1080` MJPG):**
+  - `probe_pad_webcam.py` live face: **`6 / 6 LIVE`**, fused logit med **`+3.684`** (`+3.503` / `+4.221`), `p_conv = 0.9415`, `p_dino = 0.8288`, PAD CPU p50 = **`45.66 ms`** (standalone parallel-heavy bench: **`43.48 ms` p50 / `45.56 ms` p95**).
+  - `probe_pad_webcam.py` phone OLED video replay held up: **`16 / 16 SPOOF`**, fused logit med **`-3.812`** (`-7.151` / `-3.034`), `p_conv = 0.0166`, `p_dino = 0.0072`, PAD CPU p50 = **`43.29 ms`**.
+  - Live `mirud.service` lock-screen E2E (`journalctl`): phone video, phone photo, and printed photograph all **`spoof_denied`** (`-8.95`, `-7.38`, `-4.10`); 7 repeated lid-open & tilted-angle unlocks **`7 / 7 unlocked`** (`+2.27` to `+5.62`), **`1.15 s` avg** pre-warmed lid open (`831 ms` fastest, `262–554 ms` total AI inference), peak daemon RAM **`608.7 MB`** (down from `1.4 GB`).

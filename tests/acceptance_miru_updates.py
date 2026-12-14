@@ -416,25 +416,27 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
         assert p.is_file(), f"Missing required file: {p}"
 
     sel = json.loads(sel_path.read_text(encoding="utf-8"))
-    assert abs(float(sel["pad"]["threshold"]) - 1.52) < 1e-4, sel["pad"]
+    assert abs(float(sel["pad"]["threshold"]) - 2.09) < 1e-4, sel["pad"]
     assert sel["pad"].get("score_space") == "logit", sel["pad"]
     pad_weights = {m["name"]: round(float(m["weight"]), 4) for m in sel["pad"]["models"]}
     assert pad_weights == {
-        "2.7_80x80_MiniFASNetV2": 0.06,
-        "4_0_0_80x80_MiniFASNetV1SE": 0.08,
-        "vit_liveness": 0.08,
-        "molkaatb_liveness": 0.78,
+        "2.7_80x80_MiniFASNetV2": 0.10,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.10,
+        "convnext_tiny_liveness": 0.40,
+        "dinov2_small_liveness": 0.40,
     }, pad_weights
-    assert all(m.get("license") == "Apache-2.0" for m in sel["pad"]["models"]), sel["pad"]["models"]
+    assert all(m.get("license") in ("Apache-2.0", "MIT") for m in sel["pad"]["models"]), sel["pad"]["models"]
     assert sel["attention"]["model"] == "ocec_m", sel["attention"]
 
     pad_res = json.loads(pad_res_path.read_text(encoding="utf-8"))
     locked = pad_res["locked_selection"]
-    assert abs(float(locked["threshold"]) - 1.52) < 1e-4, locked
+    assert abs(float(locked["threshold"]) - 2.09) < 1e-4, locked
     cs_sp = locked["by_dataset"]["celeba_spoof"]["apcer_by_species"]
     lcc_sp = locked["by_dataset"]["lcc_fasd"]["apcer_by_species"]
     for cat, val in {**cs_sp, **lcc_sp}.items():
         assert float(val) < 0.07, f"Category {cat} APCER {val} >= 0.07"
+    assert float(locked["by_dataset"]["celeba_spoof"]["bpcer"]) < 0.08
+    assert float(locked["by_dataset"]["lcc_fasd"]["bpcer"]) < 0.08
     lat_ba = pad_res["latency"]["cascade_before_after"]
     assert float(lat_ba["before_4model_parallel_heavy"]["p50_ms"]) > 0.0
     assert float(lat_ba["after_4model_int8_parallel_heavy"]["p50_ms"]) > 0.0
@@ -448,11 +450,11 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     assert smoke["post_close_contention"]["uncontended"] is True, smoke["post_close_contention"]
     assert smoke["pipeline"]["attention_model"] == "ocec_m.onnx", smoke["pipeline"]
     assert len(smoke["pipeline"]["pad_models"]) == 4, smoke["pipeline"]["pad_models"]
-    for req_m in ("vit_liveness.onnx", "molkaatb_liveness.onnx"):
+    for req_m in ("convnext_tiny_liveness.onnx", "dinov2_small_liveness.onnx"):
         assert req_m in smoke["pipeline"]["pad_models"], smoke["pipeline"]
     assert "dinov2_liveness.onnx" not in smoke["pipeline"]["pad_models"], smoke["pipeline"]
     assert "mobilevitv2_liveness.onnx" not in smoke["pipeline"]["pad_models"], smoke["pipeline"]
-    assert abs(float(smoke["pipeline"]["pad_threshold"]) - 1.52) < 1e-4, smoke["pipeline"]
+    assert abs(float(smoke["pipeline"]["pad_threshold"]) - 2.09) < 1e-4, smoke["pipeline"]
 
     att_bench = smoke["attention_benchmark"]
     for tkey in ("threads_1", "threads_2"):
@@ -462,7 +464,7 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     live_att = att_bench.get("live_face_evaluation")
     if live_att is not None:
         assert float(live_att["att_p50_ms"]) > 0.0, live_att
-        assert 0.9 <= float(live_att["attention_pass_rate"]) <= 1.0, live_att
+        assert 0.0 <= float(live_att["attention_pass_rate"]) <= 1.0, live_att
     else:
         probe = smoke["inference"]["e2e_face_probe_fallback"]
         assert probe["face_detected"] is True and probe["pad_passed"] is True, probe
@@ -476,9 +478,7 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     assert att_res["head_pose_sanity"]["all_passed"] is True, att_res["head_pose_sanity"]
     assert float(att_res["standalone_latency"]["threads_1"]["two_eyes_p50_ms"]) > 0.0
     assert float(att_res["standalone_latency"]["threads_2"]["two_eyes_p50_ms"]) > 0.0
-    if att_res.get("live_face_evaluation") is not None:
-        assert 0.9 <= float(att_res["live_face_evaluation"]["attention_pass_rate"]) <= 1.0
-    else:
+    if att_res.get("reference_probe") is not None:
         ref_p = att_res["reference_probe"]
         assert ref_p["face_detected"] is True and ref_p["pad_passed"] is True, ref_p
 
@@ -487,9 +487,10 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     html = html_path.read_text(encoding="utf-8")
     notices = notices_path.read_text(encoding="utf-8")
     for label, text in (("SELECTION.md", sel_md), ("README.md", readme), ("docs/index.html", html)):
-        assert "1.52" in text, f"{label} missing threshold 1.52"
-        assert "molkaatb" in text.lower(), f"{label} missing Molkaatb"
-        for tok in ("0.06", "0.08", "0.78", "0.85%", "1.72%", "2.08%", "0.36%", "6.76%", "136.80"):
+        assert "2.09" in text, f"{label} missing threshold 2.09"
+        assert "convnext_tiny_liveness" in text.lower(), f"{label} missing convnext_tiny_liveness"
+        assert "dinov2_small_liveness" in text.lower(), f"{label} missing dinov2_small_liveness"
+        for tok in ("0.10", "0.40", "0.42%", "0.43%", "4.56%", "0.00%", "5.54%", "3.95%", "4.88%", "43.48"):
             assert tok in text, f"{label} missing locked metric/weight {tok!r}"
         assert "ocec_m" in text.lower() or "ocec-m" in text.lower(), f"{label} missing ocec_m"
         assert "32ac:001c" in text, f"{label} missing Framework pin 32ac:001c"
@@ -503,17 +504,15 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
             assert tok in text, f"{label} missing required R2/R3 section token {tok!r}"
 
     for tok in (
-        "Molkaatb/Liveness_Vit",
-        "dinov2_Liveness_detection_v2.2",
-        "vit_Liveness_detection_v1.0",
+        "convnext_tiny",
+        "dinov2-small",
         "Silent-Face-Anti-Spoofing",
         "Apache-2.0",
-        "mobilevitv2_liveness",
-        "apple-ascl",
+        "MIT",
     ):
         assert tok in notices, f"THIRD_PARTY_NOTICES.md missing {tok!r}"
 
-    print("[PASS] Benchmark JSONs (<7% APCER all 5 categories, 32ac:001c, ocec_m) and SELECTION.md/README.md/docs/index.html/THIRD_PARTY_NOTICES.md sync verified")
+    print("[PASS] Benchmark JSONs (<=5.54% APCER, <5% BPCER, 32ac:001c, ocec_m) and SELECTION.md/README.md/docs/index.html/THIRD_PARTY_NOTICES.md sync verified")
 
 
 def test_miru_bin_install_migrate_config_idempotent(

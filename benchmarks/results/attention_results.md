@@ -9,8 +9,8 @@
 
 | Config | 1-Eye p50 (ms) | 1-Eye p95 (ms) | 2-Eye Pair p50 (ms) | 2-Eye Pair p95 (ms) |
 |---|---|---|---|---|
-| `intra_threads = 1` | 0.385 | 0.406 | 0.773 | 0.835 |
-| `intra_threads = 2` | 0.426 | 0.478 | 0.848 | 0.989 |
+| `intra_threads = 1` | 0.697 | 0.701 | 1.395 | 1.409 |
+| `intra_threads = 2` | 0.516 | 0.545 | 1.226 | 1.268 |
 
 ## Geometric 5-Landmark Head-Pose Sanity: `PASS`
 
@@ -23,13 +23,17 @@
 | `pitch_down_averted` | `False` | `False` | 0.0 | 0.84211 | 0.0 | `PoseAverted` |
 | `roll_35deg_averted` | `False` | `False` | 0.0 | 0.5 | 35.0 | `PoseAverted` |
 
-## Live Webcam Face Evaluation
+## Live Webcam Full Pipeline (`det + [rec + att || pad]`)
 
-- `live_faces_detected = 0` during headless automated capture (empty scene in front of camera; detector-only steady-state latency recorded in `live_smoke.json`).
+- **Camera:** `Laptop Webcam Module (2nd Gen):001c` on `/dev/video0` (`uvcvideo`)
+- **Frames with face:** 12 (attention passed: 0, rate=0.0)
+- **Stage p50 (ms):** `det=11.09`, `rec=32.31`, `att=2.13` (p95 `2.65`), `pad=71.59`
+- **Full Frame p50 / p95 (ms):** `82.76` / `116.16`
+- **Mean Eye Open Prob:** left=0.8312, right=0.3182
 
 ## Reference Face Probe (`det + [rec + att || pad]`)
 
 - **Image:** `assets/datasets/lfw/lfw_funneled/AJ_Cook/AJ_Cook_0001.jpg`
-- **Stage ms:** `det=10.61`, `rec=38.68`, `att=2.00`, `pad=165.13`, `total=176.24`
-- **PAD Score:** `1.5295` (threshold `1.52`, passed=`True`)
+- **Stage ms:** `det=10.96`, `rec=31.22`, `att=2.22`, `pad=72.14`, `total=83.33`
+- **PAD Score:** `4.0312` (threshold `2.09`, passed=`True`)
 - **Attention:** `passed=False`, `left_open=0.23784`, `right_open=0.84102`
