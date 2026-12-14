@@ -21,7 +21,7 @@ usage() {
 Usage: install-miru.sh [OPTIONS]
 
 Options:
-  --version <TAG>        Install a specific release tag (e.g. v0.2.0) instead of latest
+  --version <TAG>        Install a specific release tag (e.g. v0.2.1) instead of latest
   --local-dist <DIR>     Install from a local dist directory (offline/container testing)
   --pam-service <NAME>   Pass --service <NAME> to `miru setup-pam`
   --no-pam               Skip automatic `miru setup-pam` lock-screen wiring
@@ -403,10 +403,15 @@ fi
 
 # 7. Enable & (re)start mirud.service when systemd is active
 if [[ -d /run/systemd/system ]]; then
-  log "Enabling and starting mirud.service..."
   run_root systemctl daemon-reload
-  run_root systemctl enable mirud.service
-  run_root systemctl restart mirud.service
+  if [[ "$SKIP_MODELS" -eq 1 ]]; then
+    log "Enabling mirud.service (skipping start because --skip-models was set)..."
+    run_root systemctl enable mirud.service
+  else
+    log "Enabling and starting mirud.service..."
+    run_root systemctl enable mirud.service
+    run_root systemctl restart mirud.service
+  fi
 else
   warn "systemd is not running (/run/systemd/system absent); skipping systemctl enable/restart mirud.service."
 fi

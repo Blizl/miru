@@ -64,14 +64,20 @@ require_host_prereqs() {
   if [[ "$need_models" -eq 1 ]]; then
     local missing=0
     local f
-    for f in \
-      scrfd_2.5g_bnkps.onnx \
-      w600k_r50.onnx \
-      2.7_80x80_MiniFASNetV2.onnx \
-      4_0_0_80x80_MiniFASNetV1SE.onnx \
-      vit_liveness.onnx \
-      mobilevitv2_liveness.onnx \
-      ocec_m.onnx; do
+    local req_models=()
+    mapfile -t req_models < <(python3 - "$REPO_ROOT/benchmarks/selection.json" <<'PY'
+import json, pathlib, sys
+sel = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+names = [
+    sel["detector"]["model"],
+    sel["recognizer"]["model"],
+    sel["attention"]["model"],
+] + [m["name"] for m in sel["pad"]["models"]]
+for n in names:
+    print(n if n.endswith(".onnx") else f"{n}.onnx")
+PY
+)
+    for f in "${req_models[@]}"; do
       if [[ ! -f "$MODELS_HOST_DIR/$f" ]]; then
         e2e_err "Missing verified model $MODELS_HOST_DIR/$f"
         missing=1

@@ -264,7 +264,12 @@ wait_mirud_sockets() {
 
 systemctl reset-failed mirud.service >/dev/null 2>&1 || true
 systemctl enable mirud.service >/dev/null 2>&1 || true
-systemctl restart mirud.service
+if ! systemctl restart mirud.service; then
+  journalctl -u mirud.service -n 50 --no-pager >&2 || true
+  ls -laZ /var/lib/miru /var/lib/miru/models /run/systemd/notify >&2 || true
+  ausearch --input-logs -m avc,user_avc -ts "$TS_DATE" "$TS_TIME" </dev/null >&2 || true
+  fail "systemctl restart mirud.service failed in Fedora VM"
+fi
 wait_mirud_sockets || {
   journalctl -u mirud.service -n 50 --no-pager >&2 || true
   ls -laZ /var/lib/miru /var/lib/miru/models >&2 || true

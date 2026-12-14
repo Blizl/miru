@@ -231,6 +231,14 @@ optional_policy(`
 
 optional_policy(`
 	gen_require(`
+		type kernel_t;
+	')
+	# Early-boot /run/systemd/notify socket may retain kernel_t peer context on Fedora
+	allow mirud_t kernel_t:unix_dgram_socket sendto;
+')
+
+optional_policy(`
+	gen_require(`
 		type init_var_run_t;
 	')
 	allow mirud_t init_var_run_t:dir search_dir_perms;

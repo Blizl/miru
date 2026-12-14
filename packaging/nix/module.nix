@@ -161,16 +161,17 @@ in
       text = ''
         ${pkgs.coreutils}/bin/install -d -m 0755 /etc/miru /var/lib/miru /var/lib/miru/models /var/lib/miru/prefs /run/miru
         ${pkgs.coreutils}/bin/install -d -m 0700 /etc/miru/backup /var/lib/miru/templates
-        if [ -f /etc/miru/master.key ] && [ -e /dev/tpmrm0 ]; then
-          if ! ${cfg.package}/bin/miru --config ${generatedConfig} migrate-tpm-key >/dev/null 2>&1; then
-            echo "[miru] TPM 2.0 key migration skipped or failed; preserving /etc/miru/master.key" >&2
-          fi
-        elif [ ! -e /etc/miru/master.key ] && [ ! -e /var/lib/miru/master.key.tpm2 ] && [ ! -e /dev/tpmrm0 ]; then
+        if [ ! -e /etc/miru/master.key ] && [ ! -e /var/lib/miru/master.key.tpm2 ]; then
           tmp_key="$(${pkgs.coreutils}/bin/mktemp /etc/miru/master.key.tmp.XXXXXX)"
           ${pkgs.coreutils}/bin/dd if=/dev/urandom of="$tmp_key" bs=32 count=1 status=none
           ${pkgs.coreutils}/bin/chmod 0400 "$tmp_key"
           ${pkgs.coreutils}/bin/mv -n "$tmp_key" /etc/miru/master.key
           ${pkgs.coreutils}/bin/rm -f "$tmp_key"
+        fi
+        if [ -f /etc/miru/master.key ] && [ -e /dev/tpmrm0 ]; then
+          if ! ${cfg.package}/bin/miru --config ${generatedConfig} migrate-tpm-key >/dev/null 2>&1; then
+            echo "[miru] TPM 2.0 key migration skipped or failed; preserving /etc/miru/master.key" >&2
+          fi
         fi
       '';
     };

@@ -25,11 +25,6 @@ _miru_ensure_master_key() {
     fi
     return 0
   fi
-  if [[ -e /dev/tpmrm0 ]]; then
-    echo "[miru] Detected /dev/tpmrm0; mirud will seal master key into /var/lib/miru/master.key.tpm2."
-    return 0
-  fi
-
   local tmp_key
   tmp_key="$(mktemp /etc/miru/master.key.tmp.XXXXXX)"
   dd if=/dev/urandom of="$tmp_key" bs=32 count=1 status=none

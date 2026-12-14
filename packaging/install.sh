@@ -333,8 +333,6 @@ elif [[ "$IS_LIVE" -eq 1 && "$DRY_RUN" -eq 0 && -f /etc/faceunlock/master.key ]]
       log "Migrated existing template $(basename "$tf")"
     done
   fi
-elif [[ -e /dev/tpmrm0 ]]; then
-  log "Detected /dev/tpmrm0; skipping plaintext $MASTER_KEY (mirud will seal into $SEALED_KEY)"
 else
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '[dry-run] generate 32-byte CSPRNG key at %s (mode 0400)\n' "$MASTER_KEY"

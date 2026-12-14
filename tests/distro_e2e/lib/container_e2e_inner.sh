@@ -53,8 +53,15 @@ bash /src/packaging/quick-install.sh --local-dist /src/dist --skip-models --no-p
 [[ -x /usr/bin/mirud ]] || fail "Missing /usr/bin/mirud"
 [[ -x /usr/bin/miru ]] || fail "Missing /usr/bin/miru"
 [[ -f "$EXACT_PAM_SO" ]] || fail "Missing packaged PAM module at $EXACT_PAM_SO"
-[[ -f /etc/miru/master.key ]] || fail "Missing /etc/miru/master.key"
-[[ "$(stat -c '%a' /etc/miru/master.key)" == "400" ]] || fail "/etc/miru/master.key is not mode 0400"
+if [[ -f /var/lib/miru/master.key.tpm2 ]]; then
+  [[ "$(stat -c '%a' /var/lib/miru/master.key.tpm2)" == "600" ]] || fail "/var/lib/miru/master.key.tpm2 is not mode 0600"
+elif [[ -f /etc/miru/master.key ]]; then
+  [[ "$(stat -c '%a' /etc/miru/master.key)" == "400" ]] || fail "/etc/miru/master.key is not mode 0400"
+elif [[ -e /dev/tpmrm0 ]]; then
+  log "/dev/tpmrm0 detected; master key sealing deferred to mirud startup (/var/lib/miru/master.key.tpm2)."
+else
+  fail "Missing /etc/miru/master.key (and no /dev/tpmrm0 or /var/lib/miru/master.key.tpm2)"
+fi
 [[ -f /etc/miru/config.toml ]] || fail "Missing /etc/miru/config.toml"
 
 ENROLL_GUI_STATUS="not_installed"
@@ -160,6 +167,15 @@ SystemCallArchitectures="
 fi
 
 [[ "$(systemctl is-active mirud.service)" == "active" ]] || fail "mirud.service is not active"
+if [[ -f /var/lib/miru/master.key.tpm2 ]]; then
+  [[ "$(stat -c '%a' /var/lib/miru/master.key.tpm2)" == "600" ]] || fail "/var/lib/miru/master.key.tpm2 is not mode 0600"
+  log "Verified TPM 2.0 sealed master key (/var/lib/miru/master.key.tpm2 mode 0600)."
+elif [[ -f /etc/miru/master.key ]]; then
+  [[ "$(stat -c '%a' /etc/miru/master.key)" == "400" ]] || fail "/etc/miru/master.key is not mode 0400"
+  log "Verified plaintext master key (/etc/miru/master.key mode 0400)."
+else
+  fail "Neither /var/lib/miru/master.key.tpm2 nor /etc/miru/master.key exists after mirud startup"
+fi
 [[ "$(stat -c '%a' /run/miru/auth.sock)" == "666" ]] || fail "auth.sock mode is not 0666"
 [[ "$(stat -c '%a' /run/miru/ctl.sock)" == "600" ]] || fail "ctl.sock mode is not 0600"
 [[ "$(stat -c '%a' /run/miru/ui.sock)" == "666" ]] || fail "ui.sock mode is not 0666"

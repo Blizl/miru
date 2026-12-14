@@ -1,9 +1,9 @@
 # Miru Distro E2E Report: cachyos
 
 - **Status**: `PASS`
-- **Timestamp (UTC)**: `2026-12-11T09:54:37Z`
-- **Pre-run Disk**: `27G free / 464G total (95% used)`
-- **Post-run Disk**: `27G free / 464G total (95% used)`
+- **Timestamp (UTC)**: `2026-12-14T08:30:08Z`
+- **Pre-run Disk**: `24G free / 464G total (95% used)`
+- **Post-run Disk**: `24G free / 464G total (95% used)`
 - **Target PAM Service**: `sddm`
 - **Systemd Drop-in Used**: `False`
 - **Host Integrity Verified**: `True`
@@ -34,52 +34,52 @@ inner_rc=0, inner_json_ok=true
 ## Log Tail
 
 ```text
-ing rand_chacha v0.3.1
-   Compiling thiserror-impl v2.0.21
-   Compiling errno v0.3.15
+ing thiserror-impl v2.0.21
+   Compiling rand_chacha v0.3.1
    Compiling libloading v0.9.1
-   Compiling itoa v1.0.19
+   Compiling moxcms v0.8.1
+   Compiling clap_lex v1.1.2
+   Compiling log v0.4.35
+   Compiling memchr v2.8.4
    Compiling tracing-attributes v0.1.31
+   Compiling face-core v0.2.1 (/tmp/miru-src/crates/face-core)
+   Compiling byteorder-lite v0.1.0
+   Compiling strsim v0.11.1
    Compiling heck v0.5.0
    Compiling anyhow v1.0.105
-   Compiling memchr v2.8.4
-   Compiling face-core v0.1.0 (/tmp/miru-src/crates/face-core)
-   Compiling byteorder-lite v0.1.0
-   Compiling bytemuck v1.25.2
+   Compiling itoa v1.0.19
    Compiling lazy_static v1.5.1
-   Compiling clap_lex v1.1.2
    Compiling either v1.19.0
-   Compiling strsim v0.11.1
-   Compiling log v0.4.35
-   Compiling clap_builder v4.6.10
-   Compiling tracing-log v0.2.0
-   Compiling rayon v1.12.0
-   Compiling tracing v0.1.44
+   Compiling bytemuck v1.25.2
    Compiling sharded-slab v0.1.7
+   Compiling rayon v1.12.0
    Compiling clap_derive v4.6.9
-   Compiling signal-hook-registry v1.4.9
+   Compiling clap_builder v4.6.10
+   Compiling tracing v0.1.44
+   Compiling tracing-log v0.2.0
    Compiling matchers v0.2.0
    Compiling rand v0.8.8
    Compiling tokio-macros v2.7.2
-   Compiling serde_spanned v0.6.9
-   Compiling toml_datetime v0.6.11
+   Compiling signal-hook-registry v1.4.9
    Compiling ort v2.0.0-rc.15
-   Compiling image v0.25.10
-   Compiling toml_edit v0.22.27
-   Compiling sha2 v0.10.9
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
    Compiling chacha20poly1305 v0.10.1
+   Compiling sha2 v0.10.9
+   Compiling toml_edit v0.22.27
+   Compiling image v0.25.10
    Compiling socket2 v0.6.5
    Compiling mio v1.2.5
    Compiling thread_local v1.1.10
+   Compiling hex v0.4.3
    Compiling nu-ansi-term v0.50.3
    Compiling bytes v1.12.2
-   Compiling hex v0.4.3
    Compiling tracing-subscriber v0.3.23
    Compiling clap v4.6.10
    Compiling toml v0.8.23
    Compiling tokio v1.54.1
-   Compiling face-daemon v0.1.0 (/tmp/miru-src/crates/face-daemon)
-    Finished `release` profile [optimized] target(s) in 20.29s
+   Compiling face-daemon v0.2.1 (/tmp/miru-src/crates/face-daemon)
+    Finished `release` profile [optimized] target(s) in 20.56s
 [cachyos][inner] Enrolling user mirutest via miru enroll ...
 [cachyos][inner] Enrolled user 'mirutest' (5 captures kept) -> /var/lib/miru/templates/mirutest.bin
 [cachyos][inner] Testing bonafide -> PAM_SUCCESS on /etc/pam.d/sddm ...

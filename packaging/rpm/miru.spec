@@ -12,7 +12,7 @@
 %{!?_miru_enrolldir:%global _miru_enrolldir %{_miru_srcdir}/onboarding/build}
 
 Name:           miru
-Version:        0.2.0
+Version:        0.2.1
 Release:        1
 Summary:        Offline RGB face unlock for Linux with 4-model Apache-2.0 anti-spoofing, eyes-open attention gate, and TPM 2.0 sealing
 License:        MIT
@@ -119,7 +119,7 @@ if [ ! -e /etc/miru/master.key ] && [ ! -e /var/lib/miru/master.key.tpm2 ]; then
   if [ -f /etc/faceunlock/master.key ]; then
     install -D -m 0400 /etc/faceunlock/master.key /etc/miru/master.key
     chown root:root /etc/miru/master.key
-  elif [ ! -e /dev/tpmrm0 ]; then
+  else
     tmp_key="$(mktemp /etc/miru/master.key.tmp.XXXXXX)"
     dd if=/dev/urandom of="$tmp_key" bs=32 count=1 status=none
     chmod 0400 "$tmp_key"

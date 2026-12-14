@@ -468,7 +468,7 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
     for tok in (
         "x86_64-linux",
         "aarch64-linux",
-        'version = "0.2.0"',
+        'version = "0.2.1"',
         AARCH64_WHEEL_SHA,
         "manylinux_2_28_aarch64.whl",
         "{ pkgs, lib, ... }:",
@@ -540,7 +540,7 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
 def test_distro_packaging_defs(repo_root: pathlib.Path) -> None:
     print("\n=== [6/8] Distro Packaging Definitions (Arch, DEB, RPM) ===")
     spec = (repo_root / "packaging" / "rpm" / "miru.spec").read_text(encoding="utf-8")
-    assert "Version:        0.2.0" in spec or re.search(r"^Version:\s*0\.2\.0\b", spec, re.MULTILINE), spec
+    assert "Version:        0.2.1" in spec or re.search(r"^Version:\s*0\.2\.1\b", spec, re.MULTILINE), spec
     assert re.search(r"^ExclusiveArch:\s*.*\bx86_64\b.*\baarch64\b", spec, re.MULTILINE), spec
     assert re.search(r"^Requires:\s*tpm2-tss\b", spec, re.MULTILINE), spec
     assert "/dev/tpmrm0" in spec and "migrate-tpm-key" in spec, "miru.spec missing TPM 2.0 installer logic"
@@ -557,7 +557,7 @@ def test_distro_packaging_defs(repo_root: pathlib.Path) -> None:
     assert "Class-2" not in deb_ctrl and "4-model ViT-Base" not in deb_ctrl, "deb/control contains stale description"
 
     pkgbuild = (repo_root / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
-    assert "pkgver=0.2.0" in pkgbuild, pkgbuild
+    assert "pkgver=0.2.1" in pkgbuild, pkgbuild
     assert "x86_64" in pkgbuild and "aarch64" in pkgbuild
     assert "'tpm2-tss'" in pkgbuild, pkgbuild
     assert "Class-2" not in pkgbuild and "4-model ViT-Base" not in pkgbuild, "PKGBUILD contains stale description"
