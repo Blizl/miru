@@ -885,7 +885,7 @@
               <th>Attack Type (Held-Out <code>test_m</code>)</th>
               <th class="hi">Miru (2D RGB Webcam)<span class="sub">4-Model Apache-2.0 @ 1.52</span></th>
               <th>IR Camera Reference<span class="sub">Windows Hello · IR Linux</span></th>
-              <th>Single RGB CNN<span class="sub">MiniFASNetV2 alone</span></th>
+              <th>RGB CNN Fallback<span class="sub">MiniFASNetV2 (Gaze · 2× in omaFace/Omafaze)</span></th>
               <th>RGB Still Heuristics<span class="sub">Glance <code>LIGHT</code> mode</span></th>
             </tr>
           </thead>
@@ -929,7 +929,8 @@
         </table>
         <div class="table-caption">
           <strong>Miru 4-Model Apache-2.0 Ensemble (<code>logit</code> space @ 1.52):</strong>
-          <code>Molkaatb/Liveness_Vit</code> (INT8, 0.78) · <code>nguyenkhoa/vit_Liveness_detection_v1.0</code> (0.08) · <code>MiniFASNetV2</code> (0.06) · <code>MiniFASNetV1SE</code> (0.08). Lower spoof rate is safer; IR hardware remains stronger than any 2D RGB model.
+          <code>Molkaatb/Liveness_Vit</code> (INT8, 0.78) · <code>nguyenkhoa/vit_Liveness_detection_v1.0</code> (0.08) · <code>MiniFASNetV2</code> (0.06) · <code>MiniFASNetV1SE</code> (0.08).
+          When no IR camera is present, <strong>Gaze</strong> uses <code>MiniFASNetV2</code> and <strong>omaFace / Omafaze</strong> fall back to <code>2× MiniFASNet</code> (<code>MiniFASNetV2+V1SE</code>: 21.2% mask, 1.3% print, 1.2% screen photo, 19.2% eval, 33.1% video replay). Lower spoof rate is safer; IR hardware remains stronger than any 2D RGB model.
         </div>
       </div>
 
@@ -946,7 +947,7 @@
             <div class="track"><div class="fill f-miru" style="width:6.76%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-head"><span>Single CNN on RGB (MiniFASNetV2 alone)</span><span>30.51%</span></div>
+            <div class="bar-head"><span>RGB CNN Fallback — MiniFASNetV2 (Gaze RGB · 33.1% 2× in omaFace/Omafaze)</span><span>30.51%</span></div>
             <div class="track"><div class="fill f-other" style="width:30.51%"></div></div>
           </div>
           <div class="bar-row">
