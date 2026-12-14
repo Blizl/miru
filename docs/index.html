@@ -854,35 +854,35 @@
 
     <section id="proof">
       <div class="sec-center">
-        <div class="kicker">Spoof-rate benchmarks</div>
-        <h2>RGB spoof rates on held-out benchmarks</h2>
-        <p class="sec-sub">Calibrated strictly on validation splits (<code>val_m</code>, zero test leakage) and evaluated on subject-disjoint held-out test splits (<code>test_m</code>: 1,139 CelebA-Spoof + 3,766 LCC-FASD) using standard RGB webcams.</p>
+        <div class="kicker">Benchmarks</div>
+        <h2>How Miru holds up against spoofs</h2>
+        <p class="sec-sub">Tested on held-out RGB photo, mask, and video-replay datasets (1,139 CelebA-Spoof + 3,766 LCC-FASD images) against IR hardware and common RGB Linux fallbacks. Lower spoof rate is safer.</p>
       </div>
 
       <div class="stats-row">
         <div class="stat">
           <div class="stat-val"><span>6.76%</span> max</div>
-          <div class="stat-lbl">RGB spoof acceptance (all 5 attacks)</div>
-          <div class="stat-note">Masks 0.85% · prints 1.72% · screens 2.08% · video 6.76%</div>
-        </div>
-        <div class="stat">
-          <div class="stat-val"><span>14.6%</span></div>
-          <div class="stat-lbl">Live 2-frame clip BPCER (LCC)</div>
-          <div class="stat-note">Single-frame: 16.5% LCC · 20.7% CelebA (stricter than IR)</div>
+          <div class="stat-lbl">Worst-case RGB spoof rate</div>
+          <div class="stat-note">Masks 0.85% · prints 1.72% · video 6.76%</div>
         </div>
         <div class="stat">
           <div class="stat-val">1 in <span>100k+</span></div>
-          <div class="stat-lbl">Wrong-person limit (pooled FAR)</div>
-          <div class="stat-note"><code>w600k_r50</code> @ τ = 0.45 · 3/1.5M FA · 2.70% mean FRR</div>
+          <div class="stat-lbl">Wrong-person rate (FAR)</div>
+          <div class="stat-note">3 false accepts in 1.5M tests · 2.7% miss rate</div>
         </div>
         <div class="stat">
-          <div class="stat-val"><span>136.8</span> ms</div>
-          <div class="stat-lbl">4-model PAD parallel p50</div>
-          <div class="stat-note">100% CPU · 241.96 ms pre-warmed 3-frame verify</div>
+          <div class="stat-val"><span>~0.24</span> s</div>
+          <div class="stat-lbl">Pre-warmed unlock speed</div>
+          <div class="stat-note">~1–2 s cold camera open · CPU only, 0% idle</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val"><span>~15%</span></div>
+          <div class="stat-lbl">Real-face retry rate</div>
+          <div class="stat-note">Stricter than IR, especially off-angle or dim</div>
         </div>
       </div>
 
-      <div class="table-card" style="margin-bottom: 24px;">
+      <div class="table-card" style="margin-bottom: 20px;">
         <table class="table-compact">
           <thead>
             <tr>
@@ -932,81 +932,32 @@
           </tbody>
         </table>
         <div class="table-caption">
-          <strong>Miru 4-Model Apache-2.0 Ensemble (<code>logit</code> space @ 1.52):</strong>
-          <code>Molkaatb/Liveness_Vit</code> (INT8, 0.78) · <code>nguyenkhoa/vit_Liveness_detection_v1.0</code> (0.08) · <code>MiniFASNetV2</code> (0.06) · <code>MiniFASNetV1SE</code> (0.08).
-          When no IR camera is present, <strong>Gaze</strong> uses <code>MiniFASNetV2</code> and <strong>omaFace / Omafaze</strong> fall back to <code>2× MiniFASNet</code> (<code>MiniFASNetV2+V1SE</code>: 21.2% mask, 1.3% print, 1.2% screen photo, 19.2% eval, 33.1% video replay). Lower spoof rate is safer; IR hardware remains stronger than any 2D RGB model.
+          When no IR camera is present, <strong>Gaze</strong> uses <code>MiniFASNetV2</code> and <strong>omaFace / Omafaze</strong> fall back to <code>2× MiniFASNet</code> (<code>MiniFASNetV2+V1SE</code>: 21.2% mask, 1.3% print, 1.2% screen photo, 19.2% eval, 33.1% video replay).
         </div>
       </div>
 
-      <div class="bars-grid">
+      <div class="two-col-grid" style="margin-bottom: 0;">
         <div class="card">
-          <h3>Video Replay Spoof Acceptance (APCER)</h3>
-          <p style="font-size:0.84rem; color:var(--muted);">Hardware IR reference vs. RGB approaches on held-out LCC-FASD <code>screen_replay</code> · lower is safer</p>
-          <div class="bar-row">
-            <div class="bar-head"><span>NIR / IR Camera (Windows Hello · Howdy/omaFace w/ IR)</span><span>~0%–&lt;1%</span></div>
-            <div class="track"><div class="fill f-miru" style="width:1%"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-head"><strong>Miru on 2D RGB (4-Model Apache-2.0 @ 1.52)</strong><strong>6.76%</strong></div>
-            <div class="track"><div class="fill f-miru" style="width:6.76%"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-head"><span>RGB CNN Fallback — MiniFASNetV2 (Gaze RGB · 33.1% 2× in omaFace/Omafaze)</span><span>30.51%</span></div>
-            <div class="track"><div class="fill f-other" style="width:30.51%"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-head"><span>Still heuristics on RGB (Glance <code>LIGHT</code>)</span><span>98.15%</span></div>
-            <div class="track"><div class="fill f-bad" style="width:98.15%"></div></div>
-          </div>
-          <p style="font-size:0.78rem; color:var(--muted); margin-top:10px; line-height:1.5;">
-            <strong>IR reality check:</strong> LCD/OLED phone and tablet screens emit virtually zero near-infrared light, so dedicated IR cameras naturally reject screen replays at ~0%–&lt;1% with far lower false rejections (~1–5% BPCER) than any 2D RGB software model.
-          </p>
+          <h3>Where IR cameras still win</h3>
+          <p>Phone and tablet screens emit almost no near-infrared light, so dedicated IR cameras (Windows Hello, Howdy/omaFace/Gaze with IR) block screen replays at <strong>~0%–&lt;1%</strong> with far fewer false rejections (~1–5%).</p>
+          <p style="margin-top:10px;">If your laptop already has an IR camera, an IR-native unlocker is still faster and safer. Miru is built for standard 2D RGB webcams.</p>
         </div>
-
         <div class="card">
-          <h3>CPU Latency &amp; False-Reject Tradeoffs</h3>
-          <p style="font-size:0.84rem; color:var(--muted);">ORT CPU on Intel Core Ultra X7 358H (<code>allow_spinning = false</code>) · zero GPU required</p>
-          <ul class="metric-list">
-            <li><span>4-model PAD (parallel p50 / p95)</span><strong>136.80 ms / 138.21 ms</strong></li>
-            <li><span>4-model PAD (sequential p50 / p95)</span><strong>177.56 ms / 180.57 ms</strong></li>
-            <li><span>Pre-warmed 3-frame verify</span><strong>241.96 ms (1–2 s cold open)</strong></li>
-            <li><span>Eyes-open gate (<code>ocec_m</code>, 2 eyes)</span><strong>0.773 ms p50</strong></li>
-            <li><span>Molkaatb INT8 model size &amp; p50</span><strong>82.94 MB · 53.31 ms</strong></li>
-            <li><span>Single-frame BPCER (CelebA / LCC-FASD)</span><strong>20.70% / 16.45%</strong></li>
-            <li><span>Live 2-frame clip BPCER (LCC test clips)</span><strong>14.63% (0.36% eval · 6.33% replay)</strong></li>
-          </ul>
+          <h3>What to expect on RGB today</h3>
+          <p>Keeping 2D RGB video spoofs under 7% requires a stricter check, so Miru rejects real faces more often than IR (~14.6% clip retry rate)—especially at steep laptop lid angles or in dim rooms.</p>
+          <p style="margin-top:10px;">Instead of locking you out, Miru keeps scanning smoothly until two frames pass, and falls back to your password anytime.</p>
         </div>
       </div>
 
-      <div class="opt-block" style="margin-top: 20px;">
-        <div class="opt-head">
-          <h3>Real-world tradeoffs: false rejections, camera angle &amp; lighting</h3>
-          <span>Identity <code>w600k_r50</code> @ τ = 0.45: 0/500k FA (LFW), 2/500k (AgeDB-30), 1/500k (CFP-FP) · 2.70% mean FRR</span>
+      <details class="tech-drawer">
+        <summary>For engineers: raw latency, single-frame BPCER, PAD weights &amp; Framework 13 smoke test</summary>
+        <div class="drawer-grid">
+          <div class="drawer-chip"><strong>4-Model Apache-2.0 PAD (@ 1.52)</strong><code>0.06</code> MiniFASNetV2 (1.37 ms) + <code>0.08</code> MiniFASNetV1SE (1.39 ms) + <code>0.08</code> <code>vit_liveness</code> (86.26 ms) + <code>0.78</code> <code>Molkaatb/Liveness_Vit</code> INT8 (82.94 MB, 53.31 ms).</div>
+          <div class="drawer-chip"><strong>CPU Latency (Core Ultra X7 358H)</strong><code>136.80 ms</code> parallel PAD p50 (<code>138.21 ms</code> p95), <code>177.56 ms</code> sequential p50, <code>241.96 ms</code> pre-warmed 3-frame verify, <code>0.773 ms</code> <code>ocec_m</code> 2-eye.</div>
+          <div class="drawer-chip"><strong>False-Reject &amp; Identity Details</strong>Single-frame BPCER: <code>20.70%</code> CelebA / <code>16.45%</code> LCC-FASD (<code>14.63%</code> live 2-frame clip). Identity <code>w600k_r50</code> @ τ = 0.45: 0/500k LFW, 2/500k AgeDB-30, 1/500k CFP-FP, <code>2.70%</code> mean FRR.</div>
+          <div class="drawer-chip"><strong>Hardware Smoke (<code>32ac:001c</code>)</strong>Framework Laptop 13 (<code>uvcvideo</code>, native 1080p MJPG auto-selected): <code>162.42 ms</code> open, <code>32.10 ms</code> capture p50, <code>0%</code> idle CPU. Full logs in <code>benchmarks/SELECTION.md</code>.</div>
         </div>
-        <p style="font-size:0.9rem; color:var(--body); line-height:1.6;">
-          Keeping 2D RGB video-replay spoofing below 7% requires a stricter operating point than IR cameras, which raises single-frame false rejections (<strong>20.70%</strong> on CelebA-Spoof and <strong>16.45%</strong> on LCC-FASD, especially at steep laptop lid angles or in dim lighting). During live unlock, <code>pipeline.rs</code> scans continuously without fast-fail lockouts until 2 consecutive frames clear—bringing attempt-level LCC-FASD clip BPCER to <strong>14.63%</strong> while keeping <code>eval_spoof = 0.36%</code> and <code>screen_replay = 6.33%</code>. Auto-selecting native 1080p MJPG gives the 224×224 ViT models clean downscaled crops on modern webcams.
-        </p>
-        <div class="model-chips">
-          <div class="model-chip"><strong>Molkaatb/Liveness_Vit</strong> · Apache-2.0 · INT8 · 53.31 ms</div>
-          <div class="model-chip"><strong>nguyenkhoa/vit_Liveness_detection_v1.0</strong> · Apache-2.0 · 86.26 ms</div>
-          <div class="model-chip"><strong>MiniFASNetV2</strong> · Apache-2.0 · 1.37 ms</div>
-          <div class="model-chip"><strong>MiniFASNetV1SE</strong> · Apache-2.0 · 1.39 ms</div>
-        </div>
-      </div>
-
-      <div class="live-bench-strip">
-        <div>
-          <strong>Live Hardware Smoke (Framework Laptop 13 <code>32ac:001c</code>):</strong> 7-model pipeline verified end-to-end on physical <code>uvcvideo</code> webcams with zero device contention.
-        </div>
-        <div class="live-bench-meta">
-          <span class="bench-chip">162.42 ms camera open</span>
-          <span class="bench-chip">32.10 ms capture p50</span>
-          <span class="bench-chip">136.80 ms PAD p50</span>
-          <span class="bench-chip">241.96 ms 3-frame verify</span>
-          <span class="bench-chip">0.773 ms OCEC-M 2-eye</span>
-          <span class="bench-chip">0% idle CPU</span>
-        </div>
-      </div>
+      </details>
     </section>
 
     <section id="android-class">
