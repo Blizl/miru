@@ -510,7 +510,8 @@ if [[ "$IS_LIVE" -eq 1 ]]; then
   fi
   if [[ -d /run/systemd/system ]]; then
     run_cmd systemctl daemon-reload
-    run_cmd systemctl enable --now mirud.service
+    run_cmd systemctl enable mirud.service
+    run_cmd systemctl restart mirud.service
   else
     warn "systemd not running (/run/systemd/system absent); skipping systemctl enable/start."
   fi
