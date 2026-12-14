@@ -74,7 +74,7 @@ Calibrated strictly on `val_m` (`811` CelebA-Spoof + `1,830` LCC-FASD) and evalu
 |---|---|---|---|
 | **Google Pixel 8** *(Android Class 3 Strong)* | 2D RGB front camera + Tensor G3 + Titan M2 | `< 7%` SAR across all PAI species · `<= 1/50,000` FAR · 72h fallback | Android Keystore `CryptoObject` / banking / passkeys via TEE + Titan M2 |
 | **Samsung Galaxy (S / Z Series)** | 2D RGB Face *(Class 2 Weak)* · 3D Sonic Ultrasonic Fingerprint *(Class 3 Strong)* | Face: `< 20%` SAR (24h, lockscreen-only) · Ultrasonic: `<= 7%` SAR (72h, Keystore) | Knox / TEE; 2D RGB face excluded from banking & Keystore |
-| **Windows Hello (Standard / ESS)** | Mandatory NIR/IR camera (or ESS match-on-chip fingerprint) | `< 0.001%` (`1/100,000`) FAR · `< 10%` FRR · NIR hardware PAD | TPM 2.0 + VBS isolated pipeline (ESS); proprietary Windows-only stack |
+| **Windows Hello (Standard / ESS)** | Dedicated NIR/IR camera (or ESS match-on-chip fingerprint) | `< 0.001%` (`1/100,000`) FAR · `< 10%` FRR · **`~0%–<1%` screen/photo replay** (active NIR hardware PAD) | TPM 2.0 + VBS isolated pipeline (ESS, stronger than Linux userspace); proprietary Windows-only stack |
 | **Miru on Linux / Framework** | Standard 2D RGB webcam (extensible IR-ready) + TPM 2.0 (`/dev/tpmrm0`) | **`0.36%–6.76%` (`< 7%`)** RGB spoof rate · **`<= 1/100,000` pooled FAR** (`1/500k` empirical) · `2.70%` mean FRR | TPM 2.0 ECC P-256 SRK sealed master key (`/var/lib/miru/master.key.tpm2`) + open-source offline Linux PAM across 8 distros *(userspace capture; not TEE-isolated)* |
 
 ---

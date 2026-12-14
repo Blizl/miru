@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Miru (見る) — Face Unlock for Linux That Photos &amp; Videos Can't Fool</title>
-  <meta name="description" content="Fast, offline RGB face unlock for Linux achieving &lt;7% spoof acceptance across photos, masks, and video replays. Built in Rust with a 4-model Apache-2.0 anti-spoofing ensemble, TPM 2.0 master-key sealing, eyes-open attention gate, and verified E2E support across 8 Linux distros." />
+  <title>Miru (見る) — Offline RGB Face Unlock for Linux</title>
+  <meta name="description" content="Offline RGB face unlock for Linux achieving &lt;7% offline spoof acceptance across photos, masks, and video replays on standard webcams (with honest IR and BPCER tradeoffs). Built in Rust with 4 Apache-2.0 anti-spoofing models, TPM 2.0 master-key sealing, and an eyes-open attention gate." />
   <meta name="theme-color" content="#FBFBFD" />
   <script>
     (function () {
@@ -698,10 +698,10 @@
 
   <main class="container">
     <header class="hero">
-      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · 8-model ONNX · TPM 2.0 sealed · &lt;7% RGB spoof rate</div>
-      <h1>Look at your laptop.<br/>You’re in.</h1>
+      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · 7-model ONNX · TPM 2.0 sealed · 0.36%–6.76% RGB spoof rate</div>
+      <h1>Offline face unlock for<br/>standard RGB webcams.</h1>
       <p class="hero-sub">
-        Fast, private face unlock for Linux that works on ordinary RGB webcams—with &lt;7% spoof acceptance across photos, masks, and video replays, TPM 2.0 master-key sealing, and a 1-line multi-distro installer.
+        Built for Linux laptops without an IR camera—combining 4 Apache-2.0 anti-spoofing models (&lt;7% offline spoof rate), TPM 2.0 master-key sealing, and an eyes-open check. Hardware IR cameras are still stronger; Miru tries to make 2D RGB as safe and honest as possible.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#install">Install Miru</a>
@@ -718,7 +718,7 @@
             </div>
           </div>
           <div>
-            <div class="ring-status">124.8 ms PAD · 233 ms verify</div>
+            <div class="ring-status">136.8 ms PAD · 242 ms verify</div>
             <div class="ring-sub">Pre-warmed 3-frame CPU decision · Camera off immediately</div>
           </div>
         </div>
@@ -727,26 +727,26 @@
           <div class="proof-pill ok">
             <div>
               <div class="proof-pill-title">You looking at your screen, eyes open</div>
-              <div class="proof-pill-sub">Blink-tolerant 2-frame quorum + 0.8 ms <code>ocec_m</code> attention gate</div>
+              <div class="proof-pill-sub">Blink-tolerant 2-frame quorum + 0.77 ms <code>ocec_m</code> attention gate</div>
             </div>
             <span class="pill-tag">Unlocked</span>
           </div>
           <div class="proof-pill block">
             <div>
-              <div class="proof-pill-title">A high-res photo, 3D mask, or phone video</div>
-              <div class="proof-pill-sub">Blocked by 4-model Apache-2.0 anti-spoofing (0.36%–6.76% spoof rate)</div>
+              <div class="proof-pill-title">A printed photo, 3D mask, or phone video</div>
+              <div class="proof-pill-sub">Filtered by 4-model Apache-2.0 RGB PAD (0.36%–6.76% offline spoof rate; IR cameras stay &lt;1%)</div>
             </div>
-            <span class="pill-tag">Blocked</span>
+            <span class="pill-tag">Filtered (&lt;7%)</span>
           </div>
           <div class="proof-pill block">
             <div>
               <div class="proof-pill-title">Eyes closed or looking away</div>
-              <div class="proof-pill-sub">Waits gently without strike penalties—never unlocks while asleep</div>
+              <div class="proof-pill-sub">Keeps scanning without lockout strikes—won’t unlock while asleep</div>
             </div>
             <span class="pill-tag">Held</span>
           </div>
           <p class="proof-foot">
-            <strong>Verified on Framework Laptop 13 (<code>32ac:001c</code>) &amp; Logitech C922 (<code>046d:085c</code>):</strong> TPM 2.0 master-key sealing (<code>/dev/tpmrm0</code>), USB sysfs camera pinning, and &lt;7% RGB spoof acceptance across all 5 ISO 30107-3 benchmark categories.
+            <strong>Tested on Framework Laptop 13 (<code>32ac:001c</code>) &amp; Logitech C922 (<code>046d:085c</code>):</strong> TPM 2.0 master-key sealing (<code>/dev/tpmrm0</code>), USB sysfs camera pinning, and &lt;7% offline RGB spoof acceptance—with higher single-frame BPCER (16.5%–20.7%) and no TEE hardware isolation.
           </p>
         </div>
       </div>
@@ -754,32 +754,32 @@
 
     <section id="how">
       <div class="sec-center">
-        <div class="kicker">Simple on the outside</div>
-        <h2>Effortless unlock. Quietly obsessive safety.</h2>
-        <p class="sec-sub">Open your lid and Miru wakes up with your camera—ready right after a reboot, with blink-tolerant eyes-open checking and zero blinding screen flashes.</p>
+        <div class="kicker">How it works</div>
+        <h2>Made for 2D RGB webcams—with clear tradeoffs.</h2>
+        <p class="sec-sub">If your laptop already has an IR camera, IR-native unlockers remain faster and harder to spoof. Miru is designed for standard RGB webcams where software anti-spoofing has to work much harder.</p>
       </div>
 
       <div class="steps-grid">
         <div class="card">
           <div class="step-num">1</div>
-          <h3>Finds your real camera</h3>
-          <p>Miru pins your physical webcam by USB vendor/product/serial—so virtual cameras can never feed recorded video into your lock screen.</p>
+          <h3>Pins your physical camera</h3>
+          <p>Miru binds to your webcam by USB vendor/product/serial—rejecting virtual cameras like <code>v4l2loopback</code> and requesting native 1080p MJPG when supported.</p>
         </div>
         <div class="card">
           <div class="step-num">2</div>
-          <h3>Knows it’s you &amp; awake</h3>
-          <p>Matches your encrypted multi-angle ArcFace template (≤1 in 50,000 wrong-person rate) while verifying you’re facing the screen with eyes open.</p>
+          <h3>Checks identity &amp; eyes open</h3>
+          <p>Matches your TPM-protected ArcFace template (≤1 in 100,000 pooled FAR at τ = 0.45) while checking frontal head pose and open eyes.</p>
         </div>
         <div class="card">
           <div class="step-num">3</div>
-          <h3>Knows you’re really there</h3>
-          <p>Four Apache-2.0 anti-spoofing models inspect skin texture, screen moiré, and replay artifacts in parallel—auto-selecting native 1080p capture when supported, with extensible IR camera support when IR hardware is attached.</p>
+          <h3>Runs 4 RGB anti-spoofing models</h3>
+          <p>Four Apache-2.0 models inspect skin texture, moiré, and replay artifacts in parallel on both confirmed frames—with modality hooks ready for future IR support (not yet benchmarked on IR hardware).</p>
         </div>
       </div>
 
       <div class="opt-block">
         <div class="opt-head">
-          <h3>Adaptive Verification Engine — Full 4-Model Safety, Zero Idle Drain</h3>
+          <h3>Verification pipeline &amp; runtime behavior</h3>
           <span>4-model Apache-2.0 RGB PAD + TPM 2.0 · 136.80 ms parallel PAD p50 · 241.96 ms pre-warmed 3-frame verify</span>
         </div>
         <div class="opt-grid">
@@ -816,7 +816,7 @@
     <section id="proof">
       <div class="sec-center">
         <div class="kicker">Spoof-rate benchmarks</div>
-        <h2>Under 7% spoof acceptance across every category</h2>
+        <h2>RGB spoof rates on held-out benchmarks</h2>
         <p class="sec-sub">Calibrated strictly on validation splits (<code>val_m</code>, zero test leakage) and evaluated on subject-disjoint held-out test splits (<code>test_m</code>: 1,139 CelebA-Spoof + 3,766 LCC-FASD) using standard RGB webcams.</p>
       </div>
 
@@ -901,23 +901,30 @@
       <div class="bars-grid">
         <div class="card">
           <h3>Video Replay Spoof Acceptance (APCER)</h3>
-          <p style="font-size:0.84rem; color:var(--muted);">LCC-FASD <code>screen_replay</code> on held-out <code>test_m</code> · lower is safer</p>
+          <p style="font-size:0.84rem; color:var(--muted);">Hardware IR reference vs. RGB on held-out LCC-FASD <code>screen_replay</code> · lower is safer</p>
           <div class="bar-row">
-            <div class="bar-head"><strong>Miru After (4-Model Apache-2.0 @ 1.52)</strong><strong>6.76%</strong></div>
+            <div class="bar-head"><span>NIR / IR Camera (Windows Hello · Howdy/omaFace w/ IR)</span><span>~0%–&lt;1%</span></div>
+            <div class="track"><div class="fill f-miru" style="width:1%"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-head"><strong>Miru RGB After (4-Model Apache-2.0 @ 1.52)</strong><strong>6.76%</strong></div>
             <div class="track"><div class="fill f-miru" style="width:6.76%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-head"><span>Miru Before (Legacy 4-Model @ 3.5)</span><span>20.41%</span></div>
+            <div class="bar-head"><span>Miru RGB Before (Legacy 4-Model @ 3.5)</span><span>20.41%</span></div>
             <div class="track"><div class="fill f-other" style="width:20.41%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-head"><span>Single CNN (MiniFASNetV2 alone)</span><span>30.51%</span></div>
+            <div class="bar-head"><span>Single CNN on RGB (MiniFASNetV2 alone)</span><span>30.51%</span></div>
             <div class="track"><div class="fill f-other" style="width:30.51%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-head"><span>Glance (still heuristics)</span><span>98.15%</span></div>
+            <div class="bar-head"><span>Glance on RGB (still heuristics)</span><span>98.15%</span></div>
             <div class="track"><div class="fill f-bad" style="width:98.15%"></div></div>
           </div>
+          <p style="font-size:0.78rem; color:var(--muted); margin-top:10px; line-height:1.5;">
+            <strong>IR reality check:</strong> LCD/OLED phone and tablet screens emit virtually zero near-infrared light, so dedicated IR cameras naturally reject screen replays at ~0%–&lt;1% with far lower false rejections (~1–5% BPCER) than any 2D RGB software model.
+          </p>
         </div>
 
         <div class="card">
@@ -970,7 +977,7 @@
       <div class="sec-center">
         <div class="kicker">Android CDD security classes</div>
         <h2>Google Pixel 8 vs Samsung Galaxy vs Miru</h2>
-        <p class="sec-sub">Google’s Android Compatibility Definition Document (CDD) defines strict biometric tiers. Here is how Pixel 8 and Samsung Galaxy devices map to Class 3 and Class 2—and how Miru achieves Pixel 8’s &lt;7% RGB spoof target on Linux webcams.</p>
+        <p class="sec-sub">Google’s Android Compatibility Definition Document (CDD) defines strict biometric tiers. Pixel 8 and Samsung Galaxy devices enforce these inside hardware-isolated enclaves; Miru only targets the offline &lt;7% SAR and ≤1/50k FAR accuracy thresholds in Linux userspace, not Class 3 certification.</p>
       </div>
 
       <div class="two-col-grid">
@@ -1026,7 +1033,7 @@
               <td><strong>Security Tier</strong></td>
               <td><span class="yes">Class 3 (Strong)</span><span class="sub">First 2D RGB phone face unlock at Class 3</span></td>
               <td><span class="mid">Face: Class 2 (Weak)</span><span class="sub"><span class="yes">Ultrasonic Fingerprint: Class 3 (Strong)</span></span></td>
-              <td class="hi"><span class="yes">&lt;7% RGB PAD + ≤1/50k FAR</span><span class="sub">Hits Class 3 accuracy/SAR metrics in Linux userspace</span></td>
+              <td class="hi"><span class="mid">Uncertified (userspace)</span><span class="sub">Matches offline &lt;7% SAR &amp; ≤1/50k FAR bars only; not TEE-isolated</span></td>
             </tr>
             <tr>
               <td><strong>Spoof Acceptance Rate (SAR)</strong></td>
@@ -1059,9 +1066,9 @@
 
     <section id="windows-hello">
       <div class="sec-center">
-        <div class="kicker">Windows Hello alternative</div>
-        <h2>Bring biometric unlock to Linux—without proprietary IR hardware</h2>
-        <p class="sec-sub">Compare Miru against Windows Hello Standard and Windows Hello Enhanced Sign-in Security (ESS) across sensor requirements, anti-spoofing accuracy, hardware key sealing, and OS support.</p>
+        <div class="kicker">Windows Hello comparison</div>
+        <h2>RGB software vs. Windows Hello IR hardware</h2>
+        <p class="sec-sub">Windows Hello uses dedicated near-IR sensors (and VBS isolation on ESS devices), which beats 2D RGB in both spoof resistance and false-reject rate. Miru is an offline open-source Linux alternative for machines that only have a standard RGB webcam.</p>
       </div>
 
       <div class="table-card">
@@ -1069,7 +1076,7 @@
           <thead>
             <tr>
               <th>Capability</th>
-              <th class="hi">Miru (Linux)</th>
+              <th class="hi">Miru (Linux, RGB-only today)</th>
               <th>Windows Hello (Standard)</th>
               <th>Windows Hello ESS<span class="sub">Enhanced Sign-in Security</span></th>
             </tr>
@@ -1077,33 +1084,33 @@
           <tbody>
             <tr>
               <td><strong>Camera / Sensor Hardware</strong></td>
-              <td class="hi"><span class="yes">Standard RGB webcam</span><span class="sub">Framework, MacBooks, USB UVC cams; extensible IR ready</span></td>
-              <td><span class="no">Mandatory NIR / IR camera</span><span class="sub">Standard RGB webcams unsupported</span></td>
-              <td><span class="no">Dedicated NIR / IR + ESS silicon</span><span class="sub">Or match-on-chip fingerprint sensor</span></td>
+              <td class="hi"><span class="yes">Standard 2D RGB webcam</span><span class="sub">Works on Framework, MacBooks, USB cams; IR support planned (untested)</span></td>
+              <td><span class="yes">Dedicated NIR / IR camera</span><span class="sub">Stronger physics against screens; requires IR hardware</span></td>
+              <td><span class="yes">Dedicated NIR / IR + ESS silicon</span><span class="sub">Or match-on-chip fingerprint sensor</span></td>
             </tr>
             <tr>
               <td><strong>Identity Accuracy (FAR / FRR)</strong></td>
-              <td class="hi"><strong>≤ 1 in 100,000 pooled FAR</strong><span class="sub">1 in 500k empirical · 2.70% mean FRR (<code>w600k_r50</code> @ τ = 0.45)</span></td>
+              <td class="hi"><strong>≤ 1 in 100,000 pooled FAR</strong><span class="sub">1 in 500k empirical · 2.70% identity FRR (<code>w600k_r50</code> @ τ = 0.45)</span></td>
               <td><strong>&lt; 0.001% (1 in 100,000) FAR</strong><span class="sub">&lt; 10% FRR target</span></td>
               <td><strong>&lt; 0.001% (1 in 100,000) FAR</strong><span class="sub">&lt; 10% FRR target</span></td>
             </tr>
             <tr>
               <td><strong>Anti-Spoofing &amp; Liveness</strong></td>
-              <td class="hi"><strong>&lt; 7% RGB spoof rate (6.76% max)</strong><span class="sub">4-model Apache-2.0 PAD + <code>ocec_m</code> eyes-open + opt-in screen-flash</span></td>
-              <td><strong>NIR hardware PAD</strong><span class="sub">Active IR illumination &amp; depth/albedo cues</span></td>
-              <td><strong>NIR hardware PAD + VBS</strong><span class="sub">Hardware-isolated biometric stack</span></td>
+              <td class="hi"><strong>0.36%–6.76% offline RGB spoof rate</strong><span class="sub">4-model Apache-2.0 PAD + <code>ocec_m</code>; higher live BPCER (16.5%–20.7% still) at steep angles/dim light</span></td>
+              <td><span class="yes">~0%–&lt;1% screen/photo replay</span><span class="sub">Active NIR illumination rejects OLED/LCD screens natively with low FRR</span></td>
+              <td><span class="yes">~0%–&lt;1% screen/photo + VBS</span><span class="sub">Hardware-isolated biometric stack — stronger than Miru</span></td>
             </tr>
             <tr>
               <td><strong>Key Storage &amp; Isolation</strong></td>
-              <td class="hi"><strong>TPM 2.0 sealed master key</strong><span class="sub"><code>/dev/tpmrm0</code> ECC P-256 SRK + ChaCha20-Poly1305 + USB sysfs pin (userspace capture)</span></td>
+              <td class="hi"><strong>TPM 2.0 sealed master key</strong><span class="sub"><code>/dev/tpmrm0</code> ECC P-256 SRK + ChaCha20-Poly1305 (userspace capture; no VBS/TEE)</span></td>
               <td><strong>TPM 2.0 backed</strong><span class="sub">OS-managed biometric templates</span></td>
-              <td><strong>VBS + TPM 2.0 isolated pipeline</strong><span class="sub">Memory/DMA-isolated sensor &amp; matcher</span></td>
+              <td><span class="yes">VBS + TPM 2.0 isolated pipeline</span><span class="sub">Memory/DMA-isolated sensor &amp; matcher</span></td>
             </tr>
             <tr>
               <td><strong>OS &amp; Licensing</strong></td>
               <td class="hi"><span class="yes">Open-source (MIT / Apache-2.0)</span><span class="sub">100% offline Linux PAM across Arch/Omarchy, Ubuntu, Debian, Mint, Pop!_OS, Fedora, NixOS</span></td>
-              <td><span class="no">Proprietary · Windows only</span></td>
-              <td><span class="no">Proprietary · Windows 11 + certified OEMs</span></td>
+              <td>Proprietary · Windows only</td>
+              <td>Proprietary · Windows 11 + certified OEMs</td>
             </tr>
           </tbody>
         </table>
@@ -1112,9 +1119,9 @@
 
     <section id="compare">
       <div class="sec-center">
-        <div class="kicker">How it compares</div>
-        <h2>Built specifically for everyday webcams</h2>
-        <p class="sec-sub">If your laptop has an IR camera, great tools already exist. Miru was built for the millions of Linux laptops and desktops with standard RGB webcams—compare against both Omarchy plugins and broader Linux unlockers.</p>
+        <div class="kicker">Linux ecosystem comparison</div>
+        <h2>RGB-only vs. IR-capable Linux unlockers</h2>
+        <p class="sec-sub">If your laptop has an IR camera, IR-first tools like Howdy, omaFace, Omafaze, or Gaze are generally faster and resist phone/tablet screens natively (~0%–&lt;1% screen replay). Miru’s focus is getting better anti-spoofing out of ordinary 2D RGB webcams.</p>
       </div>
 
       <div class="cmp-controls">
@@ -1138,41 +1145,49 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>Stops phone photos &amp; videos (RGB)</strong></td>
-              <td class="hi"><span class="yes">Yes — &lt;7% spoof rate</span><span class="sub">4-model Apache-2.0 ensemble (0.36%–6.76% APCER)</span></td>
-              <td><span class="no">No</span><span class="sub">Photos &amp; videos unlocked it</span></td>
-              <td><span class="mid">Partial on RGB</span><span class="sub">2× MiniFASNet; best with IR</span></td>
-              <td><span class="mid">Partial on RGB</span><span class="sub">2× MiniFASNet; best with IR</span></td>
+              <td><strong>With an IR camera (screens &amp; photos)</strong></td>
+              <td class="hi"><span class="mid">IR planned (untested)</span><span class="sub">Modality hooks in code; not yet validated on IR hardware</span></td>
+              <td><span class="mid">RGB-focused</span><span class="sub">No dedicated IR pipeline</span></td>
+              <td><span class="yes">Strong (~0%–&lt;1% screen)</span><span class="sub">Near-IR naturally rejects LCD/OLED displays</span></td>
+              <td><span class="yes">Strong (~0%–&lt;1% screen)</span><span class="sub">Near-IR naturally rejects LCD/OLED displays</span></td>
+              <td><span class="yes">Strong (~0%–&lt;1% screen)</span><span class="sub">When paired with an IR emitter/sensor</span></td>
+            </tr>
+            <tr>
+              <td><strong>On RGB-only cameras (photos &amp; videos)</strong></td>
+              <td class="hi"><span class="yes">0.36%–6.76% offline spoof</span><span class="sub">4-model Apache-2.0 PAD; stricter BPCER at steep angles/dim light</span></td>
+              <td><span class="no">Weak on still frames</span><span class="sub">Heuristics: 96.7–98.7% offline spoof pass</span></td>
+              <td><span class="mid">Partial on RGB</span><span class="sub">2× MiniFASNet (~30% LCC replay); built IR-first</span></td>
+              <td><span class="mid">Partial on RGB</span><span class="sub">2× MiniFASNet (~30% LCC replay); built IR-first</span></td>
               <td><span class="mid">Unbenchmarked</span><span class="sub">Lightweight ONNX liveness</span></td>
             </tr>
             <tr>
               <td><strong>Eyes-open &amp; attention gate</strong></td>
               <td class="hi"><span class="yes">Yes — RGB + blink-safe</span><span class="sub">1.7 MB <code>ocec_m</code> + 5-landmark pose; toggleable</span></td>
-              <td><span class="mid">Yaw/blink heuristic</span><span class="sub">Only in slow HEAVY mode</span></td>
+              <td><span class="mid">Yaw/blink heuristic</span><span class="sub">Available in HEAVY mode</span></td>
               <td><span class="yes">Yes</span><span class="sub">Gaze / eyes-open check</span></td>
               <td><span class="mid">Optional</span></td>
               <td><span class="no">No</span></td>
             </tr>
             <tr>
               <td><strong>Works without an IR camera</strong></td>
-              <td class="hi"><span class="yes">Built for RGB</span><span class="sub">Framework, MacBooks, Logitech USB cams</span></td>
+              <td class="hi"><span class="yes">Primary target (RGB)</span><span class="sub">Framework, MacBooks, Logitech USB cams</span></td>
               <td><span class="yes">Yes (RGB)</span></td>
               <td><span class="mid">IR-first, RGB fallback</span></td>
               <td><span class="mid">IR-first, RGB fallback</span></td>
               <td><span class="mid">IR / RGB</span></td>
             </tr>
             <tr>
-              <td><strong>Wrong-person limit (≤1 in 50k)</strong></td>
-              <td class="hi"><span class="yes">Verified (3 datasets)</span><span class="sub">ArcFace r50 + K=5 centroid</span></td>
-              <td><span class="no">Fails LFW &amp; AgeDB</span><span class="sub">w600k_mbf @ 0.36</span></td>
-              <td><span class="mid">Lightweight SFace</span><span class="sub">No 500k-pair FAR suite</span></td>
-              <td><span class="mid">Lightweight SFace</span><span class="sub">No 500k-pair FAR suite</span></td>
-              <td><span class="mid">Unpublished</span><span class="sub">No 500k-pair FAR suite</span></td>
+              <td><strong>Wrong-person limit (FAR)</strong></td>
+              <td class="hi"><span class="yes">Published (3 datasets)</span><span class="sub">ArcFace r50 @ 0.45 · ≤1/100k pooled</span></td>
+              <td><span class="mid">w600k_mbf @ 0.36</span><span class="sub">Higher FAR on LFW/AgeDB in our test</span></td>
+              <td><span class="mid">SFace</span><span class="sub">No published 500k-pair FAR suite</span></td>
+              <td><span class="mid">SFace</span><span class="sub">No published 500k-pair FAR suite</span></td>
+              <td><span class="mid">Unpublished</span><span class="sub">No published 500k-pair FAR suite</span></td>
             </tr>
             <tr>
               <td><strong>Ready right after reboot</strong></td>
               <td class="hi"><span class="yes">Yes — TPM 2.0 sealed</span><span class="sub">ECC P-256 SRK via <code>/dev/tpmrm0</code> + ChaCha20-Poly1305</span></td>
-              <td><span class="no">Needs passphrase arm</span></td>
+              <td><span class="mid">Passphrase-armed</span></td>
               <td><span class="yes">Yes</span></td>
               <td><span class="yes">Yes (TPM 2.0)</span></td>
               <td><span class="yes">Yes</span></td>
@@ -1180,17 +1195,17 @@
             <tr>
               <td><strong>Virtual webcam protection</strong></td>
               <td class="hi"><span class="yes">USB sysfs pinned</span><span class="sub">Blocks v4l2loopback</span></td>
-              <td><span class="no">Not pinned</span></td>
+              <td><span class="mid">Not pinned</span></td>
               <td><span class="mid">Device path only</span></td>
               <td><span class="mid">Device path only</span></td>
-              <td><span class="no">Not pinned</span></td>
+              <td><span class="mid">Not pinned</span></td>
             </tr>
             <tr>
               <td><strong>Packaging &amp; desktop scope</strong></td>
               <td class="hi"><span class="yes">Prebuilt <code>.pkg.tar.zst</code> / <code>.deb</code> / <code>.rpm</code> + NixOS</span><span class="sub">Any PAM lock screen + optional Omarchy bar widget</span></td>
               <td>Python + PAM<span class="sub">+ Omarchy bar widget</span></td>
-              <td>C++ / OpenCV<span class="sub">Omarchy 4 only</span></td>
-              <td>Rust / ONNX<span class="sub">Omarchy 4 only</span></td>
+              <td>C++ / OpenCV<span class="sub">Omarchy 4</span></td>
+              <td>Rust / ONNX<span class="sub">Omarchy 4</span></td>
               <td>Rust / ONNX<span class="sub">Omarchy lock / HUD plugins</span></td>
             </tr>
           </tbody>
@@ -1211,11 +1226,19 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>Stops phone photos &amp; videos (RGB)</strong></td>
-              <td class="hi"><span class="yes">Yes — &lt;7% spoof rate</span><span class="sub">4-model Apache-2.0 ensemble (0.36%–6.76% APCER)</span></td>
-              <td><span class="no">No</span><span class="sub">No RGB anti-spoofing</span></td>
-              <td><span class="mid">Partial</span><span class="sub">MiniFASNetV2 alone (30.5% LCC replay pass)</span></td>
-              <td><span class="no">No</span><span class="sub">96.7–98.7% still spoof pass</span></td>
+              <td><strong>With an IR camera (screens &amp; photos)</strong></td>
+              <td class="hi"><span class="mid">IR planned (untested)</span><span class="sub">Modality hooks in code; not yet validated on IR hardware</span></td>
+              <td><span class="yes">Strong (~0%–&lt;1% screen)</span><span class="sub">Near-IR hardware blocks phone/tablet screens natively</span></td>
+              <td><span class="yes">Strong (~0%–&lt;1% screen)</span><span class="sub">Designed for IR + optional CNN liveness</span></td>
+              <td><span class="mid">RGB-focused</span><span class="sub">No dedicated IR pipeline</span></td>
+              <td><span class="yes">Strong (~0%–&lt;1% screen)</span><span class="sub">When paired with an IR emitter/sensor</span></td>
+            </tr>
+            <tr>
+              <td><strong>On RGB-only cameras (photos &amp; videos)</strong></td>
+              <td class="hi"><span class="yes">0.36%–6.76% offline spoof</span><span class="sub">4-model Apache-2.0 PAD; stricter BPCER at steep angles/dim light</span></td>
+              <td><span class="no">Not intended for RGB</span><span class="sub">No RGB anti-spoofing; photos can unlock on RGB</span></td>
+              <td><span class="mid">Partial on RGB</span><span class="sub">MiniFASNetV2 alone (30.5% LCC replay pass)</span></td>
+              <td><span class="no">Weak on still frames</span><span class="sub">Heuristics: 96.7–98.7% offline spoof pass</span></td>
               <td><span class="mid">Unbenchmarked</span><span class="sub">No published ISO 30107-3 test</span></td>
             </tr>
             <tr>
@@ -1223,36 +1246,36 @@
               <td class="hi"><span class="yes">Yes — RGB + blink-safe</span><span class="sub">1.7 MB <code>ocec_m</code> + 5-landmark pose; toggleable</span></td>
               <td><span class="no">No</span></td>
               <td><span class="no">No</span></td>
-              <td><span class="mid">Yaw/blink heuristic</span><span class="sub">Only in slow HEAVY mode</span></td>
+              <td><span class="mid">Yaw/blink heuristic</span><span class="sub">Available in HEAVY mode</span></td>
               <td><span class="no">No</span></td>
             </tr>
             <tr>
               <td><strong>Works without an IR camera</strong></td>
-              <td class="hi"><span class="yes">Built for RGB</span><span class="sub">Framework, MacBooks, Logitech USB cams</span></td>
-              <td><span class="no">IR required</span><span class="sub">Photos unlock on RGB</span></td>
+              <td class="hi"><span class="yes">Primary target (RGB)</span><span class="sub">Framework, MacBooks, Logitech USB cams</span></td>
+              <td><span class="mid">IR strongly recommended</span><span class="sub">RGB mode lacks spoof defense</span></td>
               <td><span class="mid">Best with IR</span><span class="sub">Single CNN on RGB</span></td>
               <td><span class="yes">Yes (RGB)</span></td>
               <td><span class="mid">IR / RGB</span></td>
             </tr>
             <tr>
-              <td><strong>Wrong-person limit (≤1 in 50k)</strong></td>
-              <td class="hi"><span class="yes">Verified (3 datasets)</span><span class="sub">500k pairs · 0 FA on LFW</span></td>
-              <td><span class="no">Legacy dlib</span><span class="sub">Higher lighting variance</span></td>
+              <td><strong>Wrong-person limit (FAR)</strong></td>
+              <td class="hi"><span class="yes">Published (3 datasets)</span><span class="sub">1.5M pairs · 3 FA · ≤1/100k pooled</span></td>
+              <td><span class="mid">dlib</span><span class="sub">Mature with IR; higher lighting variance on RGB</span></td>
               <td><span class="yes">Strong (ArcFace)</span><span class="sub">No published 500k FAR test</span></td>
-              <td><span class="no">Fails LFW &amp; AgeDB</span><span class="sub">w600k_mbf @ 0.36</span></td>
+              <td><span class="mid">w600k_mbf @ 0.36</span><span class="sub">Higher FAR on LFW/AgeDB in our test</span></td>
               <td><span class="mid">Unpublished</span></td>
             </tr>
             <tr>
               <td><strong>Ready right after reboot</strong></td>
-              <td class="hi"><span class="yes">Yes — zero arming</span></td>
+              <td class="hi"><span class="yes">Yes — TPM 2.0 sealed</span></td>
               <td><span class="yes">Yes</span></td>
               <td><span class="yes">Yes (TPM-sealed)</span></td>
-              <td><span class="no">Needs passphrase arm</span></td>
+              <td><span class="mid">Passphrase-armed</span></td>
               <td><span class="yes">Yes</span></td>
             </tr>
             <tr>
               <td><strong>Install &amp; lock-screen support</strong></td>
-              <td class="hi"><span class="yes">1-line multi-distro + NixOS flake</span><span class="sub">Arch/CachyOS, Debian/Ubuntu/Mint/Pop!_OS, Fedora SELinux, NixOS</span></td>
+              <td class="hi"><span class="yes">Prebuilt packages + NixOS flake</span><span class="sub">Arch/CachyOS, Debian/Ubuntu/Mint/Pop!_OS, Fedora SELinux, NixOS</span></td>
               <td>Distro pkgs + PAM</td>
               <td>Cargo / source + PAM</td>
               <td>Python + PAM</td>
@@ -1261,10 +1284,10 @@
             <tr>
               <td><strong>Published reproducible benchmarks</strong></td>
               <td class="hi"><span class="yes">Full suite in repo</span><span class="sub">500k FAR + ISO 30107-3 + live C922/Framework</span></td>
-              <td><span class="no">None</span></td>
-              <td><span class="no">None</span></td>
-              <td><span class="no">None</span></td>
-              <td><span class="no">None</span></td>
+              <td><span class="mid">None published</span></td>
+              <td><span class="mid">None published</span></td>
+              <td><span class="mid">None published</span></td>
+              <td><span class="mid">None published</span></td>
             </tr>
           </tbody>
         </table>
@@ -1395,7 +1418,7 @@
       <div class="hook-grid">
         <div class="hook-card">
           <h3>What happens when you lock &amp; unlock</h3>
-          <p>Wake or focus your lock screen (or press <strong>Enter</strong> with an empty password field if your greeter waits for submission). Miru shows <code>Miru: look at the camera</code> and unlocks in ~0.23 s—while <strong>typing your password always works immediately as fallback</strong>.</p>
+          <p>Wake or focus your lock screen (or press <strong>Enter</strong> with an empty password field if your greeter waits for submission). Miru shows <code>Miru: look at the camera</code> and unlocks in ~0.24 s when pre-warmed (or ~1–2 s from cold camera open)—while <strong>typing your password always works immediately as fallback</strong>.</p>
         </div>
         <div class="hook-card">
           <h3>Optional scan indicator (<code>miru-indicator</code>)</h3>
@@ -1435,7 +1458,7 @@ sudo miru unwire-pam</pre>
           <button class="copy" type="button" onclick="copyCode('pre-quick', this)">Copy</button>
 <pre id="pre-quick"><span class="c"># Auto-detects Arch/CachyOS/Omarchy (.pkg.tar.zst), Debian/Ubuntu/Mint/Pop!_OS (.deb),</span>
 <span class="c"># Fedora (.rpm + SELinux miru.pp + authselect), or prints NixOS flake setup.</span>
-<span class="c"># Downloads SHA-256-verified packages + 8 ONNX models, pins webcam, and wires PAM:</span>
+<span class="c"># Downloads SHA-256-verified packages + 7 ONNX models, pins webcam, and wires PAM:</span>
 curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
 
@@ -1489,13 +1512,13 @@ cargo build --release --workspace
 cmake -S onboarding -B onboarding/build -DCMAKE_BUILD_TYPE=Release
 cmake --build onboarding/build -j"$(nproc)"
 
-<span class="c"># Install 8 verified models, pin webcam, wire PAM automatically</span>
+<span class="c"># Install 7 verified models, pin webcam, wire PAM automatically</span>
 <span class="c"># (Add --with-lock-indicator for the opt-in ui.sock QML scan pill)</span>
 sudo ./packaging/install.sh --no-build --user "$USER"
 miru-enroll --user "$USER"</pre>
         </div>
         <div class="honest">
-          <strong>An honest note on security:</strong> Miru achieves &lt;7% RGB spoof acceptance across all 5 benchmark categories, ≤1 in 50,000 FAR, and TPM 2.0 master-key sealing on Framework—dramatically safer than heuristic unlockers, while still operating in Linux userspace rather than an Android TEE or Windows ESS hardware-isolated camera pipeline. Use it for effortless <strong>lock-screen unlock</strong>, and keep your password or fingerprint for <code>sudo</code> and password managers.
+          <strong>An honest note on security:</strong> On standard 2D RGB webcams, Miru hits 0.36%–6.76% offline spoof acceptance across all 5 benchmark categories, ≤1 in 100,000 pooled FAR, and TPM 2.0 master-key sealing—at the cost of higher false rejections (16.5%–20.7% single-frame BPCER, especially at steep angles or dim light). Dedicated IR cameras (Windows Hello, Howdy/omaFace/Gaze with IR) still reject screens and photos at ~0%–&lt;1% with lower FRR, and Miru runs in Linux userspace without Android TEE or Windows ESS hardware pipeline isolation. Use it for everyday <strong>lock-screen unlock</strong>, and keep your password or fingerprint for <code>sudo</code> and password managers.
         </div>
       </div>
     </section>
