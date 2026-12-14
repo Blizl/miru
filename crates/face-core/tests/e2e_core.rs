@@ -162,7 +162,7 @@ fn config_parses_render_config_and_template() {
 
     assert!((cfg.recognition.cosine_threshold - expected_cos_thr).abs() < 1e-4);
     assert!((cfg.pad.threshold - expected_pad_thr).abs() < 1e-4);
-    assert_eq!(cfg.pad.models.len(), 5);
+    assert_eq!(cfg.pad.models.len(), 4);
 
     let resolved: Vec<_> = cfg
         .pad
@@ -174,12 +174,10 @@ fn config_parses_render_config_and_template() {
     assert_eq!(resolved[0].live_index, 1);
     assert_eq!(resolved[1].input_size, [80, 80]);
     assert_eq!(resolved[1].live_index, 1);
-    assert_eq!(resolved[2].input_size, [112, 112]);
+    assert_eq!(resolved[2].input_size, [224, 224]);
     assert_eq!(resolved[2].live_index, 0);
     assert_eq!(resolved[3].input_size, [224, 224]);
     assert_eq!(resolved[3].live_index, 0);
-    assert_eq!(resolved[4].input_size, [224, 224]);
-    assert_eq!(resolved[4].live_index, 0);
 
     let tmpl_cfg = FaceConfig::load(&root.join("packaging/config/config.toml.template"))
         .expect("parse config.toml.template");
@@ -380,8 +378,8 @@ fn ort_parity_and_latency_against_python_m1() {
     let emb_norm: f32 = inf.embedding.iter().map(|v| v * v).sum::<f32>().sqrt();
     assert!((emb_norm - 1.0).abs() < 1e-4, "embedding norm={emb_norm}");
     assert!(
-        (inf.pad_score - 1.86570).abs() < 0.15,
-        "Rust pad_score={} vs Python 1.86570 (probs={:?})",
+        (inf.pad_score - 1.67311).abs() < 0.15,
+        "Rust pad_score={} vs expected 1.67311 (probs={:?})",
         inf.pad_score,
         inf.pad_model_probs
     );
@@ -392,7 +390,7 @@ fn ort_parity_and_latency_against_python_m1() {
         .expect("run_pad_with_fast_confirm");
     assert_eq!(
         fc_probs.len(),
-        5,
+        4,
         "molkaatb_liveness must not be bypassed on Frame 2: {fc_probs:?}"
     );
     assert!(
@@ -804,7 +802,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
     .unwrap();
     cam.close();
     assert!(
-        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.42 && pad_score >= 1.7461),
+        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.42 && pad_score >= 1.52),
         "expected Unlocked, got {dec:?}"
     );
 
@@ -944,7 +942,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
                 pad_score,
                 flash_verified: true,
                 ..
-            } if similarity >= 0.42 && pad_score >= 1.7461
+            } if similarity >= 0.42 && pad_score >= 1.52
         ),
         "expected Unlocked with flash_verified=true, got {dec_flash:?}"
     );
@@ -1009,7 +1007,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
         assert!(seen_progress.contains(&ScanProgress::EyesClosed));
 
         // Verify infer_frame_for_scan skips heavy PAD models when attention rejects,
-        // while still running the full 5-model PAD ensemble when attention passes.
+        // while still running the full 4-model PAD ensemble when attention passes.
         let sample_img = image::open(lfw_dir.join("Abdullah_Gul_0007.jpg")).unwrap().to_rgb8();
         let (sw, sh) = sample_img.dimensions();
         let sample_raw = sample_img.into_raw();
@@ -1034,8 +1032,8 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
             .expect("face detected");
         assert_eq!(
             att_ok_inf.pad_model_probs.len(),
-            5,
-            "expected full 5-model PAD ensemble when attention passes, got {:?}",
+            4,
+            "expected full 4-model PAD ensemble when attention passes, got {:?}",
             att_ok_inf.pad_model_probs
         );
 

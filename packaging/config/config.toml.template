@@ -54,7 +54,7 @@ max_roll_deg = 25.0
 
 [pad]
 models = []
-threshold = 1.7461
+threshold = 1.52
 score_space = "logit"
 
 [flash]

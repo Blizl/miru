@@ -80,7 +80,7 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.0569,
+        "weight": 0.06,
     },
     {
         "name": "4_0_0_80x80_MiniFASNetV1SE",
@@ -89,16 +89,7 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.024,
-    },
-    {
-        "name": "dinov2_liveness",
-        "scale": 1.2,
-        "input_size": [112, 112],
-        "channel_order": "RGB",
-        "norm": "imagenet",
-        "live_index": 0,
-        "weight": 0.0158,
+        "weight": 0.08,
     },
     {
         "name": "vit_liveness",
@@ -107,7 +98,7 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "RGB",
         "norm": "half",
         "live_index": 0,
-        "weight": 0.1178,
+        "weight": 0.08,
     },
     {
         "name": "molkaatb_liveness",
@@ -116,7 +107,7 @@ DEFAULT_PAD_MODELS: list[dict[str, Any]] = [
         "channel_order": "RGB",
         "norm": "half",
         "live_index": 0,
-        "weight": 0.7855,
+        "weight": 0.78,
     },
 ]
 
@@ -514,7 +505,7 @@ def infer_frame(
     def run_pad() -> dict[str, Any]:
         tp0 = time.perf_counter()
         score_space = str(active_pad_cfg.get("score_space", "logit"))
-        pad_threshold = float(active_pad_cfg.get("threshold", 1.7461))
+        pad_threshold = float(active_pad_cfg.get("threshold", 1.52))
         pad_model_probs: dict[str, float] = {}
         pad_score = 0.0
 
@@ -941,7 +932,7 @@ def cmd_smoke(
             "detector": pipe["det_name"],
             "recognizer": pipe["rec_name"],
             "pad_models": [e["file"] for e in pipe["pad_runners"]],
-            "pad_threshold": float(pad_cfg.get("threshold", 1.7461)),
+            "pad_threshold": float(pad_cfg.get("threshold", 1.52)),
             "pad_score_space": str(pad_cfg.get("score_space", "logit")),
             "attention_model": pipe["att_name"],
         },
@@ -997,7 +988,7 @@ def cmd_trial(
 
     pipe = load_pipeline_runners(sel)
     pad_cfg = sel.get("pad", {})
-    pad_thresh = float(pad_cfg.get("threshold", 1.7461))
+    pad_thresh = float(pad_cfg.get("threshold", 1.52))
 
     cap_res = run_capture_frames(device=device, width=640, height=480, fps=30, n_frames=n_frames)
     gl_light = MultiFrameGlanceEvaluator(mode=LivenessMode.LIGHT)

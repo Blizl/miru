@@ -574,7 +574,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             name: "2.7_80x80_MiniFASNetV2.onnx".to_string(),
             path: None,
             scale: 2.7,
-            weight: 0.0569,
+            weight: 0.06,
             sha256: "ef8d885eec8c0799ca856e051bedbd9c551ad58620dc1f856f9463e73c560fc8".to_string(),
             input_size: Some([80, 80]),
             channel_order: Some(ChannelOrder::BGR),
@@ -587,7 +587,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             name: "4_0_0_80x80_MiniFASNetV1SE.onnx".to_string(),
             path: None,
             scale: 4.0,
-            weight: 0.024,
+            weight: 0.08,
             sha256: "4ec7ec93d9f8f90dff596fe56456226b01e38f91d3bf5d1f538a3dd86d1e7008".to_string(),
             input_size: Some([80, 80]),
             channel_order: Some(ChannelOrder::BGR),
@@ -597,23 +597,10 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             modality: PadModality::Rgb,
         },
         PadModelConfig {
-            name: "dinov2_liveness.onnx".to_string(),
-            path: None,
-            scale: 1.2,
-            weight: 0.0158,
-            sha256: "82d91d3642ef09e23297c021b756fa4dafa9c1c9a14d5243f0301d17857cb436".to_string(),
-            input_size: Some([112, 112]),
-            channel_order: Some(ChannelOrder::RGB),
-            norm: Some(PadNorm::Imagenet),
-            live_index: Some(0),
-            intra_threads: Some(4),
-            modality: PadModality::Rgb,
-        },
-        PadModelConfig {
             name: "vit_liveness.onnx".to_string(),
             path: None,
             scale: 1.2,
-            weight: 0.1178,
+            weight: 0.08,
             sha256: "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf".to_string(),
             input_size: Some([224, 224]),
             channel_order: Some(ChannelOrder::RGB),
@@ -626,7 +613,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             name: "molkaatb_liveness.onnx".to_string(),
             path: None,
             scale: 1.2,
-            weight: 0.7855,
+            weight: 0.78,
             sha256: "0ec1478de3443ba00e3ad19649ce3ff15b864aeb01db638db9044a6e9e93ced4".to_string(),
             input_size: Some([224, 224]),
             channel_order: Some(ChannelOrder::RGB),
@@ -639,7 +626,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
 }
 
 fn default_pad_threshold() -> f32 {
-    1.7461
+    1.52
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -363,20 +363,19 @@ def benchmark_pad_latencies(runners: dict[str, OrtModelRunner]) -> dict[str, Any
 
     bench_cascade("before_4model_sequential", ["minifasnet_v2", "minifasnet_v1se"], ["vit_base", "mobilevitv2"], False)
     bench_cascade("before_4model_parallel_heavy", ["minifasnet_v2", "minifasnet_v1se"], ["vit_base", "mobilevitv2"], True)
-    bench_cascade("after_5model_fp32_sequential", ["minifasnet_v2", "minifasnet_v1se"], ["dinov2", "vit_base", "molkaatb_fp32"], False)
-    bench_cascade("after_5model_fp32_parallel_heavy", ["minifasnet_v2", "minifasnet_v1se"], ["dinov2", "vit_base", "molkaatb_fp32"], True)
-    bench_cascade("after_5model_int8_sequential", ["minifasnet_v2", "minifasnet_v1se"], ["dinov2", "vit_base", "molkaatb"], False)
-    bench_cascade("after_5model_int8_parallel_heavy", ["minifasnet_v2", "minifasnet_v1se"], ["dinov2", "vit_base", "molkaatb"], True)
+    bench_cascade("after_4model_fp32_sequential", ["minifasnet_v2", "minifasnet_v1se"], ["vit_base", "molkaatb_fp32"], False)
+    bench_cascade("after_4model_fp32_parallel_heavy", ["minifasnet_v2", "minifasnet_v1se"], ["vit_base", "molkaatb_fp32"], True)
+    bench_cascade("after_4model_int8_sequential", ["minifasnet_v2", "minifasnet_v1se"], ["vit_base", "molkaatb"], False)
+    bench_cascade("after_4model_int8_parallel_heavy", ["minifasnet_v2", "minifasnet_v1se"], ["vit_base", "molkaatb"], True)
     return lat
 
 
-LOCKED_PAD_THRESHOLD = 1.7461
+LOCKED_PAD_THRESHOLD = 1.52
 LOCKED_PAD_WEIGHTS = {
-    "2.7_80x80_MiniFASNetV2": 0.0569,
-    "4_0_0_80x80_MiniFASNetV1SE": 0.0240,
-    "dinov2_liveness": 0.0158,
-    "vit_liveness": 0.1178,
-    "molkaatb_liveness": 0.7855,
+    "2.7_80x80_MiniFASNetV2": 0.06,
+    "4_0_0_80x80_MiniFASNetV1SE": 0.08,
+    "vit_liveness": 0.08,
+    "molkaatb_liveness": 0.78,
 }
 BEFORE_PAD_THRESHOLD = 3.5
 BEFORE_PAD_WEIGHTS = {
@@ -413,7 +412,7 @@ def write_markdown_report(results: dict[str, Any], out_md: Path) -> None:
     ls = results.get("locked_selection")
     if ls:
         lines += [
-            f"## After R1 Selected Ensemble (`5-model LogitFusion w/ INT8 Molkaatb @ {ls['threshold']}`, `score_space = logit`)",
+            f"## After R1 Selected Ensemble (`4-model LogitFusion w/ INT8 Molkaatb @ {ls['threshold']}`, `score_space = logit`)",
             "",
             "Weights: " + ", ".join(f"`{k}={v}`" for k, v in ls["weights"].items()) + ".",
             "",
@@ -614,11 +613,10 @@ def main() -> None:
             ds_models_out[f"Before(4-Model-ViT-Base@{BEFORE_PAD_THRESHOLD})"] = m_before
             before_by_ds[ds_name] = m_before
 
-        # Selected 5-Model R1 Ensemble (MiniFASNetV2 + MiniFASNetV1SE + DINOv2-v2.2 + ViT-Base + Molkaatb-INT8)
+        # Selected 4-Model R1 Ensemble (MiniFASNetV2 + MiniFASNetV1SE + ViT-Base + Molkaatb-INT8)
         s_r1_all = (
             LOCKED_PAD_WEIGHTS["2.7_80x80_MiniFASNetV2"] * to_logit(s_v2)
             + LOCKED_PAD_WEIGHTS["4_0_0_80x80_MiniFASNetV1SE"] * to_logit(s_v1)
-            + LOCKED_PAD_WEIGHTS["dinov2_liveness"] * to_logit(s_dino)
             + LOCKED_PAD_WEIGHTS["vit_liveness"] * to_logit(s_vit)
             + LOCKED_PAD_WEIGHTS["molkaatb_liveness"] * to_logit(s_molka_int8)
         )
@@ -629,10 +627,10 @@ def main() -> None:
             "test_scores": s_r1_all[test_m],
             "test_labels": labels[test_m],
             "test_species": species[test_m],
-            "X_val_fp32": np.column_stack([to_logit(x[val_m]) for x in (s_v2, s_v1, s_dino, s_vit, s_molka_fp32)]),
-            "X_test_fp32": np.column_stack([to_logit(x[test_m]) for x in (s_v2, s_v1, s_dino, s_vit, s_molka_fp32)]),
-            "X_val_int8": np.column_stack([to_logit(x[val_m]) for x in (s_v2, s_v1, s_dino, s_vit, s_molka_int8)]),
-            "X_test_int8": np.column_stack([to_logit(x[test_m]) for x in (s_v2, s_v1, s_dino, s_vit, s_molka_int8)]),
+            "X_val_fp32": np.column_stack([to_logit(x[val_m]) for x in (s_v2, s_v1, s_vit, s_molka_fp32)]),
+            "X_test_fp32": np.column_stack([to_logit(x[test_m]) for x in (s_v2, s_v1, s_vit, s_molka_fp32)]),
+            "X_val_int8": np.column_stack([to_logit(x[val_m]) for x in (s_v2, s_v1, s_vit, s_molka_int8)]),
+            "X_test_int8": np.column_stack([to_logit(x[test_m]) for x in (s_v2, s_v1, s_vit, s_molka_int8)]),
         }
 
         m_locked = iso_metrics(s_r1_all[test_m], labels[test_m], species[test_m], LOCKED_PAD_THRESHOLD)

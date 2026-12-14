@@ -238,11 +238,11 @@ def test_render_config_py(repo_root: pathlib.Path, work_dir: pathlib.Path) -> No
         assert parsed["security"]["ort_dylib_sha256"] == exp_sha, (arch_arg, parsed["security"])
         assert parsed["camera"]["reject_v4l2loopback"] is True
         assert parsed["camera"].get("modality") == "rgb", parsed["camera"]
-        assert abs(float(parsed["pad"]["threshold"]) - 1.7461) < 1e-4, parsed["pad"]
-        assert len(parsed["pad"]["models"]) == 5, parsed["pad"]
+        assert abs(float(parsed["pad"]["threshold"]) - 1.52) < 1e-4, parsed["pad"]
+        assert len(parsed["pad"]["models"]) == 4, parsed["pad"]
         pad_names = [m["name"] for m in parsed["pad"]["models"]]
         assert "molkaatb_liveness.onnx" in pad_names, pad_names
-        assert "dinov2_liveness.onnx" in pad_names, pad_names
+        assert "dinov2_liveness.onnx" not in pad_names, pad_names
         assert "mobilevitv2_liveness.onnx" not in pad_names, pad_names
 
     # Verify fallback template is valid TOML
@@ -524,7 +524,7 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
         parsed = tomllib.loads(out_toml.read_text(encoding="utf-8"))
         assert parsed["security"]["ort_dylib_sha256"] == AARCH64_ORT_SHA
         assert parsed["camera"].get("modality") == "rgb", parsed["camera"]
-        assert len(parsed["pad"]["models"]) == 5, parsed["pad"]
+        assert len(parsed["pad"]["models"]) == 4, parsed["pad"]
         if idx == 1:
             assert parsed["camera"].get("pin_mode") == "platform", parsed["camera"]
             assert parsed["camera"].get("driver") == "qcom-camss", parsed["camera"]

@@ -9,23 +9,23 @@ All thresholds and fusion weights calibrated strictly on validation splits (`val
 | `celeba_spoof` | 3.5000 | 12.03% | 4.42% | 8.23% | 0.9888 | mask:0.85%, print:6.90%, screen_photo:12.03% |
 | `lcc_fasd` | 3.5000 | 20.41% | 11.82% | 16.12% | 0.9403 | eval_spoof:5.40%, screen_replay:20.41% |
 
-## After R1 Selected Ensemble (`5-model LogitFusion w/ INT8 Molkaatb @ 1.7461`, `score_space = logit`)
+## After R1 Selected Ensemble (`4-model LogitFusion w/ INT8 Molkaatb @ 1.52`, `score_space = logit`)
 
-Weights: `2.7_80x80_MiniFASNetV2=0.0569`, `4_0_0_80x80_MiniFASNetV1SE=0.024`, `dinov2_liveness=0.0158`, `vit_liveness=0.1178`, `molkaatb_liveness=0.7855`.
+Weights: `2.7_80x80_MiniFASNetV2=0.06`, `4_0_0_80x80_MiniFASNetV1SE=0.08`, `vit_liveness=0.08`, `molkaatb_liveness=0.78`.
 
 | Dataset | Threshold | APCER_max | BPCER | ACER | AUC | APCER by Species |
 |---|---|---|---|---|---|---|
-| `celeba_spoof` | 1.7461 | 2.49% | 13.49% | 7.99% | 0.9940 | mask:0.00%, print:1.29%, screen_photo:2.49% |
-| `lcc_fasd` | 1.7461 | 6.80% | 19.28% | 13.04% | 0.9618 | eval_spoof:0.12%, screen_replay:6.80% |
+| `celeba_spoof` | 1.5200 | 2.08% | 20.70% | 11.39% | 0.9869 | mask:0.85%, print:1.72%, screen_photo:2.08% |
+| `lcc_fasd` | 1.5200 | 6.76% | 16.45% | 11.61% | 0.9725 | eval_spoof:0.36%, screen_replay:6.76% |
 
-- **Joint Val-Calibrated Threshold (`val_m` only, zero test leakage):** `threshold = 1.75434`
+- **Joint Val-Calibrated Threshold (`val_m` only, zero test leakage):** `threshold = 1.46486`
 
 ## Molkaatb FP32 vs Dynamic INT8 Ablation (Strictly `val_m`-Calibrated LogReg C=0.25 -> Held-Out `test_m`)
 
 | Variant | Model Size | Molkaatb ORT p50 | Threshold | CelebA APCER_max | CelebA BPCER | LCC eval_spoof | LCC screen_replay | LCC BPCER |
 |---|---|---|---|---|---|---|---|---|
-| `molkaatb_fp32` | 327.48 | 87.95 ms | 1.7816 | 2.08% | 15.12% | 0.12% | 6.65% | 19.79% |
-| `molkaatb_int8_shipped` | 82.94 | 33.30 ms | 1.7545 | 2.49% | 14.42% | 0.12% | 6.80% | 19.28% |
+| `molkaatb_fp32` | 327.48 | 88.85 ms | 1.8316 | 1.66% | 15.35% | 0.12% | 6.17% | 19.28% |
+| `molkaatb_int8_shipped` | 82.94 | 53.31 ms | 1.8182 | 2.15% | 15.12% | 0.24% | 6.17% | 19.79% |
 
 ## Dataset: `celeba_spoof` (Test N=1139, SCRFD detect=98.2%)
 
@@ -44,7 +44,7 @@ Weights: `2.7_80x80_MiniFASNetV2=0.0569`, `4_0_0_80x80_MiniFASNetV1SE=0.024`, `d
 | `LogitFusion(MiniFASNet+ViT-Base)` | 6.846 | 15.77% | 0.23% | 8.00% | 0.9977 | mask:0.0%, print:6.5%, screen_photo:15.8% |
 | `LogitFusion(MiniFASNet+Molkaatb-INT8)` | 1.120 | 21.19% | 43.49% | 32.34% | 0.8685 | mask:21.2%, print:6.5%, screen_photo:1.2% |
 | `Before(4-Model-ViT-Base@3.5)` | 3.500 | 12.03% | 4.42% | 8.23% | 0.9888 | mask:0.8%, print:6.9%, screen_photo:12.0% |
-| `LogitFusion(Selected@1.7461)` | 1.746 | 2.49% | 13.49% | 7.99% | 0.9940 | mask:0.0%, print:1.3%, screen_photo:2.5% |
+| `LogitFusion(Selected@1.52)` | 1.520 | 2.08% | 20.70% | 11.39% | 0.9869 | mask:0.8%, print:1.7%, screen_photo:2.1% |
 
 - **Glance `LIGHT` mode (still-frame DENY cues)**: `APCER_max=98.71%`, `BPCER=2.56%`, `ACER=50.63%` (mask:98.3%, print:98.7%, screen_photo:96.7%)
 - **Glance `HEAVY` mode (still-frame)**: `cue_unavailable_rate=97.72%` (confirm cues `flatVs3D`, `depthPose`, `blink` require temporal video window / >=12 deg yaw)
@@ -66,7 +66,7 @@ Weights: `2.7_80x80_MiniFASNetV2=0.0569`, `4_0_0_80x80_MiniFASNetV1SE=0.024`, `d
 | `LogitFusion(MiniFASNet+ViT-Base)` | 1.485 | 37.59% | 1.80% | 19.70% | 0.9408 | eval_spoof:13.5%, screen_replay:37.6% |
 | `LogitFusion(MiniFASNet+Molkaatb-INT8)` | 0.128 | 26.62% | 1.03% | 13.83% | 0.9769 | eval_spoof:7.4%, screen_replay:26.6% |
 | `Before(4-Model-ViT-Base@3.5)` | 3.500 | 20.41% | 11.82% | 16.12% | 0.9403 | eval_spoof:5.4%, screen_replay:20.4% |
-| `LogitFusion(Selected@1.7461)` | 1.746 | 6.80% | 19.28% | 13.04% | 0.9618 | eval_spoof:0.1%, screen_replay:6.8% |
+| `LogitFusion(Selected@1.52)` | 1.520 | 6.76% | 16.45% | 11.61% | 0.9725 | eval_spoof:0.4%, screen_replay:6.8% |
 
 - **Glance `LIGHT` mode (still-frame DENY cues)**: `APCER_max=98.15%`, `BPCER=1.54%`, `ACER=49.85%` (eval_spoof:95.6%, screen_replay:98.2%)
 - **Glance `HEAVY` mode (still-frame)**: `cue_unavailable_rate=97.61%` (confirm cues `flatVs3D`, `depthPose`, `blink` require temporal video window / >=12 deg yaw)
@@ -75,22 +75,22 @@ Weights: `2.7_80x80_MiniFASNetV2=0.0569`, `4_0_0_80x80_MiniFASNetV1SE=0.024`, `d
 
 | Model | ORT CPU p50 (ms) | ORT CPU p95 (ms) | OV CPU p50 (ms) | OV CPU p95 (ms) |
 |---|---|---|---|---|
-| `minifasnet_v2` | 1.32 | 1.34 | 0.45 | 0.62 |
-| `minifasnet_v1se` | 1.35 | 1.41 | 0.48 | 0.60 |
-| `mobilevitv2` | 16.76 | 17.67 | 18.05 | 18.55 |
-| `dinov2` | 17.15 | 18.41 | 11.09 | 11.85 |
-| `vit_base` | 84.97 | 87.81 | 108.93 | 111.77 |
-| `molkaatb_fp32` | 87.95 | 88.71 | 109.22 | 113.37 |
-| `molkaatb` | 33.30 | 34.20 | 126.17 | 144.72 |
-| `glance_5cue_still` | 8.73 | 9.02 | N/A | N/A |
+| `minifasnet_v2` | 1.37 | 1.51 | 0.79 | 0.91 |
+| `minifasnet_v1se` | 1.39 | 1.65 | 0.64 | 0.74 |
+| `mobilevitv2` | 16.32 | 17.50 | 18.63 | 19.58 |
+| `dinov2` | 17.47 | 18.34 | 11.27 | 12.47 |
+| `vit_base` | 86.26 | 88.78 | 113.20 | 119.86 |
+| `molkaatb_fp32` | 88.85 | 91.79 | 114.99 | 119.79 |
+| `molkaatb` | 53.31 | 55.32 | 123.74 | 129.04 |
+| `glance_5cue_still` | 15.58 | 16.15 | N/A | N/A |
 
 ## Cascade Latency Before vs After (ORT CPU, `allow_spinning = false`)
 
 | Cascade Configuration | p50 (ms) | p95 (ms) | Mean (ms) |
 |---|---|---|---|
-| `before_4model_sequential` | 113.18 | 114.05 | 113.19 |
-| `before_4model_parallel_heavy` | 103.32 | 104.49 | 103.42 |
-| `after_5model_fp32_sequential` | 242.65 | 245.08 | 239.31 |
-| `after_5model_fp32_parallel_heavy` | 167.34 | 170.08 | 162.40 |
-| `after_5model_int8_sequential` | 173.01 | 177.94 | 173.43 |
-| `after_5model_int8_parallel_heavy` | 124.76 | 137.59 | 126.46 |
+| `before_4model_sequential` | 144.43 | 149.94 | 145.50 |
+| `before_4model_parallel_heavy` | 126.33 | 127.62 | 126.10 |
+| `after_4model_fp32_sequential` | 246.26 | 268.48 | 246.69 |
+| `after_4model_fp32_parallel_heavy` | 174.05 | 189.99 | 175.41 |
+| `after_4model_int8_sequential` | 177.56 | 180.57 | 177.29 |
+| `after_4model_int8_parallel_heavy` | 136.80 | 138.21 | 136.74 |

@@ -1,6 +1,6 @@
 {
   "mode": "smoke",
-  "timestamp": "2026-12-13T23:42:33Z",
+  "timestamp": "2026-12-14T00:13:59Z",
   "camera_pin": {
     "device": "/dev/video0",
     "profile": "auto",
@@ -25,50 +25,47 @@
     "pad_models": [
       "2.7_80x80_MiniFASNetV2.onnx",
       "4_0_0_80x80_MiniFASNetV1SE.onnx",
-      "dinov2_liveness.onnx",
       "vit_liveness.onnx",
       "molkaatb_liveness.onnx"
     ],
-    "pad_threshold": 1.7461,
+    "pad_threshold": 1.52,
     "pad_score_space": "logit",
     "attention_model": "ocec_m.onnx"
   },
   "capture": {
     "resolution": "640x480@30 MJPG",
     "frames_captured": 12,
-    "open_ms": 52.73,
-    "cold_f1_ms": 1021.3,
-    "steady_f2_f12_capture_p50_ms": 32.31,
-    "steady_f2_f12_capture_p95_ms": 36.21
+    "open_ms": 162.42,
+    "cold_f1_ms": 1064.81,
+    "steady_f2_f12_capture_p50_ms": 32.1,
+    "steady_f2_f12_capture_p95_ms": 36.32
   },
   "inference": {
     "live_faces_detected": 0,
-    "steady_f2_f12_inf_p50_ms": 42.19,
-    "steady_f2_f12_inf_p95_ms": 43.3,
+    "steady_f2_f12_inf_p50_ms": 45.63,
+    "steady_f2_f12_inf_p95_ms": 48.32,
     "e2e_face_probe_fallback": {
       "face_detected": true,
       "embedding_norm": 1.0,
       "pad_model_probs": {
         "2.7_80x80_MiniFASNetV2": 0.8942618370056152,
         "4_0_0_80x80_MiniFASNetV1SE": 0.9345861673355103,
-        "dinov2_liveness": 0.9843956232070923,
         "vit_liveness": 0.9999866485595703,
         "molkaatb_liveness": 0.5921064019203186
       },
-      "pad_score": 1.865703343850813,
-      "pad_threshold": 1.7461,
+      "pad_score": 1.529451805672604,
+      "pad_threshold": 1.52,
       "pad_passed": true,
-      "pad_ms": 185.86030300502898,
+      "pad_ms": 181.63657399418298,
       "s_v2": 0.8942618370056152,
       "s_v1": 0.9345861673355103,
       "s_fast": 0.9144240021705627,
       "s_vit": 0.9999866485595703,
-      "s_dino": 0.9843956232070923,
       "s_molkaatb": 0.5921064019203186,
-      "det_ms": 11.241881999012548,
-      "rec_ms": 35.860475996742025,
-      "att_ms": 1.8948889992316253,
-      "total_inf_ms": 197.73824099684134,
+      "det_ms": 10.426103006466292,
+      "rec_ms": 32.95127001183573,
+      "att_ms": 2.2443680063588545,
+      "total_inf_ms": 192.88176400004886,
       "attention": {
         "pose": {
           "yaw_ratio": -0.1248,
@@ -84,7 +81,7 @@
         "eyes_open": false,
         "passed": false,
         "reason": "EyesClosed",
-        "attention_ms": 1.8948889992316253
+        "attention_ms": 2.2443680063588545
       }
     }
   },
@@ -94,101 +91,101 @@
       "threads_1": {
         "intra_threads": 1,
         "allow_spinning": false,
-        "single_eye_p50_ms": 0.408,
-        "single_eye_p95_ms": 0.413,
-        "single_eye_mean_ms": 0.409,
-        "two_eyes_p50_ms": 0.815,
-        "two_eyes_p95_ms": 0.822,
-        "two_eyes_mean_ms": 0.816
+        "single_eye_p50_ms": 0.385,
+        "single_eye_p95_ms": 0.406,
+        "single_eye_mean_ms": 0.389,
+        "two_eyes_p50_ms": 0.773,
+        "two_eyes_p95_ms": 0.835,
+        "two_eyes_mean_ms": 0.782
       },
       "threads_2": {
         "intra_threads": 2,
         "allow_spinning": false,
-        "single_eye_p50_ms": 0.417,
-        "single_eye_p95_ms": 0.423,
-        "single_eye_mean_ms": 0.417,
-        "two_eyes_p50_ms": 0.834,
-        "two_eyes_p95_ms": 0.848,
-        "two_eyes_mean_ms": 0.835
+        "single_eye_p50_ms": 0.426,
+        "single_eye_p95_ms": 0.478,
+        "single_eye_mean_ms": 0.432,
+        "two_eyes_p50_ms": 0.848,
+        "two_eyes_p95_ms": 0.989,
+        "two_eyes_mean_ms": 0.867
       }
     },
     "head_pose_sanity_passed": true,
     "live_face_evaluation": null
   },
-  "cold_total_open_to_f1_decision_ms": 1174.96,
-  "prewarmed_3frame_decision_ms": 233.45,
+  "cold_total_open_to_f1_decision_ms": 1342.71,
+  "prewarmed_3frame_decision_ms": 241.96,
   "frames": [
     {
       "face_detected": false,
-      "det_ms": 100.9316600029706,
-      "total_inf_ms": 100.9316600029706,
-      "step_ms": 100.94631699757883
+      "det_ms": 115.48197799129412,
+      "total_inf_ms": 115.48197799129412,
+      "step_ms": 115.49050200846978
     },
     {
       "face_detected": false,
-      "det_ms": 42.8201109971269,
-      "total_inf_ms": 42.8201109971269,
-      "step_ms": 42.83005900651915
+      "det_ms": 48.64119099511299,
+      "total_inf_ms": 48.64119099511299,
+      "step_ms": 48.64765300590079
     },
     {
       "face_detected": false,
-      "det_ms": 43.13822300173342,
-      "total_inf_ms": 43.13822300173342,
-      "step_ms": 43.14691000035964
+      "det_ms": 45.63194500224199,
+      "total_inf_ms": 45.63194500224199,
+      "step_ms": 45.64032598864287
     },
     {
       "face_detected": false,
-      "det_ms": 43.46234100376023,
-      "total_inf_ms": 43.46234100376023,
-      "step_ms": 43.468465002661105
+      "det_ms": 47.995887012802996,
+      "total_inf_ms": 47.995887012802996,
+      "step_ms": 48.0027110024821
     },
     {
       "face_detected": false,
-      "det_ms": 42.43297700304538,
-      "total_inf_ms": 42.43297700304538,
-      "step_ms": 42.44191299949307
+      "det_ms": 42.47613200277556,
+      "total_inf_ms": 42.47613200277556,
+      "step_ms": 42.482548000407405
     },
     {
       "face_detected": false,
-      "det_ms": 42.767159997310955,
-      "total_inf_ms": 42.767159997310955,
-      "step_ms": 42.77524700592039
+      "det_ms": 44.451547000790015,
+      "total_inf_ms": 44.451547000790015,
+      "step_ms": 44.458123011281714
     },
     {
       "face_detected": false,
-      "det_ms": 41.872655994666275,
-      "total_inf_ms": 41.872655994666275,
-      "step_ms": 41.881613004079554
+      "det_ms": 45.881461002863944,
+      "total_inf_ms": 45.881461002863944,
+      "step_ms": 45.88968199095689
     },
     {
       "face_detected": false,
-      "det_ms": 42.18886700255098,
-      "total_inf_ms": 42.18886700255098,
-      "step_ms": 42.19852399546653
+      "det_ms": 45.14341500180308,
+      "total_inf_ms": 45.14341500180308,
+      "step_ms": 45.149311001296155
     },
     {
       "face_detected": false,
-      "det_ms": 41.98200399696361,
-      "total_inf_ms": 41.98200399696361,
-      "step_ms": 41.98723599984078
+      "det_ms": 46.85301100835204,
+      "total_inf_ms": 46.85301100835204,
+      "step_ms": 46.857915003784
     },
     {
       "face_detected": false,
-      "det_ms": 41.079771996010095,
-      "total_inf_ms": 41.079771996010095,
-      "step_ms": 41.086400000494905
+      "det_ms": 46.005970987607725,
+      "total_inf_ms": 46.005970987607725,
+      "step_ms": 46.011067999643274
     },
     {
       "face_detected": false,
-      "det_ms": 41.590736000216566,
-      "total_inf_ms": 41.590736000216566,
-      "step_ms": 41.59551799966721
+      "det_ms": 30.714477004949003,
+      "total_inf_ms": 30.714477004949003,
+      "step_ms": 30.717677989741787
     },
     {
       "face_detected": false,
-      "det_ms": 24.1501700002118,
-      "total_inf_ms": 24.1501700002118,
-      "step_ms": 24.153587997716386
+      "det_ms": 21.231995997368358,
+      "total_inf_ms": 21.231995997368358,
+      "step_ms": 21.235075997537933
     }
   ]
 }

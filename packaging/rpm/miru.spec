@@ -14,7 +14,7 @@
 Name:           miru
 Version:        0.1.3
 Release:        1
-Summary:        Offline RGB face unlock for Linux with 5-model Apache-2.0 anti-spoofing, eyes-open attention gate, and TPM 2.0 sealing
+Summary:        Offline RGB face unlock for Linux with 4-model Apache-2.0 anti-spoofing, eyes-open attention gate, and TPM 2.0 sealing
 License:        MIT
 URL:            https://github.com/Blizl/miru
 ExclusiveArch:  x86_64 aarch64
@@ -30,7 +30,7 @@ Requires:       tpm2-tss
 
 %description
 Miru provides local root-isolated biometric face unlock for Linux lock screens
-and PAM services with a 5-model Apache-2.0 anti-spoofing ensemble (<7% spoof
+and PAM services with a 4-model Apache-2.0 anti-spoofing ensemble (<7% spoof
 rate across photos, masks, and video replays), eyes-open attention gate,
 TPM 2.0 master-key sealing, SELinux policy module, and ChaCha20-Poly1305 encrypted
 per-user templates.

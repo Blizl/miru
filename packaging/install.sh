@@ -348,7 +348,7 @@ else
   fi
 fi
 
-# 4. Fetch & stage the 8 default production models from benchmarks/selection.json
+# 4. Fetch & stage the 7 default production models from benchmarks/selection.json
 SELECTION_PATH="$REPO_ROOT/benchmarks/selection.json"
 if [[ -f "$SELECTION_PATH" ]]; then
   if [[ "$DRY_RUN" -eq 0 && -x "$SCRIPT_DIR/fetch-models.sh" ]]; then

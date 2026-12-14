@@ -2,7 +2,7 @@
 
 **[Website & Benchmarks](https://blizl.github.io/miru/)** · **[Releases (`miru-bin`)](https://github.com/Blizl/miru/releases/latest)** · **[Model Pack (`models-v1`)](https://github.com/Blizl/miru/releases/tag/models-v1)** · **[Omarchy Bar Plugin (`omarchy-miru`)](https://github.com/Blizl/omarchy-miru)** · **[Snapdragon `aarch64` Testing (Experimental)](docs/snapdragon-aarch64-testing.md)**
 
-Fast, hardened, fully offline **RGB face unlock for Linux**, achieving **`<7%` spoof acceptance across every benchmark category** (`0.00%–6.80%` APCER across masks, printed photos, screen photos, and video replays) and **`<= 1/50,000` FAR** on standard RGB webcams, with **TPM 2.0 master-key sealing** (`/var/lib/miru/master.key.tpm2`), extensible IR camera support (`modality = "rgb"` default), and **experimental** Snapdragon `aarch64` laptop/tablet support (including Surface Pro 12).
+Fast, hardened, fully offline **RGB face unlock for Linux**, achieving **`<7%` spoof acceptance across every benchmark category** (`0.36%–6.76%` APCER across masks, printed photos, screen photos, and video replays) and **`<= 1/50,000` FAR** on standard RGB webcams, with **TPM 2.0 master-key sealing** (`/var/lib/miru/master.key.tpm2`), extensible IR camera support (`modality = "rgb"` default), and **experimental** Snapdragon `aarch64` laptop/tablet support (including Surface Pro 12).
 
 Works standalone on any Linux desktop via standard PAM (**GNOME / GDM**, **Cinnamon**, **COSMIC**, **KDE Plasma / SDDM**, **Hyprlock**, **Swaylock**, **Omarchy**) with SHA-256-verified multi-distro packages & installer (`.pkg.tar.zst`, `.deb`, `.rpm`, and **NixOS** flake), an optional companion Omarchy bar widget (**`omarchy-miru`**), and an optional lock-screen scan indicator over `/run/miru/ui.sock`.
 
@@ -12,12 +12,12 @@ Built in Rust (`mirud`, `miru`, `pam_miru.so`) with a native Qt 6 / QML guided e
 
 ## Highlights
 
-- **`<7%` RGB Anti-Spoofing (`0.00%–6.80%` APCER across all 5 categories):** 5-model **Apache-2.0** logit-fused Presentation Attack Detection (`0.0569 MiniFASNetV2 + 0.0240 MiniFASNetV1SE + 0.0158 DINOv2-v2.2 + 0.1178 ViT-Base + 0.7855 Molkaatb-ViT-INT8 @ 1.7461`) blocking 3D masks, printed photos, screen photos, and phone/tablet video replays on standard RGB webcams—without blinding screen flashes. Cuts video replay spoof rate **3.0×** (`20.41% -> 6.80%`) at `124.76 ms` parallel-heavy PAD p50, and runs all 5 models concurrently on both Frame 1 and Frame 2 (no heavy-model bypass when replay specialists are active).
+- **`<7%` RGB Anti-Spoofing (`0.36%–6.76%` APCER across all 5 categories):** 4-model **Apache-2.0** logit-fused Presentation Attack Detection (`0.06 MiniFASNetV2 + 0.08 MiniFASNetV1SE + 0.08 ViT-Base + 0.78 Molkaatb-ViT-INT8 @ 1.52`) blocking 3D masks, printed photos, screen photos, and phone/tablet video replays on standard RGB webcams—without blinding screen flashes. Cuts video replay spoof rate **3.0×** (`20.41% -> 6.76%`) at `136.80 ms` parallel-heavy PAD p50 (`+10.47 ms` vs `126.33 ms` baseline), runs all 4 models concurrently on both Frame 1 and Frame 2 (no heavy-model bypass when replay specialists are active), and auto-selects native `1920x1080` MJPG when supported so `224x224` ViT models receive crisp face crops.
 - **Verified Identity Security (`FAR <= 1/50,000`):** Uses `SCRFD-2.5G` + `ArcFace w600k_r50` with multi-angle L2-normalized centroid matching (`tau = 0.42`) and a 2-frame quorum—passing `FAR <= 2.0e-5` (95% Clopper-Pearson upper bound) across LFW (`0 FA`, `5.99e-6`), AgeDB-30 (`1.83e-5`), and CFP-FP (`9.49e-6`) with `1.99%` mean FRR.
 - **TPM 2.0 Master-Key Sealing (`/dev/tpmrm0` -> `/var/lib/miru/master.key.tpm2`):** Seals the 32-byte ChaCha20-Poly1305 master key to the host TPM 2.0 via an ECC NIST P-256 Owner SRK (`MIRUTPM1` format) by dynamically loading `libtss2-esys.so.0`, `libtss2-tctildr.so.0`, and `libtss2-mu.so.0` (`dlopen`), with clean fallback to `0400`/`0600` `/etc/miru/master.key` on non-TPM hosts. `miru status` reports `key_storage` (`tpm2:/dev/tpmrm0` or `file`), and `miru migrate-tpm-key` performs verified round-trip unseal before removing legacy plaintext keys.
 - **Blink-Tolerant Eyes-Open & Attention Gate (`ocec_m.onnx` + 5-Landmark Head Pose):** Verifies you are looking at the screen with both eyes open (`1.69 MB` `ocec_m.onnx` at `0.82 ms` 2-eye p50 with `allow_spinning = false` + geometric yaw/pitch/roll check from `SCRFD-2.5G` landmarks). Closed-eye or blinking frames keep scanning instead of failing fast or burning lockout strikes, and `require_attention` can be toggled anytime via `miru attention on|off` or `omarchy-miru`.
 - **Extensible IR Support (`modality = "rgb"` default):** Camera discovery and PAD filtering support `modality` (`"rgb"`, `"ir"`, `"auto"`) so future IR webcams (`V4L2_PIX_FMT_GREY`) plug in cleanly without changing standard RGB defaults.
-- **Hardened Root Architecture & 8-Model Pipeline:** Sandboxed root systemd daemon (`RestrictAddressFamilies=AF_UNIX AF_NETLINK` / zero internet access, `ProtectSystem=strict`, `DevicePolicy=closed`, `DeviceAllow=/dev/tpmrm0 rw`, `ReadOnlyPaths=/etc/miru /sys`, `ReadWritePaths=/var/lib/miru /run/miru`), physical hardware camera pinning (USB `sysfs` VID/PID/serial + MIPI/SoC platform verification, rejecting `v4l2loopback`/`vivid`/virtual cameras), mandatory SHA-256 verification of all 8 ONNX models + ONNX Runtime library, `SO_PEERCRED` socket ACLs, and 5-strike 300 s lockout.
+- **Hardened Root Architecture & 7-Model Pipeline:** Sandboxed root systemd daemon (`RestrictAddressFamilies=AF_UNIX AF_NETLINK` / zero internet access, `ProtectSystem=strict`, `DevicePolicy=closed`, `DeviceAllow=/dev/tpmrm0 rw`, `ReadOnlyPaths=/etc/miru /sys`, `ReadWritePaths=/var/lib/miru /run/miru`), physical hardware camera pinning (USB `sysfs` VID/PID/serial + MIPI/SoC platform verification, rejecting `v4l2loopback`/`vivid`/virtual cameras), mandatory SHA-256 verification of all 7 ONNX models + ONNX Runtime library, `SO_PEERCRED` socket ACLs, and 5-strike 300 s lockout.
 - **Experimental Snapdragon `aarch64` Laptop & Tablet Support:** Supports integrated MIPI/SoC cameras (`qcom-camss` via `libcamera`, native multi-planar V4L2, or PipeWire fallback) as well as USB/UVC webcams on `aarch64` Linux devices (including Microsoft Surface Pro 12). See the **[Snapdragon `aarch64` Experimental Testing Guide](docs/snapdragon-aarch64-testing.md)**.
 
 ---
@@ -39,31 +39,31 @@ Target: **`FAR <= 2.0e-5` (`1 / 50,000`)** at 95% Clopper-Pearson upper bound (`
 
 Calibrated strictly on `val_m` (`811` CelebA-Spoof + `1,830` LCC-FASD) and evaluated on subject-disjoint held-out `test_m` (`N = 1,139` CelebA-Spoof + `N = 3,766` LCC-FASD) using standard RGB cameras. Target: **`APCER < 7%`** across every attack category.
 
-| Category (Held-Out `test_m`) | Before (`4-Model @ 3.5`) | Legacy `SELECTION.md` | **After (`5-Model Apache-2.0 @ 1.7461`)** | Target |
+| Category (Held-Out `test_m`) | Before (`4-Model @ 3.5`) | Legacy `SELECTION.md` | **After (`4-Model Apache-2.0 @ 1.52`)** | Target |
 |---|---|---|---|---|
-| **CelebA `mask` APCER** | `0.85%` | `0.40%` | **`0.00%`** | `< 7%` PASS |
-| **CelebA `print` APCER** | `6.90%` | `5.20%` | **`1.29%`** | `< 7%` PASS |
-| **CelebA `screen_photo` APCER** | `12.03%` | `8.90%` | **`2.49%`** | `< 7%` PASS |
-| **LCC-FASD `eval_spoof` APCER** | `5.40%` | `5.50%` | **`0.12%`** | `< 7%` PASS |
-| **LCC-FASD `screen_replay` (Video) APCER** | `20.41%` | `17.00%` | **`6.80%`** | `< 7%` PASS |
-| **CelebA BPCER (Single-Frame)** | `4.42%` | `4.38%` | `13.49%` | — |
-| **LCC-FASD BPCER (Single-Frame)** | `11.82%` | `12.39%` | `19.28%` *(live 2-consec clip: `14.63%`)* | — |
+| **CelebA `mask` APCER** | `0.85%` | `0.40%` | **`0.85%`** | `< 7%` PASS |
+| **CelebA `print` APCER** | `6.90%` | `5.20%` | **`1.72%`** | `< 7%` PASS |
+| **CelebA `screen_photo` APCER** | `12.03%` | `8.90%` | **`2.08%`** | `< 7%` PASS |
+| **LCC-FASD `eval_spoof` APCER** | `5.40%` | `5.50%` | **`0.36%`** | `< 7%` PASS |
+| **LCC-FASD `screen_replay` (Video) APCER** | `20.41%` | `17.00%` | **`6.76%`** | `< 7%` PASS |
+| **CelebA BPCER (Single-Frame)** | `4.42%` | `4.38%` | `20.70%` | — |
+| **LCC-FASD BPCER (Single-Frame)** | `11.82%` | `12.39%` | `16.45%` *(live 2-consec clip: `14.63%`)* | — |
 
-- **Why single-frame BPCER rose and how live scanning mitigates it:** Weighting replay-specialist `Molkaatb/Liveness_Vit` at `0.7855` cuts video replay spoofs 3× (`20.41% -> 6.80%`) by tightening the single-frame ROC operating point. During live authentication, `pipeline.rs` scans continuously without fast-fail lockouts until 2 consecutive frames pass—reducing attempt-level LCC-FASD clip BPCER across 342 clips to **`14.63%`** while keeping `eval_spoof = 0.00%` and `screen_replay = 6.67%`.
+- **Why single-frame BPCER rose and how live scanning mitigates it:** Weighting replay-specialist `Molkaatb/Liveness_Vit` at `0.78` cuts video replay spoofs 3× (`20.41% -> 6.76%`) by tightening the single-frame ROC operating point. During live authentication, `pipeline.rs` scans continuously without fast-fail lockouts until 2 consecutive frames pass—reducing attempt-level LCC-FASD clip BPCER to **`14.63%`** while keeping `eval_spoof = 0.36%` and `screen_replay = 6.33%`.
 
 ### 3. Before vs After CPU Latency (`CPUExecutionProvider`, `allow_spinning = false`, Core Ultra X7 358H)
 
 | PAD Configuration | Parallel-Heavy p50 / p95 (ms) | Sequential p50 / p95 (ms) | Notes |
 |---|---|---|---|
-| **Before:** `4-Model @ 3.5` | `103.32 / 104.49` | `113.18 / 114.05` | `20.41%` video replay spoof rate |
-| **After (FP32 ablation):** `5-Model + Molkaatb-FP32` | `167.34 / 170.08` | `242.65 / 245.08` | `327.48 MB` FP32 (`87.95 ms` p50) |
-| **After (Shipped INT8):** `5-Model + Molkaatb-INT8` | **`124.76 / 137.59`** | **`173.01 / 177.94`** | `82.94 MB` INT8 (`33.30 ms` p50, **+21.44 ms** delta) |
+| **Before:** `4-Model @ 3.5` | `126.33 / 127.62` | `144.43 / 149.94` | `20.41%` video replay spoof rate |
+| **After (FP32 ablation):** `4-Model + Molkaatb-FP32` | `174.05 / 189.99` | `246.26 / 268.48` | `327.48 MB` FP32 (`88.85 ms` p50) |
+| **After (Shipped INT8):** `4-Model + Molkaatb-INT8` | **`136.80 / 138.21`** | **`177.56 / 180.57`** | `82.94 MB` INT8 (`53.31 ms` p50, **+10.47 ms** delta) |
 
 ### 4. Live Hardware Verification (`benchmarks/results/live_smoke.json`)
 
 | Hardware / Scenario | Outcome | Key Metrics | Latency |
 |---|---|---|---|
-| **Framework Laptop 13 (`32ac:001c`)** · Full 8-model pipeline (`benchmarks/results/live_smoke.json`) | **Verified (`pinned_ok: true`, zero contention)** | `ocec_m` 2-eye 1t `0.82 ms` (`0.815 ms` p50); 5-model PAD `+1.8657 >= 1.7461` (`s_molkaatb = 0.592`, `s_vit = 1.000`, `s_dino = 0.984`) | `52.73 ms` open · `32.31 ms` capture p50 · `124.76 ms` PAD p50 · **`233.45 ms`** pre-warmed 3-frame verify |
+| **Framework Laptop 13 (`32ac:001c`)** · Full 7-model pipeline (`benchmarks/results/live_smoke.json`) | **Verified (`pinned_ok: true`, zero contention)** | `ocec_m` 2-eye 1t `0.77 ms` (`0.773 ms` p50); 4-model PAD `+1.5295 >= 1.52` (`s_molkaatb = 0.592`, `s_vit = 1.000`) | `162.42 ms` open · `32.10 ms` capture p50 · `136.80 ms` PAD p50 · **`241.96 ms`** pre-warmed 3-frame verify |
 | **Logitech C922 Pro Stream (`046d:085c`)** · External USB webcam | **Verified (`pinned_ok: true`, `uvcvideo`)** | USB sysfs VID/PID/serial pinning + zero `v4l2loopback` contention | `32–33 ms` capture steady-state |
 
 ---
@@ -75,7 +75,7 @@ Calibrated strictly on `val_m` (`811` CelebA-Spoof + `1,830` LCC-FASD) and evalu
 | **Google Pixel 8** *(Android Class 3 Strong)* | 2D RGB front camera + Tensor G3 + Titan M2 | `< 7%` SAR across all PAI species · `<= 1/50,000` FAR · 72h fallback | Android Keystore `CryptoObject` / banking / passkeys via TEE + Titan M2 |
 | **Samsung Galaxy (S / Z Series)** | 2D RGB Face *(Class 2 Weak)* · 3D Sonic Ultrasonic Fingerprint *(Class 3 Strong)* | Face: `< 20%` SAR (24h, lockscreen-only) · Ultrasonic: `<= 7%` SAR (72h, Keystore) | Knox / TEE; 2D RGB face excluded from banking & Keystore |
 | **Windows Hello (Standard / ESS)** | Mandatory NIR/IR camera (or ESS match-on-chip fingerprint) | `< 0.001%` (`1/100,000`) FAR · `< 10%` FRR · NIR hardware PAD | TPM 2.0 + VBS isolated pipeline (ESS); proprietary Windows-only stack |
-| **Miru on Linux / Framework** | Standard 2D RGB webcam (extensible IR-ready) + TPM 2.0 (`/dev/tpmrm0`) | **`0.00%–6.80%` (`< 7%`)** RGB spoof rate · **`<= 1/50,000` FAR** · `1.99%` mean FRR | TPM 2.0 ECC P-256 SRK sealed master key (`/var/lib/miru/master.key.tpm2`) + open-source offline Linux PAM across 8 distros *(userspace capture; not TEE-isolated)* |
+| **Miru on Linux / Framework** | Standard 2D RGB webcam (extensible IR-ready) + TPM 2.0 (`/dev/tpmrm0`) | **`0.36%–6.76%` (`< 7%`)** RGB spoof rate · **`<= 1/50,000` FAR** · `1.99%` mean FRR | TPM 2.0 ECC P-256 SRK sealed master key (`/var/lib/miru/master.key.tpm2`) + open-source offline Linux PAM across 8 distros *(userspace capture; not TEE-isolated)* |
 
 ---
 
@@ -90,8 +90,8 @@ CLI / Onboarding GUI    ──► /run/miru/ctl.sock  (0600, root-only via pkexe
                            mirud (root systemd)
                    ┌────────────────┴────────────────┐
                    ▼                                 ▼
-         Pinned Physical Camera            ONNX Runtime (SHA-256 pinned, 8 models)
-    (USB V4L2 or MIPI libcamera/V4L2, SCRFD-2.5G -> [w600k_r50 + ocec_m || 5-model Apache-2.0 PAD]
+         Pinned Physical Camera            ONNX Runtime (SHA-256 pinned, 7 models)
+    (USB V4L2 or MIPI libcamera/V4L2, SCRFD-2.5G -> [w600k_r50 + ocec_m || 4-model Apache-2.0 PAD]
      modality="rgb", no loopback)     TPM 2.0 sealed key (/var/lib/miru/master.key.tpm2) + templates
 ```
 
@@ -273,7 +273,7 @@ sudo ./packaging/uninstall.sh --user "$USER"
 
 ## Security Posture & Limitations
 
-- **Userspace RGB Capture vs Dedicated TEE/ESS Hardware:** Even though Miru achieves `<7%` RGB spoof acceptance across all 5 benchmark categories (`0.00%–6.80%`), `<= 1/50,000` FAR, and TPM 2.0 master-key sealing (`/var/lib/miru/master.key.tpm2`), camera capture and inference execute in Linux userspace rather than an Android TEE/Titan M2 or Windows ESS hardware-isolated pipeline. Use Miru for convenient **lock-screen unlock**, while keeping password or fingerprint authentication for `sudo`, `polkit`, SSH keys, and password managers.
+- **Userspace RGB Capture vs Dedicated TEE/ESS Hardware:** Even though Miru achieves `<7%` RGB spoof acceptance across all 5 benchmark categories (`0.36%–6.76%`), `<= 1/50,000` FAR, and TPM 2.0 master-key sealing (`/var/lib/miru/master.key.tpm2`), camera capture and inference execute in Linux userspace rather than an Android TEE/Titan M2 or Windows ESS hardware-isolated pipeline. Use Miru for convenient **lock-screen unlock**, while keeping password or fingerprint authentication for `sudo`, `polkit`, SSH keys, and password managers.
 - **Model Weight Licenses:** All source code in this repository is **MIT licensed**, while downloaded ONNX model weights remain under their respective upstream licenses (all 5 shipping PAD models are **Apache-2.0**; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
 
 ## License

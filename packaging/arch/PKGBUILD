@@ -2,7 +2,7 @@
 pkgname=miru-bin
 pkgver=0.1.3
 pkgrel=1
-pkgdesc="Offline RGB face unlock for Linux with 5-model Apache-2.0 anti-spoofing (<7% spoof rate), eyes-open attention gate, and TPM 2.0 key sealing (aarch64 experimental)"
+pkgdesc="Offline RGB face unlock for Linux with 4-model Apache-2.0 anti-spoofing (<7% spoof rate), eyes-open attention gate, and TPM 2.0 key sealing (aarch64 experimental)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Blizl/miru"
 license=('MIT')

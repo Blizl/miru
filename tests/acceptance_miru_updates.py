@@ -416,29 +416,28 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
         assert p.is_file(), f"Missing required file: {p}"
 
     sel = json.loads(sel_path.read_text(encoding="utf-8"))
-    assert abs(float(sel["pad"]["threshold"]) - 1.7461) < 1e-4, sel["pad"]
+    assert abs(float(sel["pad"]["threshold"]) - 1.52) < 1e-4, sel["pad"]
     assert sel["pad"].get("score_space") == "logit", sel["pad"]
     pad_weights = {m["name"]: round(float(m["weight"]), 4) for m in sel["pad"]["models"]}
     assert pad_weights == {
-        "2.7_80x80_MiniFASNetV2": 0.0569,
-        "4_0_0_80x80_MiniFASNetV1SE": 0.024,
-        "dinov2_liveness": 0.0158,
-        "vit_liveness": 0.1178,
-        "molkaatb_liveness": 0.7855,
+        "2.7_80x80_MiniFASNetV2": 0.06,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.08,
+        "vit_liveness": 0.08,
+        "molkaatb_liveness": 0.78,
     }, pad_weights
     assert all(m.get("license") == "Apache-2.0" for m in sel["pad"]["models"]), sel["pad"]["models"]
     assert sel["attention"]["model"] == "ocec_m", sel["attention"]
 
     pad_res = json.loads(pad_res_path.read_text(encoding="utf-8"))
     locked = pad_res["locked_selection"]
-    assert abs(float(locked["threshold"]) - 1.7461) < 1e-4, locked
+    assert abs(float(locked["threshold"]) - 1.52) < 1e-4, locked
     cs_sp = locked["by_dataset"]["celeba_spoof"]["apcer_by_species"]
     lcc_sp = locked["by_dataset"]["lcc_fasd"]["apcer_by_species"]
     for cat, val in {**cs_sp, **lcc_sp}.items():
         assert float(val) < 0.07, f"Category {cat} APCER {val} >= 0.07"
     lat_ba = pad_res["latency"]["cascade_before_after"]
     assert float(lat_ba["before_4model_parallel_heavy"]["p50_ms"]) > 0.0
-    assert float(lat_ba["after_5model_int8_parallel_heavy"]["p50_ms"]) > 0.0
+    assert float(lat_ba["after_4model_int8_parallel_heavy"]["p50_ms"]) > 0.0
 
     smoke = json.loads(smoke_path.read_text(encoding="utf-8"))
     cp = smoke["camera_pin"]
@@ -448,11 +447,12 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     assert smoke["pre_open_contention"]["uncontended"] is True, smoke["pre_open_contention"]
     assert smoke["post_close_contention"]["uncontended"] is True, smoke["post_close_contention"]
     assert smoke["pipeline"]["attention_model"] == "ocec_m.onnx", smoke["pipeline"]
-    assert len(smoke["pipeline"]["pad_models"]) == 5, smoke["pipeline"]["pad_models"]
-    for req_m in ("vit_liveness.onnx", "dinov2_liveness.onnx", "molkaatb_liveness.onnx"):
+    assert len(smoke["pipeline"]["pad_models"]) == 4, smoke["pipeline"]["pad_models"]
+    for req_m in ("vit_liveness.onnx", "molkaatb_liveness.onnx"):
         assert req_m in smoke["pipeline"]["pad_models"], smoke["pipeline"]
+    assert "dinov2_liveness.onnx" not in smoke["pipeline"]["pad_models"], smoke["pipeline"]
     assert "mobilevitv2_liveness.onnx" not in smoke["pipeline"]["pad_models"], smoke["pipeline"]
-    assert abs(float(smoke["pipeline"]["pad_threshold"]) - 1.7461) < 1e-4, smoke["pipeline"]
+    assert abs(float(smoke["pipeline"]["pad_threshold"]) - 1.52) < 1e-4, smoke["pipeline"]
 
     att_bench = smoke["attention_benchmark"]
     for tkey in ("threads_1", "threads_2"):
@@ -487,10 +487,9 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     html = html_path.read_text(encoding="utf-8")
     notices = notices_path.read_text(encoding="utf-8")
     for label, text in (("SELECTION.md", sel_md), ("README.md", readme), ("docs/index.html", html)):
-        assert "1.7461" in text, f"{label} missing threshold 1.7461"
+        assert "1.52" in text, f"{label} missing threshold 1.52"
         assert "molkaatb" in text.lower(), f"{label} missing Molkaatb"
-        assert "dinov2" in text.lower(), f"{label} missing DINOv2"
-        for tok in ("0.0569", "0.0240", "0.0158", "0.1178", "0.7855", "0.00%", "1.29%", "2.49%", "0.12%", "6.80%", "124.76", "103.32"):
+        for tok in ("0.06", "0.08", "0.78", "0.85%", "1.72%", "2.08%", "0.36%", "6.76%", "136.80", "126.33"):
             assert tok in text, f"{label} missing locked metric/weight {tok!r}"
         assert "ocec_m" in text.lower() or "ocec-m" in text.lower(), f"{label} missing ocec_m"
         assert "32ac:001c" in text, f"{label} missing Framework pin 32ac:001c"

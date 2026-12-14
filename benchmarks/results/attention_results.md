@@ -9,8 +9,8 @@
 
 | Config | 1-Eye p50 (ms) | 1-Eye p95 (ms) | 2-Eye Pair p50 (ms) | 2-Eye Pair p95 (ms) |
 |---|---|---|---|---|
-| `intra_threads = 1` | 0.408 | 0.413 | 0.815 | 0.822 |
-| `intra_threads = 2` | 0.417 | 0.423 | 0.834 | 0.848 |
+| `intra_threads = 1` | 0.385 | 0.406 | 0.773 | 0.835 |
+| `intra_threads = 2` | 0.426 | 0.478 | 0.848 | 0.989 |
 
 ## Geometric 5-Landmark Head-Pose Sanity: `PASS`
 
@@ -30,6 +30,6 @@
 ## Reference Face Probe (`det + [rec + att || pad]`)
 
 - **Image:** `assets/datasets/lfw/lfw_funneled/AJ_Cook/AJ_Cook_0001.jpg`
-- **Stage ms:** `det=9.81`, `rec=38.34`, `att=1.80`, `pad=184.84`, `total=195.32`
-- **PAD Score:** `1.8657` (threshold `1.7461`, passed=`True`)
+- **Stage ms:** `det=10.61`, `rec=38.68`, `att=2.00`, `pad=165.13`, `total=176.24`
+- **PAD Score:** `1.5295` (threshold `1.52`, passed=`True`)
 - **Attention:** `passed=False`, `left_open=0.23784`, `right_open=0.84102`

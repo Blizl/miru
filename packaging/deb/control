@@ -9,7 +9,7 @@ Depends: libc6 (>= 2.36), libpam0g, libturbojpeg0 | libturbojpeg, libstdc++6, li
 Recommends: miru-enroll, libtss2-esys-3.0.2-0 | libtss2-esys-3.0.2-0t64, libtss2-tctildr0 | libtss2-tctildr0t64, libtss2-mu0 | libtss2-mu-4.0.1-0t64
 Description: Offline RGB face unlock for Linux with <7% spoof rate and TPM 2.0
  Miru provides local root-isolated biometric face unlock for Linux lock screens
- and PAM services with a 5-model Apache-2.0 anti-spoofing ensemble (<7% spoof
+ and PAM services with a 4-model Apache-2.0 anti-spoofing ensemble (<7% spoof
  rate across photos, masks, and video replays), eyes-open attention gate,
  TPM 2.0 master-key sealing, and ChaCha20-Poly1305 encrypted per-user templates.
  Experimental support for Snapdragon / aarch64 Linux laptops and tablets.

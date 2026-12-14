@@ -26,3 +26,6 @@ __pycache__/
 .DS_Store
 *.swp
 *.swo
+
+# Local-only engineering history & scratch notes (never commit/publish)
+/INTERNAL_HISTORY.md

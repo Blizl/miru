@@ -108,7 +108,7 @@ def main() -> None:
         f"max_roll_deg = {float(att.get('max_roll_deg', 25.0)):.1f}",
         "",
         "[pad]",
-        f"threshold = {float(pad.get('threshold', 1.7461)):.6f}",
+        f"threshold = {float(pad.get('threshold', 1.52)):.6f}",
     ])
     if pad.get("score_space"):
         lines.append(f"score_space = {toml_str(str(pad['score_space']))}")

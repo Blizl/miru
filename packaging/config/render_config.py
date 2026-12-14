@@ -305,6 +305,41 @@ def detect_camera_config(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> lis
     ]
 
 
+def detect_camera_resolution(device: str) -> tuple[int, int]:
+    """Select native 1080p (or 720p) MJPG when supported so 224x224 ViT PAD models get crisp face crops."""
+    v4l2 = shutil.which("v4l2-ctl")
+    if not v4l2 or not device or not pathlib.Path(device).exists():
+        return (640, 480)
+    try:
+        proc = subprocess.run(
+            [v4l2, f"--device={device}", "--list-formats-ext"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return (640, 480)
+    if proc.returncode != 0:
+        return (640, 480)
+
+    in_mjpg = False
+    mjpg_sizes: set[tuple[int, int]] = set()
+    for line in proc.stdout.splitlines():
+        if re.match(r"^\s*\[\d+\]:\s*'([^']+)'", line):
+            in_mjpg = "'MJPG'" in line
+            continue
+        if in_mjpg:
+            m = re.search(r"Size:\s+Discrete\s+(\d+)x(\d+)", line)
+            if m:
+                mjpg_sizes.add((int(m.group(1)), int(m.group(2))))
+
+    for target in ((1920, 1080), (1280, 720)):
+        if target in mjpg_sizes:
+            return target
+    return (640, 480)
+
+
 def render_from_selection(
     selection: dict | None,
     models_dir: str,
@@ -342,7 +377,7 @@ def render_from_selection(
     max_roll_deg = float(att.get("max_roll_deg", 25.0))
     att_intra_threads = int(att.get("intra_threads", 2) or 2)
 
-    pad_threshold = float(pad.get("threshold", 1.7461) or 1.7461)
+    pad_threshold = float(pad.get("threshold", 1.52) or 1.52)
     pad_score_space = pad.get("score_space") or "logit"
     pad_models = pad.get("models", [])
     if not isinstance(pad_models, list):
@@ -371,10 +406,17 @@ def render_from_selection(
     flash_min_asym = float(flash.get("min_shading_asymmetry", 0.08) or 0.08)
 
     cam_lines = detect_camera_config()
+    cam_dev = "/dev/video0"
+    for cl in cam_lines:
+        m = re.match(r'^device\s*=\s*"([^"]+)"', cl)
+        if m:
+            cam_dev = m.group(1)
+            break
+    cam_w, cam_h = detect_camera_resolution(cam_dev)
     cam_lines.extend([
         'modality = "rgb"',
-        "width = 640",
-        "height = 480",
+        f"width = {cam_w}",
+        f"height = {cam_h}",
         "fps = 30",
         "reject_v4l2loopback = true",
     ])
