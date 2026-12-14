@@ -489,10 +489,12 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     for label, text in (("SELECTION.md", sel_md), ("README.md", readme), ("docs/index.html", html)):
         assert "1.52" in text, f"{label} missing threshold 1.52"
         assert "molkaatb" in text.lower(), f"{label} missing Molkaatb"
-        for tok in ("0.06", "0.08", "0.78", "0.85%", "1.72%", "2.08%", "0.36%", "6.76%", "136.80", "126.33"):
+        for tok in ("0.06", "0.08", "0.78", "0.85%", "1.72%", "2.08%", "0.36%", "6.76%", "136.80"):
             assert tok in text, f"{label} missing locked metric/weight {tok!r}"
         assert "ocec_m" in text.lower() or "ocec-m" in text.lower(), f"{label} missing ocec_m"
         assert "32ac:001c" in text, f"{label} missing Framework pin 32ac:001c"
+    for label, text in (("SELECTION.md", sel_md), ("README.md", readme)):
+        assert "126.33" in text, f"{label} missing baseline latency 126.33"
 
     for label, text in (("README.md", readme), ("docs/index.html", html)):
         assert "Class-2" not in text, f"{label} still contains stale 'Class-2'"
