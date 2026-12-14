@@ -238,10 +238,11 @@ def test_render_config_py(repo_root: pathlib.Path, work_dir: pathlib.Path) -> No
         assert parsed["security"]["ort_dylib_sha256"] == exp_sha, (arch_arg, parsed["security"])
         assert parsed["camera"]["reject_v4l2loopback"] is True
         assert parsed["camera"].get("modality") == "rgb", parsed["camera"]
-        assert abs(float(parsed["pad"]["threshold"]) - 1.52) < 1e-4, parsed["pad"]
+        assert abs(float(parsed["pad"]["threshold"]) - 2.09) < 1e-4, parsed["pad"]
         assert len(parsed["pad"]["models"]) == 4, parsed["pad"]
         pad_names = [m["name"] for m in parsed["pad"]["models"]]
-        assert "molkaatb_liveness.onnx" in pad_names, pad_names
+        assert "convnext_tiny_liveness.onnx" in pad_names, pad_names
+        assert "dinov2_small_liveness.onnx" in pad_names, pad_names
         assert "dinov2_liveness.onnx" not in pad_names, pad_names
         assert "mobilevitv2_liveness.onnx" not in pad_names, pad_names
 

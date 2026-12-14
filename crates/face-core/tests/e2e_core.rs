@@ -378,24 +378,28 @@ fn ort_parity_and_latency_against_python_m1() {
     let emb_norm: f32 = inf.embedding.iter().map(|v| v * v).sum::<f32>().sqrt();
     assert!((emb_norm - 1.0).abs() < 1e-4, "embedding norm={emb_norm}");
     assert!(
-        (inf.pad_score - 1.67311).abs() < 0.15,
-        "Rust pad_score={} vs expected 1.67311 (probs={:?})",
+        inf.pad_score >= 2.09,
+        "Rust pad_score={} below threshold 2.09 (probs={:?})",
         inf.pad_score,
         inf.pad_model_probs
     );
 
-    // Frame-2 fast-confirm must NOT bypass molkaatb_liveness even when carry_pad_score is high.
+    // Frame-2 fast-confirm must NOT bypass ConvNeXt-Tiny or DINOv2-Small (weight > 0.25).
     let (_fc_score, fc_probs, _) = engine
         .run_pad_with_fast_confirm(&rgb, w, h, inf.detection.bbox_xywh(), Some(5.0))
         .expect("run_pad_with_fast_confirm");
     assert_eq!(
         fc_probs.len(),
         4,
-        "molkaatb_liveness must not be bypassed on Frame 2: {fc_probs:?}"
+        "heavy replay specialists must not be bypassed on Frame 2: {fc_probs:?}"
     );
     assert!(
-        fc_probs.iter().any(|(n, _)| n.contains("molkaatb")),
-        "expected molkaatb in Frame-2 probs: {fc_probs:?}"
+        fc_probs.iter().any(|(n, _)| n.contains("convnext_tiny")),
+        "expected convnext_tiny in Frame-2 probs: {fc_probs:?}"
+    );
+    assert!(
+        fc_probs.iter().any(|(n, _)| n.contains("dinov2_small")),
+        "expected dinov2_small in Frame-2 probs: {fc_probs:?}"
     );
 
     // IR frame modality with RGB-only PAD models must fail closed.
@@ -460,6 +464,38 @@ fn ort_parity_and_latency_against_python_m1() {
 }
 
 #[test]
+fn pad_convnext_dinov2_rust_matches_python_reference() {
+    let root = repo_root();
+    let img_path = root.join("benchmarks/assets/datasets/celeba_spoof/test/live/9760_526108.png");
+    if !img_path.is_file() {
+        eprintln!("[SKIP] {} not present", img_path.display());
+        return;
+    }
+    let cfg = load_config_from_selection(&root.join("benchmarks/assets/models"));
+    let engine = InferenceEngine::from_config(&cfg).expect("init InferenceEngine");
+    let img = image::open(&img_path).expect("open celeba sample").to_rgb8();
+    let (w, h) = img.dimensions();
+    let rgb = img.into_raw();
+    let inf = engine.infer_frame(&rgb, w, h).expect("infer").expect("face");
+    eprintln!(
+        "[RUST PARITY] pad_score={:+.6} pad_ms={:.2}ms probs={:?}",
+        inf.pad_score, inf.pad_ms, inf.pad_model_probs
+    );
+    assert!(
+        (inf.pad_score - 2.863615).abs() < 0.10,
+        "Rust pad_score={} drifted from Python reference +2.863615 (probs={:?})",
+        inf.pad_score,
+        inf.pad_model_probs
+    );
+    let (_fc_score, fc_probs, _) = engine
+        .run_pad_with_fast_confirm(&rgb, w, h, inf.detection.bbox_xywh(), Some(5.0))
+        .expect("run_pad_with_fast_confirm");
+    assert_eq!(fc_probs.len(), 4, "Frame-2 must run all 4 PAD models: {fc_probs:?}");
+    assert!(fc_probs.iter().any(|(n, _)| n.contains("convnext_tiny")));
+    assert!(fc_probs.iter().any(|(n, _)| n.contains("dinov2_small")));
+}
+
+#[test]
 fn live_dev_video0_pin_capture_infer_and_led_off() {
     let dev = Path::new("/dev/video0");
     if !dev.exists() {
@@ -519,10 +555,20 @@ fn live_dev_video0_pin_capture_infer_and_led_off() {
     let inf_res = engine
         .infer_frame(&f2.rgb, f2.width, f2.height)
         .expect("infer live frame");
-    eprintln!(
-        "[LIVE /dev/video0] open={open_ms:.1}ms f1={f1_ms:.1}ms f2={f2_ms:.1}ms face_detected={}",
-        inf_res.is_some()
-    );
+    if let Some(ref inf) = inf_res {
+        let (_fc_score, fc_probs, fc_ms) = engine
+            .run_pad_with_fast_confirm(&f2.rgb, f2.width, f2.height, inf.detection.bbox_xywh(), Some(5.0))
+            .expect("run_pad_with_fast_confirm");
+        assert_eq!(fc_probs.len(), 4, "Frame-2 must run all 4 PAD models: {fc_probs:?}");
+        eprintln!(
+            "[LIVE /dev/video0] open={open_ms:.1}ms f1={f1_ms:.1}ms f2={f2_ms:.1}ms face_detected=true pad_score={:+.3} pad_ms={:.1}ms fc_ms={:.1}ms probs={:?}",
+            inf.pad_score, inf.pad_ms, fc_ms, inf.pad_model_probs
+        );
+    } else {
+        eprintln!(
+            "[LIVE /dev/video0] open={open_ms:.1}ms f1={f1_ms:.1}ms f2={f2_ms:.1}ms face_detected=false"
+        );
+    }
 
     cam.close();
     let post_holders = device_holders(dev);
@@ -802,7 +848,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
     .unwrap();
     cam.close();
     assert!(
-        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.45 && pad_score >= 1.52),
+        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.45 && pad_score >= 2.09),
         "expected Unlocked, got {dec:?}"
     );
 
@@ -942,7 +988,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
                 pad_score,
                 flash_verified: true,
                 ..
-            } if similarity >= 0.45 && pad_score >= 1.52
+            } if similarity >= 0.45 && pad_score >= 2.09
         ),
         "expected Unlocked with flash_verified=true, got {dec_flash:?}"
     );

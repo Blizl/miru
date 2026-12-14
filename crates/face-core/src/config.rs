@@ -508,6 +508,8 @@ impl PadModelConfig {
         let (def_size, def_ch, def_norm, def_live) =
             if lower.contains("minifasnet") {
                 ([80, 80], ChannelOrder::BGR, PadNorm::Raw0_255, 1)
+            } else if lower.contains("convnext") || lower.contains("dinov2_small") {
+                ([224, 224], ChannelOrder::RGB, PadNorm::Half, 0)
             } else if lower.contains("dinov2") {
                 ([112, 112], ChannelOrder::RGB, PadNorm::Imagenet, 0)
             } else if lower.contains("mobilevitv2") {
@@ -574,7 +576,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             name: "2.7_80x80_MiniFASNetV2.onnx".to_string(),
             path: None,
             scale: 2.7,
-            weight: 0.06,
+            weight: 0.10,
             sha256: "ef8d885eec8c0799ca856e051bedbd9c551ad58620dc1f856f9463e73c560fc8".to_string(),
             input_size: Some([80, 80]),
             channel_order: Some(ChannelOrder::BGR),
@@ -587,7 +589,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             name: "4_0_0_80x80_MiniFASNetV1SE.onnx".to_string(),
             path: None,
             scale: 4.0,
-            weight: 0.08,
+            weight: 0.10,
             sha256: "4ec7ec93d9f8f90dff596fe56456226b01e38f91d3bf5d1f538a3dd86d1e7008".to_string(),
             input_size: Some([80, 80]),
             channel_order: Some(ChannelOrder::BGR),
@@ -597,11 +599,11 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             modality: PadModality::Rgb,
         },
         PadModelConfig {
-            name: "vit_liveness.onnx".to_string(),
+            name: "convnext_tiny_liveness.onnx".to_string(),
             path: None,
             scale: 1.2,
-            weight: 0.08,
-            sha256: "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf".to_string(),
+            weight: 0.40,
+            sha256: "4b14edfaf8f8d64b5b643bf05e02f788ebc852c0927610f45017e52abb9d612c".to_string(),
             input_size: Some([224, 224]),
             channel_order: Some(ChannelOrder::RGB),
             norm: Some(PadNorm::Half),
@@ -610,11 +612,11 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             modality: PadModality::Rgb,
         },
         PadModelConfig {
-            name: "molkaatb_liveness.onnx".to_string(),
+            name: "dinov2_small_liveness.onnx".to_string(),
             path: None,
             scale: 1.2,
-            weight: 0.78,
-            sha256: "0ec1478de3443ba00e3ad19649ce3ff15b864aeb01db638db9044a6e9e93ced4".to_string(),
+            weight: 0.40,
+            sha256: "d9b5653cc9b2722b44a153eb21cced5a07bf4cba8df94c498ff6ec6a8a45d0ea".to_string(),
             input_size: Some([224, 224]),
             channel_order: Some(ChannelOrder::RGB),
             norm: Some(PadNorm::Half),
@@ -626,7 +628,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
 }
 
 fn default_pad_threshold() -> f32 {
-    1.52
+    2.09
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1028,5 +1030,27 @@ detector_path = "/tmp/d.onnx"
         assert_eq!(dino.norm, PadNorm::Imagenet);
         assert_eq!(dino.live_index, 0);
         assert_eq!(dino.modality, PadModality::Any);
+
+        for name in ["convnext_tiny_liveness", "dinov2_small_liveness"] {
+            let m = PadModelConfig {
+                name: name.to_string(),
+                path: None,
+                scale: 1.2,
+                weight: 0.40,
+                sha256: String::new(),
+                input_size: None,
+                channel_order: None,
+                norm: None,
+                live_index: None,
+                intra_threads: None,
+                modality: PadModality::default(),
+            }
+            .resolve(dir);
+            assert_eq!(m.input_size, [224, 224]);
+            assert_eq!(m.channel_order, ChannelOrder::RGB);
+            assert_eq!(m.norm, PadNorm::Half);
+            assert_eq!(m.live_index, 0);
+            assert_eq!(m.modality, PadModality::Rgb);
+        }
     }
 }

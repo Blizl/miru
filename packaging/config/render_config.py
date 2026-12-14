@@ -377,7 +377,7 @@ def render_from_selection(
     max_roll_deg = float(att.get("max_roll_deg", 25.0))
     att_intra_threads = int(att.get("intra_threads", 2) or 2)
 
-    pad_threshold = float(pad.get("threshold", 1.52) or 1.52)
+    pad_threshold = float(pad.get("threshold", 2.09) or 2.09)
     pad_score_space = pad.get("score_space") or "logit"
     pad_models = pad.get("models", [])
     if not isinstance(pad_models, list):

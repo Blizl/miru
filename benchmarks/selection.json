@@ -34,7 +34,7 @@
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.06,
+        "weight": 0.10,
         "sha256": "ef8d885eec8c0799ca856e051bedbd9c551ad58620dc1f856f9463e73c560fc8",
         "license": "Apache-2.0",
         "source": "minivision-ai/Silent-Face-Anti-Spoofing"
@@ -46,51 +46,72 @@
         "channel_order": "BGR",
         "norm": "raw_0_255",
         "live_index": 1,
-        "weight": 0.08,
+        "weight": 0.10,
         "sha256": "4ec7ec93d9f8f90dff596fe56456226b01e38f91d3bf5d1f538a3dd86d1e7008",
         "license": "Apache-2.0",
         "source": "minivision-ai/Silent-Face-Anti-Spoofing"
       },
       {
-        "name": "vit_liveness",
+        "name": "convnext_tiny_liveness",
         "scale": 1.2,
         "input_size": [224, 224],
         "channel_order": "RGB",
         "norm": "half",
         "live_index": 0,
         "intra_threads": 4,
-        "weight": 0.08,
-        "sha256": "7417b5559e33e1af0657f0df843dad9c2fea00a457a9131094dcdc5b114f0dbf",
-        "license": "Apache-2.0",
-        "source": "nguyenkhoa/vit_Liveness_detection_v1.0"
+        "weight": 0.40,
+        "quantization": "int8_dynamic_matmul_gemm",
+        "sha256": "4b14edfaf8f8d64b5b643bf05e02f788ebc852c0927610f45017e52abb9d612c",
+        "license": "MIT",
+        "source": "timm convnext_tiny.fb_in22k_ft_in1k fine-tuned via benchmarks/train_pad.py"
       },
       {
-        "name": "molkaatb_liveness",
+        "name": "dinov2_small_liveness",
         "scale": 1.2,
         "input_size": [224, 224],
         "channel_order": "RGB",
         "norm": "half",
         "live_index": 0,
         "intra_threads": 4,
-        "weight": 0.78,
+        "weight": 0.40,
         "quantization": "int8_dynamic",
-        "sha256": "0ec1478de3443ba00e3ad19649ce3ff15b864aeb01db638db9044a6e9e93ced4",
+        "sha256": "d9b5653cc9b2722b44a153eb21cced5a07bf4cba8df94c498ff6ec6a8a45d0ea",
         "license": "Apache-2.0",
-        "source": "Molkaatb/Liveness_Vit (checkpoint-1268)"
+        "source": "facebook/dinov2-small fine-tuned via benchmarks/train_pad.py"
       }
     ],
     "score_space": "logit",
-    "threshold": 1.52,
-    "apcer_print": 0.01724,
-    "apcer_screen": 0.02075,
-    "apcer_replay": 0.06764,
-    "apcer_mask": 0.00847,
-    "apcer_eval_spoof": 0.0036,
-    "apcer_max_all_categories": 0.06764,
-    "bpcer": 0.20698,
+    "threshold": 2.09,
+    "apcer_print": 0.00431,
+    "apcer_screen": 0.04564,
+    "apcer_replay": 0.05542,
+    "apcer_mask": 0.00424,
+    "apcer_eval_spoof": 0.0,
+    "apcer_max_all_categories": 0.05542,
+    "bpcer": 0.04884,
     "bpcer_by_dataset": {
-      "celeba_spoof": 0.20698,
-      "lcc_fasd": 0.16452
+      "celeba_spoof": 0.03953,
+      "lcc_fasd": 0.04884
+    },
+    "unseen_cross_dataset": {
+      "casia_fasd": {
+        "n": 2408,
+        "apcer_max": 0.01545,
+        "apcer_by_species": {
+          "cut_print": 0.00933,
+          "warped_print": 0.01545,
+          "video_replay": 0.00703
+        },
+        "bpcer": 0.38917,
+        "auc": 0.9692
+      },
+      "nuaa": {
+        "n": 3042,
+        "apcer_max": 0.00052,
+        "bpcer": 0.25781,
+        "eer": 0.0021,
+        "auc": 0.9998
+      }
     },
     "before_baseline": {
       "apcer_print": 0.06897,
@@ -100,18 +121,18 @@
       "apcer_eval_spoof": 0.05396,
       "bpcer_by_dataset": {
         "celeba_spoof": 0.0442,
-        "lcc_fasd": 0.1182
+        "lcc_fasd": 0.1183
       },
       "cascade_sequential_p50_ms": 144.43,
       "cascade_sequential_p95_ms": 149.94,
-      "cascade_parallel_p50_ms": 126.33,
-      "cascade_parallel_p95_ms": 127.62
+      "cascade_parallel_p50_ms": 90.82,
+      "cascade_parallel_p95_ms": 99.5
     },
-    "pad_p50_ms": 136.8,
-    "pad_p95_ms": 138.21,
-    "cascade_sequential_p50_ms": 177.56,
-    "cascade_sequential_p95_ms": 180.57,
-    "cascade_p95_ms": 138.21
+    "pad_p50_ms": 38.76,
+    "pad_p95_ms": 41.73,
+    "cascade_sequential_p50_ms": 39.5,
+    "cascade_sequential_p95_ms": 42.5,
+    "cascade_p95_ms": 41.73
   },
   "execution_provider": {
     "backend": "onnxruntime",
