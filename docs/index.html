@@ -816,7 +816,7 @@
         <div class="card">
           <div class="step-num">3</div>
           <h3>Filters spoofs offline</h3>
-          <p>Runs 4 compact MIT/Apache-2.0 anti-spoofing models (59.6 MB total, ~43 ms on CPU) to catch photos, masks, and phone videos—zero cloud calls.</p>
+          <p>Runs 4 compact MIT/Apache-2.0 models (59.6 MB, ~43 ms on CPU)—including our own fine-tuned ConvNeXt-Tiny and DINOv2-Small weights trained for real webcam angles and lighting.</p>
         </div>
       </div>
     </section>
@@ -911,8 +911,8 @@
           <p>Phone and tablet screens emit almost no near-infrared light, so IR cameras (Windows Hello, Howdy/omaFace/Gaze with IR) block screen replays at <strong>~0%–&lt;1%</strong>, work in total darkness, and maintain low false rejections across sensors.</p>
         </div>
         <div class="card">
-          <h3>Honest benchmark note</h3>
-          <p>CelebA-Spoof and LCC-FASD numbers (<code>≤5.54%</code> spoof, <code>3.95%–4.88%</code> BPCER) are subject-disjoint in-domain splits. On unseen older 2010 webcams (CASIA/NUAA), spoof stays ≤1.55% while BPCER rises; live tests on Framework 13 and Logitech C922 rejected phone videos, phone photos, and printed photos while unlocking cleanly across tilted lid angles.</p>
+          <h3>Custom fine-tuning &amp; real-world testing</h3>
+          <p>We fine-tuned our own ConvNeXt-Tiny + DINOv2-Small models for tilted laptop lids, lighting, and webcam compression, then benchmarked across 4 datasets (2 subject-disjoint in-domain + 2 unseen zero-shot) plus live phone videos, phone photos, and printed photos on Framework 13 and Logitech C922. Full methodology and ablations live in <a href="https://github.com/Blizl/miru/blob/main/benchmarks/HISTORY.md" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;">benchmarks/HISTORY.md</a>.</p>
         </div>
       </div>
 
