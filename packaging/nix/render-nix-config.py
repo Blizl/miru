@@ -87,7 +87,7 @@ def main() -> None:
         f"channel_order = {toml_str(str(rec.get('channel_order', 'RGB') or 'RGB'))}",
         f"norm = {toml_str(str(rec.get('norm', 'arcface') or 'arcface'))}",
         f"match_strategy = {toml_str(str(rec.get('match_strategy', 'centroid') or 'centroid'))}",
-        f"cosine_threshold = {float(rec.get('cosine_threshold', 0.42)):.6f}",
+        f"cosine_threshold = {float(rec.get('cosine_threshold', 0.45)):.6f}",
         "min_consecutive_frames = 2",
         "scan_timeout_ms = 5000",
         "no_face_timeout_ms = 2500",

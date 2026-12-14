@@ -8,17 +8,18 @@
     "model": "w600k_r50",
     "sha256": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
     "match_strategy": "centroid",
-    "cosine_threshold": 0.42,
-    "calibrated_far_upper_95": 1.8306943707766074e-05,
-    "measured_frr": 0.01991,
+    "cosine_threshold": 0.45,
+    "calibrated_far_upper_95": 1.2591533152993019e-05,
+    "pooled_far_upper_95": 5.170472185086475e-06,
+    "measured_frr": 0.02699,
     "frr_by_dataset": {
       "lfw": 0.00047,
-      "agedb30": 0.03388,
-      "cfp_fp": 0.02539
+      "agedb30": 0.04443,
+      "cfp_fp": 0.03608
     },
     "far_upper_95_by_dataset": {
       "lfw": 5.991446598320117e-06,
-      "agedb30": 1.8306943707766074e-05,
+      "agedb30": 1.2591533152993019e-05,
       "cfp_fp": 9.487693516120046e-06
     },
     "channel_order": "RGB",

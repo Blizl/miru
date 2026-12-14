@@ -58,7 +58,7 @@ from common_vision import (
 )
 
 TARGET_FAR = 2.0e-5  # 1 in 50,000
-UNIFIED_CENTROID_TAU = 0.42
+UNIFIED_CENTROID_TAU = 0.45
 
 RECOGNIZER_SPECS = [
     {
@@ -549,7 +549,7 @@ def eval_multi_template_k5(
     cp95_c_te = clopper_pearson_upper(k_c_te, len(i_c_te), alpha=0.05)
     frr_c_te = float(np.mean(g_c_te < tau_cent)) if len(g_c_te) > 0 else None
 
-    # 2. Unified centroid evaluation at locked production threshold (e.g. tau = 0.42)
+    # 2. Unified centroid evaluation at locked production threshold (e.g. tau = 0.45)
     k_u_cal = int(np.sum(i_c_cal >= unified_tau))
     cp95_u_cal = clopper_pearson_upper(k_u_cal, len(i_c_cal), alpha=0.05)
     k_u_te = int(np.sum(i_c_te >= unified_tau))

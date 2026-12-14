@@ -802,7 +802,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
     .unwrap();
     cam.close();
     assert!(
-        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.42 && pad_score >= 1.52),
+        matches!(dec, ScanDecision::Unlocked { similarity, pad_score, flash_verified: false, .. } if similarity >= 0.45 && pad_score >= 1.52),
         "expected Unlocked, got {dec:?}"
     );
 
@@ -942,7 +942,7 @@ fn full_pipeline_replay_and_loopback_rejection_e2e() {
                 pad_score,
                 flash_verified: true,
                 ..
-            } if similarity >= 0.42 && pad_score >= 1.52
+            } if similarity >= 0.45 && pad_score >= 1.52
         ),
         "expected Unlocked with flash_verified=true, got {dec_flash:?}"
     );

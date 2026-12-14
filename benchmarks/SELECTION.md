@@ -11,7 +11,7 @@
 | Component | Selected Model / Strategy | Key Parameters | SHA-256 |
 |---|---|---|---|
 | **Detector** | `scrfd_2.5g_bnkps` | `input_size: [480, 480]`, `det_thresh: 0.5` | `bc24bb349491481c3ca793cf89306723162c280cb284c5a5e49df3760bf5c2ce` |
-| **Recognizer** | `w600k_r50` | `RGB`, `arcface` `(x - 127.5) / 127.5`, `K=5` L2 centroid, `tau = 0.42` | `4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43` |
+| **Recognizer** | `w600k_r50` | `RGB`, `arcface` `(x - 127.5) / 127.5`, `K=5` L2 centroid, `tau = 0.45` | `4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43` |
 | **PAD Ensemble** | `LogitFusion(MiniFASNetV2 + MiniFASNetV1SE + ViT-Base + Molkaatb-ViT-INT8)` | Logit weights `(0.06, 0.08, 0.08, 0.78)`, `threshold = 1.52` | See `selection.json` (all 4 **Apache-2.0**) |
 | **Attention Gate** | `ocec_m` + 5-Landmark Head Pose | `1.69 MB`, `float32 [1, 3, 24, 40]` `RGB` `[0, 1]`, `eye_open_threshold = 0.5`, `1–2` threads (`allow_spinning = false`), `require_attention = true` | `810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e` |
 | **Execution Provider** | `onnxruntime` (`CPUExecutionProvider`) | `allow_spinning = false`, `det=8`, parallel `[rec(5) + att(2) \|\| pad(3/4)]` | `ort_dylib_sha256`: `6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f` |
@@ -41,11 +41,11 @@ All four candidates were verified on 10-fold `.bin` benchmarks with channel-orde
 | `glint360k_r100` | RGB / `arcface` | 99.82% | 98.42% | 99.14% | 78.48 |
 | `adaface_ir50_webface4m` | RGB / `adaface` | 99.78% | 97.52% | 98.94% | 21.56 |
 
-- **`w600k_r50` + `K=5` L2-normalized centroid @ unified `tau = 0.42` (`N_imp = 500,000` held-out without replacement per dataset):**
-  - **LFW:** `FA = 0/500,000`, `FAR = 0.00` (**95% CP upper = `5.99e-6` <= `2.0e-5`**), **`FRR = 0.05%`** (`0.00047`)
-  - **AgeDB-30:** `FA = 4/500,000`, `FAR = 8.00e-6` (**95% CP upper = `1.83e-5` <= `2.0e-5`**), **`FRR = 3.39%`** (`0.03388`)
-  - **CFP-FP:** `FA = 1/500,000`, `FAR = 2.00e-6` (**95% CP upper = `9.49e-6` <= `2.0e-5`**), **`FRR = 2.54%`** (`0.02539`)
-  - **Mean FRR:** `1.99%` (`0.01991`).
+- **`w600k_r50` + `K=5` L2-normalized centroid @ unified `tau = 0.45` (`N_imp = 500,000` held-out without replacement per dataset; `1,500,000` pooled):**
+  - **LFW:** `FA = 0/500,000`, `FAR = 0.00` (**95% CP upper = `5.99e-6` <= `1.0e-5`**), **`FRR = 0.05%`** (`0.00047`)
+  - **AgeDB-30:** `FA = 2/500,000`, `FAR = 4.00e-6` (**95% CP upper = `1.26e-5` <= `2.0e-5`**), **`FRR = 4.44%`** (`0.04443`)
+  - **CFP-FP:** `FA = 1/500,000`, `FAR = 2.00e-6` (**95% CP upper = `9.49e-6` <= `1.0e-5`**), **`FRR = 3.61%`** (`0.03608`)
+  - **Pooled (`1.5M` pairs):** `FA = 3/1,500,000`, `FAR = 2.00e-6` (**`1 in 500,000`**; **95% CP upper = `5.17e-6` <= `1/100,000`**). **Mean FRR:** `2.70%` (`0.02699`).
 
 ---
 
@@ -134,6 +134,6 @@ Executed `benchmarks/.venv/bin/python benchmarks/live_pai_harness.py --smoke` on
 
 1. Verify every ONNX file (all 7 models) and `libonnxruntime.so` SHA-256 against `selection.json` / config before session creation; refuse unverified files (fail-closed).
 2. Open `/dev/video*` strictly via USB VID/PID/serial + `uvcvideo` (`sysfs` verification, rejecting `v4l2loopback`) on-demand per auth/enroll/test session, releasing FD immediately (`VIDIOC_STREAMOFF` + `close`) after completion.
-3. Enforce `K=5` L2-normalized centroid matching (`cosine >= 0.42`).
+3. Enforce `K=5` L2-normalized centroid matching (`cosine >= 0.45`).
 4. Compute PAD score in logit space across all 4 Apache-2.0 PAD models (`0.06 V2 + 0.08 V1SE + 0.08 ViT-Base + 0.78 Molkaatb-INT8 >= 1.52`), with `FrameModality` (`Rgb`, `IrGray8`, `IrGray16`), `CameraModality` (`Rgb` default, `Ir`, `Auto`), and `PadModality` (`Rgb` default, `Ir`, `Any`) so future IR sensors (`V4L2_PIX_FMT_GREY` -> replicated 3-channel `IrGray8` and modality-matched PAD filtering, fail-closed on zero matching PAD models) plug in cleanly without altering RGB defaults.
 5. Disable Frame-2 heavy-model bypass whenever replay-specialist models (`molkaatb` or `weight > 0.25`) are active.

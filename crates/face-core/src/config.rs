@@ -355,7 +355,7 @@ pub struct RecognitionConfig {
 }
 
 fn default_cosine_threshold() -> f32 {
-    0.42
+    0.45
 }
 fn default_min_consecutive_frames() -> usize {
     2

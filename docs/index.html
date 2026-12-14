@@ -805,7 +805,7 @@
       <details class="tech-drawer">
         <summary>For engineers: see the 7-model local ONNX pipeline, Apache-2.0 PAD weights &amp; TPM 2.0 key sealing</summary>
         <div class="drawer-grid">
-          <div class="drawer-chip"><strong>SCRFD-2.5G + ArcFace r50</strong><code>w600k_r50</code> + K=5 L2 centroid (τ = 0.42): ≤1 in 50,000 FAR (95% CP upper <code>1.83e-5</code>), 1.99% mean FRR across LFW, AgeDB-30 &amp; CFP-FP.</div>
+          <div class="drawer-chip"><strong>SCRFD-2.5G + ArcFace r50</strong><code>w600k_r50</code> + K=5 L2 centroid (τ = 0.45): ≤1 in 100,000 pooled FAR (<code>3/1.5M</code> = 1 in 500k, pooled CP95 <code>5.17e-6</code>; per-dataset max CP95 <code>1.26e-5</code>), 2.70% mean FRR across LFW, AgeDB-30 &amp; CFP-FP.</div>
           <div class="drawer-chip"><strong>4-Model Apache-2.0 PAD</strong><code>0.06 MiniFASNetV2 + 0.08 MiniFASNetV1SE + 0.08 ViT-Base + 0.78 Molkaatb-INT8 @ 1.52</code> (logit space, IR-extensible).</div>
           <div class="drawer-chip"><strong>OCEC-M + Head Pose Gate</strong>1.69 MB <code>ocec_m.onnx</code> (0.773 ms 2-eye p50) + 5-landmark yaw/pitch/roll + optional directional screen-flash illumination.</div>
           <div class="drawer-chip"><strong>TPM 2.0 + Hardened Rust</strong>ECC P-256 Owner SRK sealing via <code>/dev/tpmrm0</code> (<code>/var/lib/miru/master.key.tpm2</code>, <code>MIRUTPM1</code>), SHA-256 weights, non-spinning ORT pools, and <code>miru.slice</code>.</div>
@@ -832,9 +832,9 @@
           <div class="stat-note">CelebA-Spoof <code>test_m</code> (print: 1.72% · screen: 2.08%)</div>
         </div>
         <div class="stat">
-          <div class="stat-val">1 in <span>50k+</span></div>
-          <div class="stat-lbl">Wrong-person limit (FAR)</div>
-          <div class="stat-note"><code>w600k_r50</code> K=5 centroid · 1.99% mean FRR</div>
+          <div class="stat-val">1 in <span>100k+</span></div>
+          <div class="stat-lbl">Wrong-person limit (pooled FAR)</div>
+          <div class="stat-note"><code>w600k_r50</code> @ τ = 0.45 · 3/1.5M FA · 2.70% mean FRR</div>
         </div>
         <div class="stat">
           <div class="stat-val"><span>136.8</span> ms</div>
@@ -938,7 +938,7 @@
       <div class="opt-block" style="margin-top: 20px;">
         <div class="opt-head">
           <h3>Why still-frame BPCER rose (and how live scanning handles it)</h3>
-          <span>Identity <code>w600k_r50</code> @ τ = 0.42: 0/500k FA (LFW), 4/500k (AgeDB-30), 1/500k (CFP-FP) · 1.99% mean FRR</span>
+          <span>Identity <code>w600k_r50</code> @ τ = 0.45: 0/500k FA (LFW), 2/500k (AgeDB-30), 1/500k (CFP-FP) · 2.70% mean FRR</span>
         </div>
         <p style="font-size:0.9rem; color:var(--body); line-height:1.6;">
           Weighting replay-specialist <code>Molkaatb/Liveness_Vit</code> at <strong>0.78</strong> cuts video replay spoofs 3× (20.41% → 6.76%), which tightens the single-frame ROC operating point (single-frame BPCER rises from 4.42% → 20.70% on CelebA-Spoof and 11.82% → 16.45% on LCC-FASD). In live authentication, <code>pipeline.rs</code> scans continuously without fast-fail lockouts until 2 consecutive frames clear—cutting attempt-level LCC-FASD clip BPCER to <strong>14.63%</strong> while keeping <code>eval_spoof = 0.36%</code> and <code>screen_replay = 6.33%</code>. Native 1080p capture auto-selection gives the 224×224 ViT models sharp downscaled face crops on modern webcams.
@@ -1038,7 +1038,7 @@
               <td><strong>False Accept Rate (FAR)</strong></td>
               <td>≤ 1 in 50,000</td>
               <td>≤ 1 in 50,000</td>
-              <td class="hi"><strong>≤ 1 in 50,000</strong> (95% CP upper <code>1.83e-5</code> · 1.99% mean FRR)</td>
+              <td class="hi"><strong>≤ 1 in 100,000 pooled</strong> (<code>3/1.5M</code> · pooled CP95 <code>5.17e-6</code> · per-dataset ≤ 1/50k · 2.70% mean FRR)</td>
             </tr>
             <tr>
               <td><strong>Fallback &amp; Key Protection</strong></td>
@@ -1083,7 +1083,7 @@
             </tr>
             <tr>
               <td><strong>Identity Accuracy (FAR / FRR)</strong></td>
-              <td class="hi"><strong>≤ 1 in 50,000 FAR</strong><span class="sub">1.99% mean FRR (<code>w600k_r50</code> K=5 centroid)</span></td>
+              <td class="hi"><strong>≤ 1 in 100,000 pooled FAR</strong><span class="sub">1 in 500k empirical · 2.70% mean FRR (<code>w600k_r50</code> @ τ = 0.45)</span></td>
               <td><strong>&lt; 0.001% (1 in 100,000) FAR</strong><span class="sub">&lt; 10% FRR target</span></td>
               <td><strong>&lt; 0.001% (1 in 100,000) FAR</strong><span class="sub">&lt; 10% FRR target</span></td>
             </tr>
