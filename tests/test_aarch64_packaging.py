@@ -202,6 +202,16 @@ def test_selection_json(repo_root: pathlib.Path) -> None:
     assert "manylinux_2_28_x86_64.whl" in wheel_by_arch["x86_64"]["url"]
     assert wheel_by_arch["aarch64"]["sha256"] == AARCH64_WHEEL_SHA, wheel_by_arch
     assert "manylinux_2_28_aarch64.whl" in wheel_by_arch["aarch64"]["url"]
+
+    # Ensure Rust sources and #[cfg(target_arch = "aarch64")] tests agree on exact 64-char SHAs
+    for rel in (
+        "crates/face-core/src/config.rs",
+        "crates/face-core/tests/e2e_core.rs",
+        "crates/face-core/tests/snapdragon_camera.rs",
+    ):
+        src = (repo_root / rel).read_text(encoding="utf-8")
+        assert X86_64_ORT_SHA in src, f"{rel} missing exact x86_64 ORT SHA-256"
+        assert AARCH64_ORT_SHA in src, f"{rel} missing exact aarch64 ORT SHA-256"
     print("[PASS] selection.json preserves backward-compatible ORT SHA-256 and pins x86_64 + aarch64")
 
 

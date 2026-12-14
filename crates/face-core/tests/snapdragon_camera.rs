@@ -182,7 +182,7 @@ libcamera_id = "/base/soc@0/cci@ac4a000/i2c-bus@0/camera@36"
     #[cfg(target_arch = "aarch64")]
     assert_eq!(
         sec.ort_dylib_sha256,
-        "49852228a93995158b2a813d4df87d47a1b76b0eaa894507ef49e91b6d7954a"
+        "49852228a93995158b2a813d4df487d47a1b76b0eaa894507ef49e91b6d7954a"
     );
 }
 

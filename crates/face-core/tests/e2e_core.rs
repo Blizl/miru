@@ -196,7 +196,7 @@ fn config_parses_render_config_and_template() {
     #[cfg(target_arch = "aarch64")]
     assert_eq!(
         cfg.security.ort_dylib_sha256,
-        "49852228a93995158b2a813d4df87d47a1b76b0eaa894507ef49e91b6d7954a"
+        "49852228a93995158b2a813d4df487d47a1b76b0eaa894507ef49e91b6d7954a"
     );
     #[cfg(not(target_arch = "aarch64"))]
     assert_eq!(
