@@ -2,7 +2,7 @@
 
 **[Website & Benchmarks](https://blizl.github.io/miru/)** · **[Releases (`miru-bin`)](https://github.com/Blizl/miru/releases/latest)** · **[Model Pack (`models-v2`)](https://github.com/Blizl/miru/releases/tag/models-v2)** · **[Omarchy Bar Plugin (`omarchy-miru`)](https://github.com/Blizl/omarchy-miru)** · **[Snapdragon `aarch64` Testing (Experimental)](docs/snapdragon-aarch64-testing.md)**
 
-Fast, hardened, fully offline **RGB face unlock for Linux**, achieving **`≤5.54%` spoof acceptance (`0.00%–5.54%` APCER) and `<5%` false rejections (`3.95%–4.88%` BPCER)** across all 5 held-out benchmark categories, **`<= 1/100,000` pooled FAR** (`1 in 500,000` empirical across 1.5M held-out pairs; `<= 1/50,000` per-dataset CP95), **`~43 ms` CPU PAD** (`59.6 MB` total PAD models), and **TPM 2.0 master-key sealing** (`/var/lib/miru/master.key.tpm2`), plus extensible IR camera hooks (`modality = "rgb"` default) and **experimental** Snapdragon `aarch64` support.
+Fast, hardened, fully offline **RGB + Experimental IR face unlock for Linux**, achieving **`≤5.54%` RGB spoof acceptance (`0.00%–5.54%` APCER) and `<5%` false rejections (`3.95%–4.88%` BPCER)** across all 5 held-out benchmark categories, **`<= 1/100,000` pooled FAR** (`1 in 500,000` empirical across 1.5M held-out pairs; `<= 1/50,000` per-dataset CP95), **`~43 ms` RGB CPU PAD** (`59.6 MB` total) / **`~14 ms` Experimental IR CPU PAD** (`32.25 MB`), and **TPM 2.0 master-key sealing** (`/var/lib/miru/master.key.tpm2`), plus automatic IR camera support (`modality = "auto"` default with safe RGB fallback) and **experimental** Snapdragon `aarch64` support.
 
 Works standalone on any Linux desktop via standard PAM (**GNOME / GDM**, **Cinnamon**, **COSMIC**, **KDE Plasma / SDDM**, **Hyprlock**, **Swaylock**, **Omarchy**) with SHA-256-verified multi-distro packages & installer (`.pkg.tar.zst`, `.deb`, `.rpm`, and **NixOS** flake), an optional companion Omarchy bar widget (**`omarchy-miru`**), and an optional lock-screen scan indicator over `/run/miru/ui.sock`.
 
@@ -16,8 +16,8 @@ Built in Rust (`mirud`, `miru`, `pam_miru.so`) with a native Qt 6 / QML guided e
 - **Verified Identity Security (`<= 1/100,000` Pooled FAR / `<= 1/50,000` Per-Dataset CP95):** Uses `SCRFD-2.5G` + `ArcFace w600k_r50` with multi-angle L2-normalized centroid matching (`tau = 0.45`) and a 2-frame quorum—achieving `3 / 1,500,000` pooled false accepts (`1 in 500,000`, pooled 95% CP upper `5.17e-6 <= 1/100,000`) across LFW (`0 FA`, `5.99e-6`), AgeDB-30 (`2 FA`, `1.26e-5`), and CFP-FP (`1 FA`, `9.49e-6`) with `2.70%` mean FRR.
 - **TPM 2.0 Master-Key Sealing (`/dev/tpmrm0` -> `/var/lib/miru/master.key.tpm2`):** Seals the 32-byte ChaCha20-Poly1305 master key to the host TPM 2.0 via an ECC NIST P-256 Owner SRK (`MIRUTPM1` format) by dynamically loading `libtss2-esys.so.0`, `libtss2-tctildr.so.0`, and `libtss2-mu.so.0` (`dlopen`), with clean fallback to `0400`/`0600` `/etc/miru/master.key` on non-TPM hosts. `miru status` reports `key_storage` (`tpm2:/dev/tpmrm0` or `file`), and `miru migrate-tpm-key` performs verified round-trip unseal before removing legacy plaintext keys.
 - **Blink-Tolerant Eyes-Open & Attention Gate (`ocec_m.onnx` + 5-Landmark Head Pose):** Verifies you are looking at the screen with both eyes open (`1.69 MB` `ocec_m.onnx` at `0.82 ms` 2-eye p50 with `allow_spinning = false` + geometric yaw/pitch/roll check from `SCRFD-2.5G` landmarks). Closed-eye or blinking frames keep scanning instead of failing fast or burning lockout strikes, and `require_attention` can be toggled anytime via `miru attention on|off` or `omarchy-miru`.
-- **Extensible IR Support (`modality = "rgb"` default):** Camera discovery and PAD filtering support `modality` (`"rgb"`, `"ir"`, `"auto"`) so future IR webcams (`V4L2_PIX_FMT_GREY`) plug in cleanly without changing standard RGB defaults.
-- **Hardened Root Architecture & 7-Model Pipeline:** Sandboxed root systemd daemon (`RestrictAddressFamilies=AF_UNIX AF_NETLINK` / zero internet access, `ProtectSystem=strict`, `DevicePolicy=closed`, `DeviceAllow=/dev/tpmrm0 rw`, `ReadOnlyPaths=/etc/miru /sys`, `ReadWritePaths=/var/lib/miru /run/miru`), physical hardware camera pinning (USB `sysfs` VID/PID/serial + MIPI/SoC platform verification, rejecting `v4l2loopback`/`vivid`/virtual cameras), mandatory SHA-256 verification of all 7 ONNX models + ONNX Runtime library, `SO_PEERCRED` socket ACLs, and 5-strike 300 s lockout.
+- **Automatic Experimental IR Camera Support (`modality = "auto"` default, toggleable):** Automatically detects USB V4L2 (`GREY`, 10/12/16-bit `Y16` with adaptive contrast stretch) and `libcamera` monochrome IR sensors, runs a dedicated MIT-licensed IR anti-spoofing model (`convnext_tiny_ir_liveness.onnx`, `32.25 MB`, `13.88 ms` CPU, `0.00%` real 850nm NIR miss rate, `~0%` dark IR screens, `0.42%` mask / `3.45%` print grayscale test), and safely falls back to RGB if no IR sensor is present or the IR emitter is off. Turn IR off/on anytime without `sudo` via `miru ir off` / `miru ir on` or the `omarchy-miru` bar toggle.
+- **Hardened Root Architecture & 8-Model Pipeline:** Sandboxed root systemd daemon (`RestrictAddressFamilies=AF_UNIX AF_NETLINK` / zero internet access, `ProtectSystem=strict`, `DevicePolicy=closed`, `DeviceAllow=/dev/tpmrm0 rw`, `ReadOnlyPaths=/etc/miru /sys`, `ReadWritePaths=/var/lib/miru /run/miru`), physical hardware camera pinning (USB `sysfs` VID/PID/serial + MIPI/SoC platform verification, rejecting `v4l2loopback`/`vivid`/virtual cameras), mandatory SHA-256 verification of all 8 ONNX models + ONNX Runtime library, `SO_PEERCRED` socket ACLs, and 5-strike 300 s lockout.
 - **Experimental Snapdragon `aarch64` Laptop & Tablet Support:** Supports integrated MIPI/SoC cameras (`qcom-camss` via `libcamera`, native multi-planar V4L2, or PipeWire fallback) as well as USB/UVC webcams on `aarch64` Linux devices (including Microsoft Surface Pro 12). See the **[Snapdragon `aarch64` Experimental Testing Guide](docs/snapdragon-aarch64-testing.md)**.
 
 ---
@@ -89,9 +89,9 @@ CLI / Onboarding GUI    ──► /run/miru/ctl.sock  (0600, root-only via pkexe
                            mirud (root systemd)
                    ┌────────────────┴────────────────┐
                    ▼                                 ▼
-         Pinned Physical Camera            ONNX Runtime (SHA-256 pinned, 7 models)
-    (USB V4L2 or MIPI libcamera/V4L2, SCRFD-2.5G -> [w600k_r50 + ocec_m || 4-model Apache-2.0 PAD]
-     modality="rgb", no loopback)     TPM 2.0 sealed key (/var/lib/miru/master.key.tpm2) + templates
+         Pinned Physical Camera            ONNX Runtime (SHA-256 pinned, 8 models)
+    (USB V4L2 or MIPI libcamera/V4L2, SCRFD-2.5G -> [w600k_r50 + ocec_m || RGB 4-model or IR PAD]
+     modality="auto", no loopback)    TPM 2.0 sealed key (/var/lib/miru/master.key.tpm2) + templates
 ```
 
 ### Two-System Ecosystem
@@ -146,6 +146,10 @@ miru-enroll --user "$USER"
 # Verify PAM wiring, daemon health, and TPM 2.0 key storage (`tpm2:/dev/tpmrm0` or `file`)
 miru status
 
+# Turn Experimental IR camera support off or on anytime (no sudo required)
+miru ir off
+miru ir on
+
 # Migrate an existing plaintext /etc/miru/master.key to TPM 2.0 (/var/lib/miru/master.key.tpm2)
 # (Verifies round-trip Esys_Load + Esys_Unseal before deleting plaintext)
 sudo miru migrate-tpm-key
@@ -158,9 +162,41 @@ sudo miru unwire-pam
 
 ---
 
+## Experimental IR Camera Support & Testing
+
+Starting in `v0.3.0`, fresh installs default to `modality = "auto"`:
+
+- If your laptop or tablet has an IR camera (`GREY`, 10/12/16-bit `Y16`, or `libcamera` monochrome IR), Miru uses pure IR automatically (`~0%` screen replays, works in the dark, plus our ~14 ms IR anti-spoofing model to catch printed photos and masks).
+- If no IR camera is detected—or the IR emitter is off (pitch-black frames)—Miru safely falls back to our 4-model RGB webcam path.
+- You can turn Experimental IR off or back on anytime with `miru ir off` / `miru ir on` (zero `sudo`), or via the toggle switch in [`omarchy-miru`](https://github.com/Blizl/omarchy-miru).
+- Templates record whether they were enrolled on `rgb` or `ir`; if you switch modes, Miru tells you cleanly when to re-enroll.
+
+### 5-Minute IR Hardware Test Checklist (Surface Pro / IR Laptops)
+
+```bash
+# 1. Install or upgrade to v0.3.0+
+curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
+
+# 2. Check whether your IR sensor was detected
+miru status
+miru status --json
+
+# 3. Enroll & test unlock (try normal room light, a dark room, and holding up a phone photo/video)
+miru-enroll --user "$USER"
+miru verify --user "$USER"
+
+# 4. Test toggling IR off and back on (no sudo required)
+miru ir off && miru status
+miru ir on && miru status
+```
+
+If `ir_available` is `false` on a device with an IR sensor, or `ir_emitter_off` is `true`, please share `miru status --json`, `cam -l`, and `v4l2-ctl --list-devices` (full Snapdragon / Surface Pro diagnostics live in [`docs/snapdragon-aarch64-testing.md`](docs/snapdragon-aarch64-testing.md#6-experimental-ir-camera-testing-checklist-surface-pro-11--ir-laptops)).
+
+---
+
 ## Installing & Building
 
-Users don't need to pick models manually—the installer ships with one vetted, SHA-256-pinned **8-model pack** (`SCRFD-2.5G` + `ArcFace w600k_r50` + `MiniFASNetV2/V1SE` + `DINOv2-v2.2` + `ViT-Base` + `Molkaatb-ViT-INT8` + `OCEC-M`) downloaded and verified automatically during install.
+Users don't need to pick models manually—the installer ships with one vetted, SHA-256-pinned **8-model pack** (`SCRFD-2.5G` + `ArcFace w600k_r50` + `MiniFASNetV2/V1SE` + `ConvNeXt-Tiny INT8 RGB` + `DINOv2-Small INT8 RGB` + `ConvNeXt-Tiny INT8 IR` + `OCEC-M`) downloaded and verified automatically during install.
 
 ### Option 1: Verified Multi-Distro Installer (`packaging/quick-install.sh`)
 
