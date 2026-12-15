@@ -162,7 +162,7 @@ fn config_parses_render_config_and_template() {
 
     assert!((cfg.recognition.cosine_threshold - expected_cos_thr).abs() < 1e-4);
     assert!((cfg.pad.threshold - expected_pad_thr).abs() < 1e-4);
-    assert_eq!(cfg.pad.models.len(), 4);
+    assert_eq!(cfg.pad.models.len(), 5);
 
     let resolved: Vec<_> = cfg
         .pad
@@ -178,6 +178,9 @@ fn config_parses_render_config_and_template() {
     assert_eq!(resolved[2].live_index, 0);
     assert_eq!(resolved[3].input_size, [224, 224]);
     assert_eq!(resolved[3].live_index, 0);
+    assert_eq!(resolved[4].input_size, [224, 224]);
+    assert_eq!(resolved[4].live_index, 0);
+    assert_eq!(resolved[4].modality, PadModality::Ir);
 
     let tmpl_cfg = FaceConfig::load(&root.join("packaging/config/config.toml.template"))
         .expect("parse config.toml.template");
