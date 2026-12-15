@@ -2,9 +2,13 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use face_core::capture::{CameraSession, CaptureError};
+use face_core::capture::{
+    CameraSession, CaptureError, FrameModality, camera_config_for_auto_ir_probe,
+    detect_ir_camera_available, is_fail_closed_pin_error, is_ir_frame_emitter_off,
+};
+use face_core::config::CameraModality;
 use face_core::inference::{DetectedFace, InferenceEngine, cosine_similarity};
-use face_core::store::{build_enrolled_template, save_template, validate_username};
+use face_core::store::{build_enrolled_template_with_modality, save_template, validate_username};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageBuffer, Rgb, imageops};
 use serde::Deserialize;
@@ -282,7 +286,38 @@ pub async fn handle_enroll_guided(
     let master_key = env.master_key.clone();
 
     let _scan_guard = state.scan_lock.lock().await;
-    let (cam, _) = match state.acquire_camera_for_scan(&env.config.camera).await {
+    let eff_modality = state.effective_camera_modality(
+        &env.config.paths.templates_dir,
+        Some(&payload.user),
+        env.config.camera.modality,
+    );
+    let ir_avail = detect_ir_camera_available(&env.config.camera);
+    let try_ir = eff_modality == CameraModality::Ir
+        || (eff_modality == CameraModality::Auto && ir_avail && env.engine.has_ir_pad_models());
+    let cam_res = if try_ir {
+        let ir_cfg = if eff_modality == CameraModality::Auto {
+            camera_config_for_auto_ir_probe(&env.config.camera)
+        } else {
+            let mut c = env.config.camera.clone();
+            c.modality = CameraModality::Ir;
+            c
+        };
+        match state.acquire_camera_for_scan(&ir_cfg).await {
+            Ok(c) => Ok(c),
+            Err(e) if eff_modality == CameraModality::Auto && !is_fail_closed_pin_error(&e) => {
+                warn!(error = %e, "guided enroll auto IR camera open failed; falling back to RGB");
+                let mut rgb_cfg = env.config.camera.clone();
+                rgb_cfg.modality = CameraModality::Rgb;
+                state.acquire_camera_for_scan(&rgb_cfg).await
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        let mut rgb_cfg = env.config.camera.clone();
+        rgb_cfg.modality = CameraModality::Rgb;
+        state.acquire_camera_for_scan(&rgb_cfg).await
+    };
+    let (cam, _) = match cam_res {
         Ok(c) => c,
         Err(e) => {
             let _ = write_line(&mut write_half, &send_err(&format!("device_error: {e}"))).await;
@@ -394,7 +429,13 @@ fn run_guided_loop(
     let mut all_embeddings: Vec<[f32; 512]> = Vec::with_capacity(32);
     let mut baseline_pad_passed: bool = false;
     let mut last_baseline_pad: Option<f32> = None;
-    let pad_threshold = engine.pad_threshold();
+    let mut active_modality = if cam.is_ir() {
+        FrameModality::IrGray8
+    } else {
+        FrameModality::Rgb
+    };
+    let mut ir_emitter_off_frames: usize = 0;
+    let mut saw_lit_ir = false;
 
     let mut sectors_mask: u32 = 0;
     let mut smooth_dx: f32 = 0.0;
@@ -433,6 +474,7 @@ fn run_guided_loop(
                             model_sha256,
                             master_key,
                             &all_embeddings,
+                            active_modality.as_str(),
                             pass,
                             total_passes,
                             &emit,
@@ -485,6 +527,26 @@ fn run_guided_loop(
             }
         };
 
+        active_modality = frame.modality;
+        let pad_threshold = engine.pad_threshold_for_modality(frame.modality);
+        if frame.modality.is_ir() {
+            if is_ir_frame_emitter_off(&frame.rgb) {
+                ir_emitter_off_frames += 1;
+                if !saw_lit_ir && ir_emitter_off_frames >= 10 {
+                    warn!("IR frames appear all-black during guided enroll (emitter off)");
+                    cam.close();
+                    let _ = emit(serde_json::json!({
+                        "type": "error",
+                        "error": "ir_emitter_off: IR camera frames are dark — enable IR emitter (e.g. linux-enable-ir-emitter) or run `miru ir off`",
+                    }));
+                    return;
+                }
+            } else {
+                saw_lit_ir = true;
+                ir_emitter_off_frames = 0;
+            }
+        }
+
         let det = match engine.detect_primary(&frame.rgb, frame.width, frame.height) {
             Ok(d) => d,
             Err(e) => {
@@ -518,8 +580,13 @@ fn run_guided_loop(
                         let should_probe_pad = (steady_count == 2 || steady_count == 4)
                             || (steady_count > 4 && !baseline_pad_passed && steady_count % 2 == 0);
                         if should_probe_pad
-                            && let Ok(Some(inf)) =
-                                engine.infer_frame(&frame.rgb, frame.width, frame.height)
+                            && let Ok(Some(inf)) = engine.infer_frame_with_attention_and_modality(
+                                &frame.rgb,
+                                frame.width,
+                                frame.height,
+                                frame.modality,
+                                true,
+                            )
                         {
                             last_baseline_pad = Some(inf.pad_score);
                             let passed = inf.pad_score >= pad_threshold;
@@ -683,6 +750,7 @@ fn run_guided_loop(
                                     model_sha256,
                                     master_key,
                                     &all_embeddings,
+                                    active_modality.as_str(),
                                     pass,
                                     total_passes,
                                     &emit,
@@ -730,21 +798,23 @@ fn finalize_and_emit<F>(
     model_sha256: &str,
     master_key: &[u8; 32],
     embeddings: &[[f32; 512]],
+    modality: &str,
     pass: u8,
     total_passes: u8,
     emit: &F,
 ) where
     F: Fn(serde_json::Value) -> bool,
 {
-    match build_enrolled_template(user, model_sha256, embeddings)
+    match build_enrolled_template_with_modality(user, model_sha256, embeddings, modality)
         .map_err(|e| format!("enrollment_quality: {e}"))
         .and_then(|tmpl| {
             let kept = tmpl.embeddings.len();
+            let mod_str = tmpl.normalized_modality().to_string();
             let path = save_template(templates_dir, master_key, &tmpl)
                 .map_err(|e| format!("store_error: {e}"))?;
-            Ok((kept, path))
+            Ok((kept, path, mod_str))
         }) {
-        Ok((kept, path)) => {
+        Ok((kept, path, mod_str)) => {
             let _ = emit(serde_json::json!({
                 "type": "complete",
                 "stage": "complete",
@@ -753,6 +823,7 @@ fn finalize_and_emit<F>(
                 "hint": "Face ID is now set up.",
                 "user": user,
                 "captures": kept,
+                "modality": mod_str,
                 "path": path.display().to_string(),
             }));
         }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Fetch and SHA-256 verify ONLY the 7 default production ONNX models declared in
+# Fetch and SHA-256 verify ONLY the 8 default production ONNX models declared in
 # benchmarks/selection.json (SCRFD-2.5G, ArcFace w600k_r50, MiniFASNetV2,
-# MiniFASNetV1SE, ConvNeXt-Tiny INT8 liveness, DINOv2-Small INT8 liveness,
-# and OCEC-M eyes-open).
+# MiniFASNetV1SE, ConvNeXt-Tiny INT8 RGB liveness, DINOv2-Small INT8 RGB liveness,
+# ConvNeXt-Tiny INT8 IR liveness [Experimental], and OCEC-M eyes-open).
 #
 # Usage:
 #   ./packaging/fetch-models.sh                         # Download from release URL into ./models
@@ -29,9 +29,10 @@ usage() {
   cat <<'EOF'
 Usage: fetch-models.sh [OPTIONS]
 
-Downloads and SHA-256 verifies the 7 default production ONNX models from
+Downloads and SHA-256 verifies the 8 default production ONNX models from
 selection.json (SCRFD-2.5G, w600k_r50, MiniFASNetV2, MiniFASNetV1SE,
-ConvNeXt-Tiny INT8 liveness, DINOv2-Small INT8 liveness, OCEC-M eyes-open).
+ConvNeXt-Tiny INT8 RGB liveness, DINOv2-Small INT8 RGB liveness,
+ConvNeXt-Tiny INT8 IR liveness, OCEC-M eyes-open).
 
 Options:
   --dir <PATH>             Destination directory (default: <repo>/models)

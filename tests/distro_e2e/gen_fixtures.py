@@ -200,6 +200,9 @@ def write_sequence(
     mock_sysfs_rel: str,
     frames: list[np.ndarray],
     frame_interval_ms: int = 40,
+    modality: str | None = None,
+    ir_available: bool | None = None,
+    rgb_fallback_frames: list[np.ndarray] | None = None,
 ) -> list[dict[str, str]]:
     seq_dir.mkdir(parents=True, exist_ok=True)
     fnames = []
@@ -215,7 +218,16 @@ def write_sequence(
             "file": name,
             "sha256": hashlib.sha256(out_p.read_bytes()).hexdigest(),
         })
-    manifest = {
+    fb_names: list[str] = []
+    if rgb_fallback_frames:
+        for i, img in enumerate(rgb_fallback_frames):
+            name = f"fb{i:02d}.png"
+            out_p = seq_dir / name
+            ok = cv2.imwrite(str(out_p), img)
+            if not ok:
+                raise RuntimeError(f"cv2.imwrite failed for {out_p}")
+            fb_names.append(name)
+    manifest: dict[str, object] = {
         "driver": "uvcvideo",
         "vendor_id": "32ac",
         "product_id": "001c",
@@ -224,6 +236,12 @@ def write_sequence(
         "frames": fnames,
         "frame_interval_ms": frame_interval_ms,
     }
+    if modality is not None:
+        manifest["modality"] = modality
+    if ir_available is not None:
+        manifest["ir_available"] = ir_available
+    if fb_names:
+        manifest["rgb_fallback_frames"] = fb_names
     (seq_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n",
         encoding="utf-8",
@@ -283,6 +301,41 @@ def generate_all(out_dir: pathlib.Path) -> dict[str, object]:
         rel_sysfs,
         [img_dark] * 10,
         frame_interval_ms=80,
+    )
+
+    def _to_ir_gray3(bgr: np.ndarray) -> np.ndarray:
+        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        return cv2.merge([g, g, g])
+
+    ir_open = _to_ir_gray3(img_open)
+    ir_open_var = _to_ir_gray3(img_open_var)
+    ir_spoof = _to_ir_gray3(img_spoof)
+    ir_black = np.zeros((480, 640, 3), dtype=np.uint8)
+
+    summary_seqs["ir_bonafide"] = write_sequence(
+        seqs_dir / "ir_bonafide",
+        rel_sysfs,
+        [ir_open, ir_open_var, ir_open, ir_open_var, ir_open],
+        frame_interval_ms=10,
+        modality="ir_gray8",
+        ir_available=True,
+    )
+    summary_seqs["ir_spoof"] = write_sequence(
+        seqs_dir / "ir_spoof",
+        rel_sysfs,
+        [ir_spoof] * 5,
+        frame_interval_ms=10,
+        modality="ir_gray8",
+        ir_available=True,
+    )
+    summary_seqs["ir_emitter_off"] = write_sequence(
+        seqs_dir / "ir_emitter_off",
+        rel_sysfs,
+        [ir_black] * 4,
+        frame_interval_ms=10,
+        modality="ir_gray16",
+        ir_available=True,
+        rgb_fallback_frames=[img_open] * 5,
     )
 
     summary = {

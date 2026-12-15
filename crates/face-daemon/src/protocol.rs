@@ -50,6 +50,12 @@ pub struct SetAttentionPayload {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SetIrPayload {
+    pub user: String,
+    pub use_ir: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct LockStatePayload {
     pub locked: bool,
 }
@@ -92,6 +98,8 @@ pub struct AuthSuccessPayload {
     pub camera_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inference_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modality: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,6 +117,8 @@ pub struct AuthFailurePayload {
     pub latency_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modality: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

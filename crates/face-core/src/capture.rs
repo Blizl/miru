@@ -36,6 +36,9 @@ pub const V4L2_PIX_FMT_YU12M: u32 = u32::from_le_bytes(*b"YM12");
 pub const V4L2_PIX_FMT_RGB24: u32 = u32::from_le_bytes(*b"RGB3");
 pub const V4L2_PIX_FMT_BGR24: u32 = u32::from_le_bytes(*b"BGR3");
 pub const V4L2_PIX_FMT_GREY: u32 = u32::from_le_bytes(*b"GREY");
+pub const V4L2_PIX_FMT_Y16: u32 = u32::from_le_bytes(*b"Y16 ");
+pub const V4L2_PIX_FMT_Y10: u32 = u32::from_le_bytes(*b"Y10 ");
+pub const V4L2_PIX_FMT_Y12: u32 = u32::from_le_bytes(*b"Y12 ");
 
 const VIDIOC_S_FMT: c_ulong = 0xc0d0_5605;
 const VIDIOC_REQBUFS: c_ulong = 0xc014_5608;
@@ -292,6 +295,16 @@ pub enum FrameModality {
     Rgb,
     IrGray8,
     IrGray16,
+}
+
+impl FrameModality {
+    pub fn is_ir(self) -> bool {
+        matches!(self, Self::IrGray8 | Self::IrGray16)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        if self.is_ir() { "ir" } else { "rgb" }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -678,6 +691,175 @@ pub fn grey8_to_rgb24(grey: &[u8], width: u32, height: u32, stride: u32) -> Vec<
     rgb
 }
 
+/// Converts 16-bit little-endian monochrome IR frames (`Y16`, `Y10`, `Y12`, `R16`, `R10`, `R12`)
+/// into RGB24 with adaptive dynamic-range stretching (1%–99% percentile stretch over the detected
+/// 10-bit / 12-bit / 16-bit sensor range), safely clamped so pitch-black emitter-off frames are
+/// never amplified into false bright noise.
+pub fn y16_to_rgb24_adaptive(src: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let total_pixels = w.saturating_mul(h);
+    let mut rgb = vec![0u8; total_pixels.saturating_mul(3)];
+    if total_pixels == 0 {
+        return rgb;
+    }
+    let row_stride = (stride as usize).max(w * 2);
+
+    // Pass 1: find maximum raw sample to infer effective bit-depth ceiling (10 / 12 / 16-bit).
+    let mut max_val: u16 = 0;
+    let mut valid_pixels: usize = 0;
+    for row in 0..h {
+        let src_row = row * row_stride;
+        for col in 0..w {
+            let s = src_row + col * 2;
+            if s + 1 >= src.len() {
+                break;
+            }
+            let v = u16::from_le_bytes([src[s], src[s + 1]]);
+            if v > max_val {
+                max_val = v;
+            }
+            valid_pixels += 1;
+        }
+    }
+    if max_val == 0 || valid_pixels == 0 {
+        return rgb;
+    }
+
+    let bit_ceil: u32 = if max_val <= 1023 {
+        1023
+    } else if max_val <= 4095 {
+        4095
+    } else {
+        65535
+    };
+
+    // Pass 2: 1024-bin histogram for O(N) 1%–99% percentile estimation.
+    const BINS: usize = 1024;
+    let mut hist = [0u32; BINS];
+    for row in 0..h {
+        let src_row = row * row_stride;
+        for col in 0..w {
+            let s = src_row + col * 2;
+            if s + 1 >= src.len() {
+                break;
+            }
+            let v = u16::from_le_bytes([src[s], src[s + 1]]) as u32;
+            let bin = ((v * (BINS as u32 - 1)) / bit_ceil).min((BINS - 1) as u32) as usize;
+            hist[bin] = hist[bin].saturating_add(1);
+        }
+    }
+
+    let target_lo = (valid_pixels / 100) as u32;
+    let target_hi = ((valid_pixels * 99) / 100).max(1) as u32;
+    let mut cum = 0u32;
+    let mut b01 = 0usize;
+    let mut b99 = BINS - 1;
+    let mut found_lo = false;
+    for (idx, &cnt) in hist.iter().enumerate() {
+        cum = cum.saturating_add(cnt);
+        if !found_lo && cum > target_lo {
+            b01 = idx;
+            found_lo = true;
+        }
+        if cum >= target_hi {
+            b99 = idx;
+            break;
+        }
+    }
+
+    let lo = (b01 as u32 * bit_ceil) / (BINS as u32 - 1);
+    let hi = ((b99 as u32 * bit_ceil) / (BINS as u32 - 1)).max(lo);
+
+    // Guard against amplifying pitch-black emitter-off sensor noise or flat uniform frames.
+    let min_signal = (bit_ceil / 32).max(1);
+    let min_span = (bit_ceil / 64).max(1);
+    let use_stretch = (max_val as u32) >= min_signal && hi.saturating_sub(lo) >= min_span;
+    let span = hi.saturating_sub(lo).max(1);
+
+    for row in 0..h {
+        let src_row = row * row_stride;
+        let dst_row = row * w * 3;
+        for col in 0..w {
+            let s = src_row + col * 2;
+            if s + 1 >= src.len() {
+                break;
+            }
+            let v = u16::from_le_bytes([src[s], src[s + 1]]) as u32;
+            let v8 = if use_stretch {
+                ((v.saturating_sub(lo) * 255) / span).min(255) as u8
+            } else {
+                ((v * 255) / bit_ceil).min(255) as u8
+            };
+            let d = dst_row + col * 3;
+            rgb[d] = v8;
+            rgb[d + 1] = v8;
+            rgb[d + 2] = v8;
+        }
+    }
+    rgb
+}
+
+/// Detects pitch-black or ultra-low-variance IR frames that indicate the IR LED illuminator
+/// did not fire (e.g. missing `linux-enable-ir-emitter` quirk on Linux laptops).
+pub fn is_ir_frame_emitter_off(rgb: &[u8]) -> bool {
+    let n_pixels = rgb.len() / 3;
+    if n_pixels == 0 {
+        return true;
+    }
+    let step = if n_pixels > 4096 { 4 } else { 1 };
+    let mut hist = [0u32; 256];
+    let mut sum = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut count = 0u64;
+
+    let mut px = 0usize;
+    while px < n_pixels {
+        let v = rgb[px * 3];
+        hist[v as usize] = hist[v as usize].saturating_add(1);
+        let vf = v as f64;
+        sum += vf;
+        sum_sq += vf * vf;
+        count += 1;
+        px += step;
+    }
+    if count == 0 {
+        return true;
+    }
+
+    let mean = sum / count as f64;
+    let var = (sum_sq / count as f64 - mean * mean).max(0.0);
+    let std = var.sqrt();
+
+    let p99_target = ((count * 99).div_ceil(100)).max(1);
+    let mut cum = 0u64;
+    let mut p99 = 255u8;
+    for (val, &cnt) in hist.iter().enumerate() {
+        cum += cnt as u64;
+        if cum >= p99_target {
+            p99 = val as u8;
+            break;
+        }
+    }
+
+    (mean < 4.0 && p99 < 12) || (mean < 12.0 && std < 2.0)
+}
+
+pub fn is_ir_v4l2_pixfmt(pixfmt: u32) -> bool {
+    matches!(
+        pixfmt,
+        V4L2_PIX_FMT_GREY | V4L2_PIX_FMT_Y16 | V4L2_PIX_FMT_Y10 | V4L2_PIX_FMT_Y12
+    )
+}
+
+pub fn frame_modality_for_v4l2_pixfmt(pixfmt: u32) -> FrameModality {
+    match pixfmt {
+        V4L2_PIX_FMT_GREY => FrameModality::IrGray8,
+        V4L2_PIX_FMT_Y16 | V4L2_PIX_FMT_Y10 | V4L2_PIX_FMT_Y12 => FrameModality::IrGray16,
+        _ => FrameModality::Rgb,
+    }
+}
+
 /// Decodes raw V4L2 single-planar or multi-planar frame slices into packed RGB24.
 pub fn decode_v4l2_planes_to_rgb24(
     pixelformat: u32,
@@ -694,6 +876,9 @@ pub fn decode_v4l2_planes_to_rgb24(
         V4L2_PIX_FMT_RGB24 => Ok(rgb24_to_rgb24(p0, width, height, s0)),
         V4L2_PIX_FMT_BGR24 => Ok(bgr24_to_rgb24(p0, width, height, s0)),
         V4L2_PIX_FMT_GREY => Ok(grey8_to_rgb24(p0, width, height, s0)),
+        V4L2_PIX_FMT_Y16 | V4L2_PIX_FMT_Y10 | V4L2_PIX_FMT_Y12 => {
+            Ok(y16_to_rgb24_adaptive(p0, width, height, s0))
+        }
         V4L2_PIX_FMT_NV12 | V4L2_PIX_FMT_NV12M => {
             let y_stride = s0.max(width);
             if planes.len() >= 2 {
@@ -756,7 +941,7 @@ pub fn decode_v4l2_planes_to_rgb24(
 }
 
 pub fn is_supported_v4l2_pixfmt_for_modality(pixfmt: u32, modality: CameraModality) -> bool {
-    if pixfmt == V4L2_PIX_FMT_GREY {
+    if is_ir_v4l2_pixfmt(pixfmt) {
         return matches!(modality, CameraModality::Ir | CameraModality::Auto);
     }
     matches!(
@@ -791,6 +976,9 @@ const V4L2_FORMAT_PRIORITY_RGB: &[u32] = &[
 
 const V4L2_FORMAT_PRIORITY_IR: &[u32] = &[
     V4L2_PIX_FMT_GREY,
+    V4L2_PIX_FMT_Y16,
+    V4L2_PIX_FMT_Y10,
+    V4L2_PIX_FMT_Y12,
     V4L2_PIX_FMT_MJPEG,
     V4L2_PIX_FMT_YUYV,
     V4L2_PIX_FMT_UYVY,
@@ -817,6 +1005,9 @@ const V4L2_FORMAT_PRIORITY_AUTO: &[u32] = &[
     V4L2_PIX_FMT_RGB24,
     V4L2_PIX_FMT_BGR24,
     V4L2_PIX_FMT_GREY,
+    V4L2_PIX_FMT_Y16,
+    V4L2_PIX_FMT_Y10,
+    V4L2_PIX_FMT_Y12,
 ];
 
 fn v4l2_format_priority(modality: CameraModality) -> &'static [u32] {
@@ -1250,11 +1441,7 @@ impl V4l2Camera {
         let (rgb, width, height) = decode_res?;
         q_res?;
 
-        let modality = if self.pixelformat == V4L2_PIX_FMT_GREY {
-            FrameModality::IrGray8
-        } else {
-            FrameModality::Rgb
-        };
+        let modality = frame_modality_for_v4l2_pixfmt(self.pixelformat);
 
         Ok((
             CapturedFrame {
@@ -1882,7 +2069,7 @@ pub fn filter_and_rank_libcamera_cameras(
     physical.sort_by_key(|c| {
         let is_ir = camera_pin::is_ir_or_depth_sensor_name(&c.model)
             || camera_pin::is_ir_or_depth_sensor_name(&c.id);
-        let ir_rank = if config.modality == CameraModality::Ir {
+        let ir_rank = if matches!(config.modality, CameraModality::Ir | CameraModality::Auto) {
             !is_ir
         } else {
             is_ir
@@ -1998,8 +2185,23 @@ pub fn parse_cam_negotiated_format(log_text: &str) -> Option<CamStreamFormat> {
     })
 }
 
-fn cam_format_frame_bytes(fmt: &CamStreamFormat) -> Result<usize, CaptureError> {
-    cam_format_frame_bytes_for_modality(fmt, CameraModality::Rgb)
+fn is_ir8_cam_format(upper: &str) -> bool {
+    matches!(upper, "GREY" | "GRAY8" | "R8")
+}
+
+fn is_ir16_cam_format(upper: &str) -> bool {
+    matches!(upper, "Y16" | "R16" | "R10" | "R12" | "Y10" | "Y12" | "GRAY16_LE")
+}
+
+fn frame_modality_for_cam_format(pixfmt: &str) -> FrameModality {
+    let upper = pixfmt.trim().to_ascii_uppercase();
+    if is_ir8_cam_format(&upper) {
+        FrameModality::IrGray8
+    } else if is_ir16_cam_format(&upper) {
+        FrameModality::IrGray16
+    } else {
+        FrameModality::Rgb
+    }
 }
 
 fn cam_format_frame_bytes_for_modality(
@@ -2007,9 +2209,9 @@ fn cam_format_frame_bytes_for_modality(
     modality: CameraModality,
 ) -> Result<usize, CaptureError> {
     let upper = fmt.pixelformat.trim().to_ascii_uppercase();
-    let allow_grey = matches!(modality, CameraModality::Ir | CameraModality::Auto)
-        && matches!(upper.as_str(), "GREY" | "GRAY8");
-    if !allow_grey && camera_pin::is_ir_or_depth_format_name(&fmt.pixelformat) {
+    let allow_ir = matches!(modality, CameraModality::Ir | CameraModality::Auto)
+        && (is_ir8_cam_format(&upper) || is_ir16_cam_format(&upper));
+    if !allow_ir && camera_pin::is_ir_or_depth_format_name(&fmt.pixelformat) {
         return Err(CaptureError::UnsupportedPixelFormat(0));
     }
     let w = fmt.width as usize;
@@ -2036,9 +2238,13 @@ fn cam_format_frame_bytes_for_modality(
             let uv_bytes = st.max(w) * uv_rows;
             Ok(y_bytes + uv_bytes)
         }
-        "GREY" | "GRAY8" if allow_grey => {
+        "GREY" | "GRAY8" | "R8" if allow_ir => {
             let st = fmt.stride.unwrap_or(fmt.width) as usize;
             Ok(st.max(w) * h)
+        }
+        "Y16" | "R16" | "R10" | "R12" | "Y10" | "Y12" | "GRAY16_LE" if allow_ir => {
+            let st = fmt.stride.unwrap_or(fmt.width * 2) as usize;
+            Ok(st.max(w * 2) * h)
         }
         _ => Err(CaptureError::UnsupportedPixelFormat(0)),
     }
@@ -2072,7 +2278,10 @@ fn decode_cam_format_frame(fmt: &CamStreamFormat, raw: &[u8]) -> Result<Vec<u8>,
             &[raw],
             &[st],
         ),
-        "GREY" | "GRAY8" => Ok(grey8_to_rgb24(raw, fmt.width, fmt.height, st)),
+        "GREY" | "GRAY8" | "R8" => Ok(grey8_to_rgb24(raw, fmt.width, fmt.height, st)),
+        "Y16" | "R16" | "R10" | "R12" | "Y10" | "Y12" | "GRAY16_LE" => {
+            Ok(y16_to_rgb24_adaptive(raw, fmt.width, fmt.height, st))
+        }
         _ => Err(CaptureError::UnsupportedPixelFormat(0)),
     }
 }
@@ -2210,8 +2419,17 @@ impl LibcameraCamera {
         selected: &LibcameraCameraInfo,
         pin_info: PinnedDeviceInfo,
     ) -> Result<Self, CaptureError> {
+        let want_ir_gray = config.modality != CameraModality::Rgb
+            && (config.modality == CameraModality::Ir
+                || camera_pin::is_ir_or_depth_sensor_name(&selected.model)
+                || camera_pin::is_ir_or_depth_sensor_name(&selected.id));
+        let (gst_fmt, cam_fmt, stride) = if want_ir_gray {
+            ("GRAY8", "GRAY8", config.width)
+        } else {
+            ("RGB", "RGB888", config.width * 3)
+        };
         let caps_str = format!(
-            "video/x-raw,format=RGB,width={},height={}",
+            "video/x-raw,format={gst_fmt},width={},height={}",
             config.width, config.height
         );
         let mut child = Command::new("gst-launch-1.0")
@@ -2247,10 +2465,10 @@ impl LibcameraCamera {
         let format = CamStreamFormat {
             width: config.width,
             height: config.height,
-            pixelformat: "RGB888".to_string(),
-            stride: Some(config.width * 3),
+            pixelformat: cam_fmt.to_string(),
+            stride: Some(stride),
         };
-        let frame_bytes = cam_format_frame_bytes(&format)?;
+        let frame_bytes = cam_format_frame_bytes_for_modality(&format, config.modality)?;
 
         Ok(Self {
             pin_info,
@@ -2360,12 +2578,13 @@ impl LibcameraCamera {
     }
 
     #[cfg(any(test, feature = "test-camera"))]
-    pub fn open_with_mock_stream<R: Read + Send + 'static>(
+    pub fn open_with_mock_stream_for_modality<R: Read + Send + 'static>(
         pin_info: PinnedDeviceInfo,
         format: CamStreamFormat,
+        modality: CameraModality,
         reader: R,
     ) -> Result<Self, CaptureError> {
-        let frame_bytes = cam_format_frame_bytes(&format)?;
+        let frame_bytes = cam_format_frame_bytes_for_modality(&format, modality)?;
         Ok(Self {
             pin_info,
             format,
@@ -2376,6 +2595,15 @@ impl LibcameraCamera {
             sequence: 0,
             closed: false,
         })
+    }
+
+    #[cfg(any(test, feature = "test-camera"))]
+    pub fn open_with_mock_stream<R: Read + Send + 'static>(
+        pin_info: PinnedDeviceInfo,
+        format: CamStreamFormat,
+        reader: R,
+    ) -> Result<Self, CaptureError> {
+        Self::open_with_mock_stream_for_modality(pin_info, format, CameraModality::Rgb, reader)
     }
 
     pub fn drain_stale(&mut self) -> Result<usize, CaptureError> {
@@ -2397,14 +2625,7 @@ impl LibcameraCamera {
             self.stderr_tail.as_ref(),
         )?;
         let rgb = decode_cam_format_frame(&self.format, &raw)?;
-        let modality = if matches!(
-            self.format.pixelformat.trim().to_ascii_uppercase().as_str(),
-            "GREY" | "GRAY8"
-        ) {
-            FrameModality::IrGray8
-        } else {
-            FrameModality::Rgb
-        };
+        let modality = frame_modality_for_cam_format(&self.format.pixelformat);
         let seq = self.sequence;
         self.sequence = self.sequence.wrapping_add(1);
         Ok(CapturedFrame {
@@ -3019,6 +3240,32 @@ mod replay {
         mock_sysfs: Option<String>,
         #[serde(default)]
         modality: Option<String>,
+        #[serde(default)]
+        ir_available: Option<bool>,
+        #[serde(default)]
+        rgb_fallback_frames: Vec<String>,
+    }
+
+    pub fn replay_manifest_ir_available(seq_dir: &Path) -> bool {
+        let manifest_path = seq_dir.join("manifest.json");
+        let Ok(raw) = fs::read_to_string(&manifest_path) else {
+            return false;
+        };
+        let Ok(manifest) = serde_json::from_str::<ReplayManifest>(&raw) else {
+            return false;
+        };
+        if let Some(avail) = manifest.ir_available {
+            return avail;
+        }
+        matches!(
+            manifest
+                .modality
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("ir") | Some("ir_gray8") | Some("ir_gray16") | Some("grey") | Some("y16")
+        )
     }
 
     pub struct ReplayCamera {
@@ -3152,7 +3399,32 @@ mod replay {
                 }
             }
 
-            let frame_paths: Vec<PathBuf> = if !manifest.frames.is_empty() {
+            let manifest_modality = match manifest
+                .modality
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("ir") | Some("ir_gray8") | Some("grey") => FrameModality::IrGray8,
+                Some("ir_gray16") | Some("y16") => FrameModality::IrGray16,
+                _ => FrameModality::Rgb,
+            };
+
+            let (use_rgb_fallback, modality) =
+                if config.modality == CameraModality::Rgb && manifest_modality.is_ir() {
+                    (!manifest.rgb_fallback_frames.is_empty(), FrameModality::Rgb)
+                } else {
+                    (false, manifest_modality)
+                };
+
+            let frame_paths: Vec<PathBuf> = if use_rgb_fallback {
+                manifest
+                    .rgb_fallback_frames
+                    .iter()
+                    .map(|f| seq_dir.join(f))
+                    .collect()
+            } else if !manifest.frames.is_empty() {
                 manifest.frames.iter().map(|f| seq_dir.join(f)).collect()
             } else {
                 let mut paths: Vec<PathBuf> = fs::read_dir(seq_dir)
@@ -3189,18 +3461,6 @@ mod replay {
                     )));
                 }
             }
-
-            let modality = match manifest
-                .modality
-                .as_deref()
-                .map(str::trim)
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("ir") | Some("ir_gray8") | Some("grey") => FrameModality::IrGray8,
-                Some("ir_gray16") => FrameModality::IrGray16,
-                _ => FrameModality::Rgb,
-            };
 
             Ok(Self {
                 frame_paths,
@@ -3272,6 +3532,10 @@ mod replay {
             })
         }
 
+        pub fn is_ir(&self) -> bool {
+            self.modality.is_ir()
+        }
+
         pub fn close(mut self) {
             self.closed = true;
         }
@@ -3281,7 +3545,7 @@ mod replay {
 #[cfg(feature = "test-camera")]
 pub use replay::ReplayCamera;
 
-fn is_fail_closed_pin_error(err: &CaptureError) -> bool {
+pub fn is_fail_closed_pin_error(err: &CaptureError) -> bool {
     matches!(
         err,
         CaptureError::Pin(
@@ -3293,6 +3557,122 @@ fn is_fail_closed_pin_error(err: &CaptureError) -> bool {
                 | PinError::PlatformMismatch { .. }
         )
     )
+}
+
+/// Fast, non-blocking check for whether a usable physical IR camera sensor is present
+/// (inspecting replay manifest in `test-camera` mode, V4L2 sysfs/formats, and libcamera
+/// on platform/MIPI systems). Never blocks or errors if no camera is attached.
+pub fn detect_ir_camera_available_with_sysfs(config: &CameraConfig, sysfs_root: &Path) -> bool {
+    #[cfg(feature = "test-camera")]
+    if let Some(seq_dir) = config.test_sequence_dir.as_deref() {
+        return replay::replay_manifest_ir_available(seq_dir);
+    }
+
+    if camera_pin::has_ir_camera_in_sysfs(sysfs_root, config.reject_v4l2loopback) {
+        return true;
+    }
+
+    let check_libcamera = config.backend == CameraBackend::Libcamera
+        || (config.backend == CameraBackend::Auto
+            && sysfs_root == Path::new("/sys")
+            && camera_pin::has_platform_camera_in_sysfs(sysfs_root, config.reject_v4l2loopback));
+    if check_libcamera {
+        let mut probe_cfg = config.clone();
+        probe_cfg.libcamera_id = None;
+        probe_cfg.modality = CameraModality::Ir;
+        if let Ok(cams) = discover_libcamera_cameras(&probe_cfg)
+            && cams.iter().any(|c| {
+                camera_pin::is_ir_or_depth_sensor_name(&c.model)
+                    || camera_pin::is_ir_or_depth_sensor_name(&c.id)
+            })
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+pub fn detect_ir_camera_available(config: &CameraConfig) -> bool {
+    let sysfs_root = camera_pin::default_sysfs_root(config);
+    detect_ir_camera_available_with_sysfs(config, sysfs_root)
+}
+
+/// Builds an IR-targeted `CameraConfig` from a base `Auto` config, discovering a companion
+/// physical IR V4L2 node if `config.device` points to the RGB node on a dual RGB+IR laptop.
+pub fn camera_config_for_auto_ir_probe(config: &CameraConfig) -> CameraConfig {
+    let mut ir_cfg = config.clone();
+    ir_cfg.modality = CameraModality::Ir;
+
+    #[cfg(feature = "test-camera")]
+    if ir_cfg.test_sequence_dir.is_some() {
+        return ir_cfg;
+    }
+
+    let sysfs_root = camera_pin::default_sysfs_root(config);
+    let probe_ioctl = sysfs_root == Path::new("/sys");
+
+    let explicit_dev_is_ir = ir_cfg
+        .device
+        .as_deref()
+        .and_then(|d| Path::new(d).file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|dev_name| camera_pin::is_sysfs_video_node_ir(dev_name, sysfs_root, probe_ioctl));
+
+    if !explicit_dev_is_ir {
+        let pref_vid = if config.has_explicit_usb_pin {
+            Some(config.vendor_id.as_str())
+        } else {
+            None
+        };
+        let pref_pid = if config.has_explicit_usb_pin {
+            Some(config.product_id.as_str())
+        } else {
+            None
+        };
+        if let Some(ir_dev) = camera_pin::find_ir_video_device_in_sysfs(
+            sysfs_root,
+            pref_vid,
+            pref_pid,
+            config.reject_v4l2loopback,
+        ) {
+            let ir_dev_name = ir_dev
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("video0");
+            if let Ok(plat) = camera_pin::verify_sysfs_platform_pin(
+                ir_dev_name,
+                None,
+                None,
+                config.reject_v4l2loopback,
+                sysfs_root,
+            ) {
+                ir_cfg.device = Some(ir_dev.display().to_string());
+                if plat.is_usb {
+                    if let (Some(v), Some(p)) = (plat.vendor_id, plat.product_id) {
+                        ir_cfg.vendor_id = v;
+                        ir_cfg.product_id = p;
+                        ir_cfg.serial = plat.serial;
+                        ir_cfg.has_explicit_usb_pin = true;
+                        ir_cfg.pin_mode = CameraPinMode::Usb;
+                    }
+                } else {
+                    ir_cfg.pin_mode = CameraPinMode::Platform;
+                    ir_cfg.driver = Some(plat.driver);
+                    ir_cfg.sysfs_path = Some(plat.sysfs_path);
+                    ir_cfg.has_explicit_usb_pin = false;
+                }
+            }
+        }
+    }
+
+    if let Some(ref lc_id) = ir_cfg.libcamera_id
+        && !camera_pin::is_ir_or_depth_sensor_name(lc_id)
+    {
+        ir_cfg.libcamera_id = None;
+    }
+
+    ir_cfg
 }
 
 fn open_platform_fallback_chain(config: &CameraConfig) -> Result<CameraSession, CaptureError> {
@@ -3471,6 +3851,16 @@ impl CameraSession {
             Self::Pipewire(c) => &c.pin_info,
             #[cfg(feature = "test-camera")]
             Self::Replay(c) => &c.pin_info,
+        }
+    }
+
+    pub fn is_ir(&self) -> bool {
+        match self {
+            Self::V4l2(c) => is_ir_v4l2_pixfmt(c.pixelformat),
+            Self::Libcamera(c) => frame_modality_for_cam_format(&c.format.pixelformat).is_ir(),
+            Self::Pipewire(_) => false,
+            #[cfg(feature = "test-camera")]
+            Self::Replay(c) => c.is_ir(),
         }
     }
 

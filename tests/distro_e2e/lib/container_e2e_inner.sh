@@ -106,7 +106,7 @@ checks = [
     (sel["recognizer"]["model"], sel["recognizer"]["sha256"]),
     (sel["attention"]["model"], sel["attention"]["sha256"]),
 ] + [(m["name"], m["sha256"]) for m in sel["pad"]["models"]]
-assert len(checks) == 7, f"Expected 7 models, got {len(checks)}"
+assert len(checks) == 8, f"Expected 8 models, got {len(checks)}"
 
 for name, exp in checks:
     fname = name if name.endswith(".onnx") else f"{name}.onnx"
@@ -114,7 +114,7 @@ for name, exp in checks:
     assert p.exists(), f"Missing model {p}"
     got = sha256(p)
     assert got == exp.lower(), f"SHA-256 mismatch for {fname}: {got} != {exp}"
-print("Verified ORT dylib + all 7 ONNX models SHA-256")
+print("Verified ORT dylib + all 8 ONNX models SHA-256")
 PY
 
 # 4. Enable and start real systemd mirud.service (apply container-only drop-in ONLY if userns blocks strict unit)
@@ -186,7 +186,8 @@ python3 - "$STATUS_JSON" <<'PY'
 import json, sys
 st = json.loads(sys.argv[1])
 assert st["attention_model_loaded"] is True, st
-assert st["pad_models"] == 4, st
+assert st["pad_models"] >= 4, st
+assert st["ir_experimental"] is True, st
 assert st["pam"]["module_installed"] is True, st
 PY
 
@@ -289,6 +290,9 @@ for line in src_cfg.splitlines():
         continue
     if section == "pad" and s.startswith("threshold ="):
         out.append("threshold = -3.000000")
+        continue
+    if section == "pad" and s.startswith("ir_threshold ="):
+        out.append("ir_threshold = -3.000000")
         continue
     if section == "flash" and s.startswith("mode ="):
         out.append('mode = "off"')
@@ -397,6 +401,79 @@ set -e
 grep -q "Miru: look at the camera" <<<"$NF_REAL_OUT" || fail "no_face did not invoke pam_miru"
 grep -q "PAM_RC_WAS_IGNORE" <<<"$NF_PROBE_OUT" || fail "Expected PAM_IGNORE for no_face: $NF_PROBE_OUT"
 
+# 8e-ir. Experimental IR path E2E (auto IR enroll/PAM unlock, IR spoof block, zero-sudo miru ir off/on, emitter-off RGB fallback)
+log "Testing Experimental IR path on /etc/pam.d/${TARGET_PAM_SERVICE} ..."
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_bonafide /var/lib/miru/e2e_fixtures/active_seq
+ST_IR_PRE="$(su -s /bin/sh "$TEST_USER" -c 'miru status --json')"
+python3 - "$ST_IR_PRE" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["configured_modality"] == "auto", st
+assert st["camera_modality"] == "ir", st
+assert st["ir_available"] is True, st
+assert st["ir_enabled"] is True, st
+assert st["ir_experimental"] is True, st
+assert st["template_modality"] == "rgb", st
+assert st["pad_models"] == 5, st
+PY
+
+IR_ENROLL_OUT="$(miru enroll --user "$TEST_USER" --captures 5)"
+log "$IR_ENROLL_OUT"
+grep -q "Enrolled user '${TEST_USER}'" <<<"$IR_ENROLL_OUT" || fail "IR enrollment failed: $IR_ENROLL_OUT"
+ST_IR_ENROLLED="$(su -s /bin/sh "$TEST_USER" -c 'miru status --json')"
+python3 - "$ST_IR_ENROLLED" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["template_modality"] == "ir", st
+PY
+
+IR_BF_OUT="$(/tmp/pam_harness --confdir /etc/pam.d --service "$TARGET_PAM_SERVICE" --user "$TEST_USER" --tty /dev/tty1 --fail-on-prompt --no-acct --no-setcred 2>&1)"
+grep -q "PAM_AUTHENTICATE_RC=0 (PAM_SUCCESS" <<<"$IR_BF_OUT" || fail "Expected PAM_SUCCESS for IR bonafide: $IR_BF_OUT"
+ST_IR_UNLOCK="$(su -s /bin/sh "$TEST_USER" -c 'miru status --json')"
+python3 - "$ST_IR_UNLOCK" <<'PY'
+import json, sys
+lv = json.loads(sys.argv[1]).get("last_verdict") or {}
+assert lv.get("outcome") == "unlocked" and lv.get("modality") == "ir", lv
+PY
+
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_spoof /var/lib/miru/e2e_fixtures/active_seq
+set +e
+IR_SPF_OUT="$(/tmp/pam_harness --confdir /tmp/pam_probe --service miru-test --user "$TEST_USER" --tty /dev/tty1 --no-acct --no-setcred 2>&1)"
+IR_SPF_RC=$?
+set -e
+[[ "$IR_SPF_RC" -eq 7 ]] || fail "Expected PAM_AUTH_ERR (7) for IR spoof, got $IR_SPF_RC: $IR_SPF_OUT"
+ST_IR_SPF="$(su -s /bin/sh "$TEST_USER" -c 'miru status --json')"
+python3 - "$ST_IR_SPF" <<'PY'
+import json, sys
+lv = json.loads(sys.argv[1]).get("last_verdict") or {}
+assert lv.get("outcome") == "spoof_denied" and lv.get("modality") == "ir", lv
+PY
+
+# Zero-sudo IR toggle off -> RGB re-enroll -> toggle back on -> emitter-off safe RGB fallback
+su -s /bin/sh "$TEST_USER" -c "miru ir off --user '$TEST_USER'"
+ST_IR_OFF="$(su -s /bin/sh "$TEST_USER" -c 'miru status --json')"
+python3 - "$ST_IR_OFF" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["ir_enabled"] is False and st["camera_modality"] == "rgb", st
+PY
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/enroll /var/lib/miru/e2e_fixtures/active_seq
+miru enroll --user "$TEST_USER" --captures 5 >/dev/null
+su -s /bin/sh "$TEST_USER" -c "miru ir on --user '$TEST_USER'"
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_emitter_off /var/lib/miru/e2e_fixtures/active_seq
+IR_FB_OUT="$(/tmp/pam_harness --confdir /etc/pam.d --service "$TARGET_PAM_SERVICE" --user "$TEST_USER" --tty /dev/tty1 --fail-on-prompt --no-acct --no-setcred 2>&1)"
+grep -q "PAM_AUTHENTICATE_RC=0 (PAM_SUCCESS" <<<"$IR_FB_OUT" || fail "Expected PAM_SUCCESS via safe RGB fallback on ir_emitter_off: $IR_FB_OUT"
+ST_IR_FB="$(su -s /bin/sh "$TEST_USER" -c 'miru status --json')"
+python3 - "$ST_IR_FB" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["ir_emitter_off"] is True, st
+assert st["camera_modality"] == "rgb", st
+lv = st.get("last_verdict") or {}
+assert lv.get("outcome") == "unlocked" and lv.get("modality") == "rgb", lv
+PY
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/bonafide /var/lib/miru/e2e_fixtures/active_seq
+
 # 8f. Unwire $TARGET_PAM_SERVICE cleanly before EXTRA_PAM_SERVICES touches /etc/miru/backup/pam.service
 log "Running miru unwire-pam on ${TARGET_PAM_SERVICE} ..."
 miru unwire-pam
@@ -494,7 +571,7 @@ res = {
     "extra_pam_services": [s for s in sys.argv[7].split(",") if s],
     "checks": {
         "package_install": "PASS",
-        "models_sha256_7": "PASS",
+        "models_sha256_8": "PASS",
         "mirud_systemd_active": "PASS",
         "pam_setup_and_status": "PASS",
         "packaged_pre_enroll_no_face_ignore": "PASS",
@@ -505,6 +582,10 @@ res = {
         "spoof_pam_auth_err": "PASS",
         "closed_eyes_pam_ignore": "PASS",
         "no_face_pam_ignore": "PASS",
+        "ir_enroll_and_pam_success": "PASS",
+        "ir_spoof_pam_auth_err": "PASS",
+        "ir_toggle_off_on": "PASS",
+        "ir_emitter_off_rgb_fallback": "PASS",
         "pam_unwire_clean": "PASS",
     },
 }

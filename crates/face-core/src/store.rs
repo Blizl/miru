@@ -63,6 +63,18 @@ pub enum StoreError {
     Tpm(#[from] Tpm2Error),
 }
 
+fn default_template_modality() -> String {
+    "rgb".to_string()
+}
+
+pub fn normalize_template_modality(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("ir") {
+        "ir"
+    } else {
+        "rgb"
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredTemplatePayload {
     pub username: String,
@@ -70,9 +82,17 @@ pub struct StoredTemplatePayload {
     pub created_at_unix: u64,
     pub centroid: Vec<f32>,
     pub embeddings: Vec<Vec<f32>>,
+    #[serde(default = "default_template_modality")]
+    pub modality: String,
 }
 
 impl StoredTemplatePayload {
+    /// Returns the canonical template modality (`"ir"` or `"rgb"`).
+    /// Legacy templates without a `modality` field default to `"rgb"`.
+    pub fn normalized_modality(&self) -> &'static str {
+        normalize_template_modality(&self.modality)
+    }
+
     /// Scores a probe 512-d embedding according to `MatchStrategy` (`Centroid` default).
     pub fn score_probe(&self, probe: &[f32; 512], strategy: MatchStrategy) -> f32 {
         match strategy {
@@ -573,11 +593,22 @@ pub fn migrate_plaintext_key_to_tpm(
 }
 
 /// Filters `K` capture embeddings for outlier consistency (`cosine >= 0.65` to median frame)
-/// and computes the L2-normalized centroid.
+/// and computes the L2-normalized centroid (defaults to `"rgb"` modality).
 pub fn build_enrolled_template(
     username: &str,
     model_sha256: &str,
     raw_embeddings: &[[f32; 512]],
+) -> Result<StoredTemplatePayload, StoreError> {
+    build_enrolled_template_with_modality(username, model_sha256, raw_embeddings, "rgb")
+}
+
+/// Filters `K` capture embeddings for outlier consistency (`cosine >= 0.65` to median frame),
+/// computes the L2-normalized centroid, and tags the template with `"rgb"` or `"ir"`.
+pub fn build_enrolled_template_with_modality(
+    username: &str,
+    model_sha256: &str,
+    raw_embeddings: &[[f32; 512]],
+    modality: &str,
 ) -> Result<StoredTemplatePayload, StoreError> {
     validate_username(username)?;
     if raw_embeddings.is_empty() {
@@ -644,6 +675,7 @@ pub fn build_enrolled_template(
         created_at_unix,
         centroid: centroid.to_vec(),
         embeddings: kept.into_iter().map(|e| e.to_vec()).collect(),
+        modality: normalize_template_modality(modality).to_string(),
     })
 }
 
@@ -780,6 +812,17 @@ pub fn load_template(
         ));
     }
     Ok(payload)
+}
+
+pub fn template_modality_for_user(
+    templates_dir: &Path,
+    master_key: &[u8; 32],
+    username: &str,
+    expected_model_sha256: &str,
+) -> Option<String> {
+    load_template(templates_dir, master_key, username, expected_model_sha256)
+        .ok()
+        .map(|t| t.normalized_modality().to_string())
 }
 
 pub fn delete_template(templates_dir: &Path, username: &str) -> Result<(), StoreError> {

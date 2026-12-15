@@ -110,8 +110,8 @@ in
       };
       modality = lib.mkOption {
         type = lib.types.enum [ "rgb" "ir" "auto" ];
-        default = "rgb";
-        description = "Camera sensor modality (rgb default; extensible ir or auto).";
+        default = "auto";
+        description = "Camera sensor modality (auto default: uses Experimental IR when detected with safe RGB fallback; or explicit rgb / ir).";
       };
       width = lib.mkOption {
         type = lib.types.int;

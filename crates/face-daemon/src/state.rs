@@ -7,8 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use face_core::capture::{CameraSession, CaptureError};
-use face_core::config::FaceConfig;
+use face_core::capture::{
+    CameraSession, CaptureError, camera_config_for_auto_ir_probe, detect_ir_camera_available,
+    is_fail_closed_pin_error,
+};
+use face_core::config::{CameraModality, FaceConfig};
 use face_core::inference::InferenceEngine;
 use face_core::liveness_flash::FlashChallenge;
 use face_core::pipeline::FlashCoordinator;
@@ -31,6 +34,7 @@ pub enum CameraSlot {
     OpeningPrewarm,
     Prewarmed {
         camera: CameraSession,
+        is_ir: bool,
         #[allow(dead_code)]
         opened_at: Instant,
         expires_at: Instant,
@@ -80,6 +84,8 @@ pub struct LastVerdict {
     pub camera_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inference_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modality: Option<String>,
     pub timestamp_unix: u64,
 }
 
@@ -99,6 +105,8 @@ pub struct DaemonState {
     pub last_verdicts: Mutex<HashMap<String, LastVerdict>>,
     pub paused_users: Mutex<HashSet<String>>,
     pub attention_overrides: Mutex<HashMap<String, bool>>,
+    pub ir_overrides: Mutex<HashMap<String, bool>>,
+    pub ir_emitter_off: AtomicBool,
     pub next_conn_id: AtomicU64,
     pub next_challenge_id: AtomicU64,
 }
@@ -148,6 +156,8 @@ impl DaemonState {
             last_verdicts: Mutex::new(HashMap::new()),
             paused_users: Mutex::new(HashSet::new()),
             attention_overrides: Mutex::new(HashMap::new()),
+            ir_overrides: Mutex::new(HashMap::new()),
+            ir_emitter_off: AtomicBool::new(false),
             next_conn_id: AtomicU64::new(1),
             next_challenge_id: AtomicU64::new(1),
         })
@@ -163,6 +173,7 @@ impl DaemonState {
         latency_ms: u64,
         camera_ms: Option<u64>,
         inference_ms: Option<u64>,
+        modality: Option<&str>,
     ) {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -178,6 +189,7 @@ impl DaemonState {
                 latency_ms,
                 camera_ms,
                 inference_ms,
+                modality: modality.map(str::to_string),
                 timestamp_unix: ts,
             },
         );
@@ -345,6 +357,141 @@ impl DaemonState {
             }
         }
         default_val
+    }
+
+    pub fn is_ir_emitter_off(&self) -> bool {
+        self.ir_emitter_off.load(Ordering::Relaxed)
+    }
+
+    pub fn set_ir_emitter_off(&self, off: bool) {
+        self.ir_emitter_off.store(off, Ordering::Relaxed);
+    }
+
+    pub fn set_user_ir(
+        &self,
+        templates_dir: &Path,
+        user: &str,
+        use_ir: bool,
+    ) -> std::io::Result<()> {
+        validate_username(user)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+        let prefs_dir = Self::prefs_dir(templates_dir);
+        fs::create_dir_all(&prefs_dir)?;
+        let dst = prefs_dir.join(format!("{user}.ir"));
+        let tmp = prefs_dir.join(format!(".{user}.ir.tmp.{}", std::process::id()));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(if use_ir { b"true\n" } else { b"false\n" })?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &dst)?;
+        {
+            let mut guard = self
+                .ir_overrides
+                .lock()
+                .expect("ir_overrides mutex poisoned");
+            guard.insert(user.to_string(), use_ir);
+        }
+        if use_ir {
+            self.set_ir_emitter_off(false);
+        }
+        self.teardown_prewarm();
+        Ok(())
+    }
+
+    pub fn user_ir_pref(&self, templates_dir: &Path, user: &str) -> Option<bool> {
+        if validate_username(user).is_err() {
+            return None;
+        }
+        {
+            let guard = self
+                .ir_overrides
+                .lock()
+                .expect("ir_overrides mutex poisoned");
+            if let Some(&v) = guard.get(user) {
+                return Some(v);
+            }
+        }
+        let path = Self::prefs_dir(templates_dir).join(format!("{user}.ir"));
+        if let Ok(raw) = fs::read_to_string(&path) {
+            let parsed = match raw.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" => Some(true),
+                "false" | "0" | "off" => Some(false),
+                _ => None,
+            };
+            if let Some(v) = parsed {
+                let mut guard = self
+                    .ir_overrides
+                    .lock()
+                    .expect("ir_overrides mutex poisoned");
+                guard.insert(user.to_string(), v);
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    pub fn effective_camera_modality(
+        &self,
+        templates_dir: &Path,
+        user: Option<&str>,
+        config_modality: CameraModality,
+    ) -> CameraModality {
+        match user.and_then(|u| self.user_ir_pref(templates_dir, u)) {
+            Some(false) => CameraModality::Rgb,
+            Some(true) => {
+                if config_modality == CameraModality::Ir {
+                    CameraModality::Ir
+                } else {
+                    CameraModality::Auto
+                }
+            }
+            None => config_modality,
+        }
+    }
+
+    pub fn effective_ir_enabled(
+        &self,
+        templates_dir: &Path,
+        user: Option<&str>,
+        config_modality: CameraModality,
+    ) -> bool {
+        matches!(
+            self.effective_camera_modality(templates_dir, user, config_modality),
+            CameraModality::Ir | CameraModality::Auto
+        )
+    }
+
+    pub fn resolved_active_camera_modality_str(
+        &self,
+        templates_dir: &Path,
+        user: Option<&str>,
+        config_modality: CameraModality,
+        ir_available: bool,
+        has_ir_pad_models: bool,
+    ) -> &'static str {
+        match self.effective_camera_modality(templates_dir, user, config_modality) {
+            CameraModality::Rgb => "rgb",
+            CameraModality::Ir => "ir",
+            CameraModality::Auto => {
+                if ir_available && has_ir_pad_models && !self.is_ir_emitter_off() {
+                    "ir"
+                } else {
+                    "rgb"
+                }
+            }
+        }
+    }
+
+    fn first_subscribed_user(&self) -> Option<String> {
+        let guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        guard
+            .values()
+            .find_map(|c| c.subscribed_user.clone())
     }
 
     pub fn active_scan_detail_for(&self, user: &str) -> Option<String> {
@@ -559,8 +706,45 @@ impl DaemonState {
             }
         }
 
-        let cam_cfg = env.config.camera.clone();
-        let open_res = tokio::task::spawn_blocking(move || CameraSession::open(&cam_cfg)).await;
+        let sub_user = self.first_subscribed_user();
+        let eff_modality = self.effective_camera_modality(
+            &env.config.paths.templates_dir,
+            sub_user.as_deref(),
+            env.config.camera.modality,
+        );
+        let has_ir_pad = env.engine.has_ir_pad_models();
+        let emitter_off = self.is_ir_emitter_off();
+        let base_cam_cfg = env.config.camera.clone();
+        let open_res = tokio::task::spawn_blocking(move || {
+            match eff_modality {
+                CameraModality::Rgb => {
+                    let mut rgb_cfg = base_cam_cfg;
+                    rgb_cfg.modality = CameraModality::Rgb;
+                    CameraSession::open(&rgb_cfg)
+                }
+                CameraModality::Ir => {
+                    let mut ir_cfg = base_cam_cfg;
+                    ir_cfg.modality = CameraModality::Ir;
+                    CameraSession::open(&ir_cfg)
+                }
+                CameraModality::Auto => {
+                    if has_ir_pad && !emitter_off && detect_ir_camera_available(&base_cam_cfg) {
+                        let ir_cfg = camera_config_for_auto_ir_probe(&base_cam_cfg);
+                        match CameraSession::open(&ir_cfg) {
+                            Ok(c) => return Ok(c),
+                            Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
+                            Err(e) => {
+                                warn!(error = %e, "prewarm auto IR open failed; falling back to RGB");
+                            }
+                        }
+                    }
+                    let mut rgb_cfg = base_cam_cfg;
+                    rgb_cfg.modality = CameraModality::Rgb;
+                    CameraSession::open(&rgb_cfg)
+                }
+            }
+        })
+        .await;
         let cam = match open_res {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
@@ -584,6 +768,7 @@ impl DaemonState {
 
         // Re-check lock state while holding `camera_slot` mutex so a concurrent unlock
         // (`on_session_unlocked` -> `teardown_prewarm`) cannot race between check and transition.
+        let cam_is_ir = cam.is_ir();
         let reject_cam = {
             let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
             if !self.is_locked() || !matches!(*slot, CameraSlot::OpeningPrewarm) {
@@ -596,6 +781,7 @@ impl DaemonState {
                 let expires_at = now + Duration::from_millis(ttl_ms);
                 *slot = CameraSlot::Prewarmed {
                     camera: cam,
+                    is_ir: cam_is_ir,
                     opened_at: now,
                     expires_at,
                 };
@@ -647,10 +833,16 @@ impl DaemonState {
                 }
                 Some(Some(CameraSlot::Prewarmed {
                     camera,
+                    is_ir,
                     expires_at,
                     ..
                 })) => {
-                    if Instant::now() < expires_at {
+                    let modality_ok = match cam_cfg.modality {
+                        CameraModality::Ir => is_ir,
+                        CameraModality::Rgb => !is_ir,
+                        CameraModality::Auto => true,
+                    };
+                    if Instant::now() < expires_at && modality_ok {
                         return Ok((camera, true));
                     }
                     let _ = tokio::task::spawn_blocking(move || camera.close()).await;
@@ -704,12 +896,14 @@ impl DaemonState {
         let env = self.env();
         let ttl_ms = env.config.prewarm.ttl_ms;
         let can_keep = env.config.prewarm.enabled && self.is_locked();
+        let cam_is_ir = camera.is_ir();
         let cam_to_close = {
             let mut slot = self.camera_slot.lock().expect("camera_slot mutex poisoned");
             if can_keep && matches!(*slot, CameraSlot::Scanning) {
                 let now = Instant::now();
                 *slot = CameraSlot::Prewarmed {
                     camera,
+                    is_ir: cam_is_ir,
                     opened_at: now,
                     expires_at: now + Duration::from_millis(ttl_ms),
                 };

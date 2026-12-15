@@ -408,3 +408,38 @@ On Omarchy 4.x (Quickshell lock screen rather than Hyprlock):
 - `/etc/pam.d/omarchy-lock-password` is only started by `omarchy-shell` **after** a non-empty password is submitted, so wiring `pam_miru.so` there alone will not auto-scan on wake.
 - `omarchy-shell` only auto-starts `/etc/pam.d/omarchy-lock-fingerprint` on lock/wake (and only when `fprintd-list "$USER"` reports an enrolled finger).
 - Miru `v0.2.2+` includes `omarchy-lock-fingerprint` in `allowed_user_services` by default so `sudo miru setup-pam --service omarchy-lock-fingerprint` works without manual config edits, and automatically backs off on rapid repeated lock-screen scan failures. For native wake-on-face UX on Omarchy 4.x, pair Miru with the companion [`omarchy-miru`](https://github.com/Blizl/omarchy-miru) integration.
+
+---
+
+## 6. Experimental IR Camera Testing Checklist (Surface Pro 11 / IR Laptops)
+
+Miru defaults to `modality = "auto"` on fresh installs: it automatically uses an IR camera (**Experimental**) when detected, runs our dedicated `convnext_tiny_ir_liveness.onnx` IR anti-spoofing model (`~14 ms` CPU), and safely falls back to RGB if no IR sensor is found or if the IR emitter is off.
+
+Run this 5-minute check on your Surface Pro 11 (or any Linux laptop with an IR camera):
+
+```bash
+# 1. Check whether Miru detected your IR sensor
+miru status
+miru status --json
+
+# 2. Enroll using your active sensor (GUI or CLI)
+miru-enroll --user "$USER"
+
+# 3. Verify live unlock (try normal room lighting AND a dark room)
+miru verify --user "$USER"
+
+# 4. Spoof check: hold up a phone photo/video of yourself (and a printed photo if handy)
+miru verify --user "$USER"
+
+# 5. Toggle Experimental IR off and back on (no sudo required)
+miru ir off
+miru status
+miru ir on
+miru status
+```
+
+### What to report back
+- Output of `miru status --json` (especially `camera_modality`, `ir_available`, `ir_emitter_off`, `template_modality`).
+- Output of `cam -l` and `v4l2-ctl --list-devices` if `ir_available` is `false` when your device has an IR sensor.
+- Whether dark-room unlock and phone-replay rejection succeeded, and whether `ocec_m` eyes-open passed smoothly (if eyes-open misses in dark IR, test `miru attention off` and mention it!).
+- If the IR sensor returns pitch-black frames (`ir_emitter_off: true`), Miru automatically falls back to RGB; check whether `linux-enable-ir-emitter` or kernel/PMIC IR LED control is needed for your hardware and share `~/miru-diag-*.txt` from Section 3.

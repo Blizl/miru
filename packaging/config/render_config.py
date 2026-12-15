@@ -413,6 +413,7 @@ def render_from_selection(
     rec_sha = str(rec.get("sha256", ""))
     match_strategy = str(rec.get("match_strategy", "centroid") or "centroid")
     cosine_threshold = float(rec.get("cosine_threshold", 0.50) or 0.50)
+    ir_cosine_threshold = rec.get("ir_cosine_threshold")
     rec_channel_order = str(rec.get("channel_order", "RGB") or "RGB")
     rec_norm = str(rec.get("norm", "arcface") or "arcface")
 
@@ -427,6 +428,7 @@ def render_from_selection(
     att_intra_threads = int(att.get("intra_threads", 2) or 2)
 
     pad_threshold = float(pad.get("threshold", 2.09) or 2.09)
+    pad_ir_threshold = pad.get("ir_threshold")
     pad_score_space = pad.get("score_space") or "logit"
     pad_models = pad.get("models", [])
     if not isinstance(pad_models, list):
@@ -463,7 +465,7 @@ def render_from_selection(
             break
     cam_w, cam_h = detect_camera_resolution(cam_dev)
     cam_lines.extend([
-        'modality = "rgb"',
+        'modality = "auto"',
         f"width = {cam_w}",
         f"height = {cam_h}",
         "fps = 30",
@@ -494,6 +496,11 @@ def render_from_selection(
         f"norm = {toml_str(rec_norm)}",
         f"match_strategy = {toml_str(match_strategy)}",
         f"cosine_threshold = {cosine_threshold:.6f}",
+        *(
+            [f"ir_cosine_threshold = {float(ir_cosine_threshold):.6f}"]
+            if ir_cosine_threshold is not None
+            else []
+        ),
         "min_consecutive_frames = 2",
         "scan_timeout_ms = 5000",
         "no_face_timeout_ms = 2500",
@@ -517,6 +524,8 @@ def render_from_selection(
         "[pad]",
         f"threshold = {pad_threshold:.6f}",
     ]
+    if pad_ir_threshold is not None:
+        lines.append(f"ir_threshold = {float(pad_ir_threshold):.6f}")
     if pad_score_space:
         lines.append(f"score_space = {toml_str(str(pad_score_space))}")
 

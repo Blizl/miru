@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::attention::AttentionRejectReason;
-use crate::capture::{CameraSession, CaptureError, CapturedFrame};
+use crate::capture::{
+    CameraSession, CaptureError, CapturedFrame, FrameModality, is_ir_frame_emitter_off,
+};
 use crate::config::FaceConfig;
 use crate::inference::{
     FrameInference, InferenceEngine, InferenceError, ScanFrameOutcome, cosine_similarity,
@@ -118,6 +120,14 @@ pub enum ScanDecision {
     NoFace {
         frames: usize,
     },
+    IrEmitterOff {
+        frames: usize,
+    },
+    ModalityMismatch {
+        template_modality: String,
+        active_modality: String,
+        frames: usize,
+    },
     TimedOut {
         frames: usize,
     },
@@ -155,6 +165,7 @@ pub struct ScanTiming {
     pub stale_dropped: usize,
     pub att_short_circuits: usize,
     pub pad_short_circuits: usize,
+    pub modality: Option<FrameModality>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -237,6 +248,9 @@ pub fn run_verification_scan_timed(
     let mut last_frame: Option<CapturedFrame> = None;
     let mut fast_confirm_pad_score: Option<f32> = None;
     let mut att_verified_bbox: Option<[f32; 4]> = None;
+    let mut last_frame_modality = FrameModality::Rgb;
+    let mut ir_emitter_off_frames = 0usize;
+    let mut saw_lit_ir_frame = false;
 
     let mut emit_progress = |prog: ScanProgress| {
         let Some(cb) = on_progress.as_deref_mut() else {
@@ -292,9 +306,36 @@ pub fn run_verification_scan_timed(
         timing.total_cap_ms = timing.total_cap_ms.saturating_add(cap_ms);
         timing.stale_dropped = timing.stale_dropped.saturating_add(dropped);
         frames_seen += 1;
+        last_frame_modality = frame.modality;
+        timing.modality = Some(frame.modality);
+
+        if frame.modality.is_ir() {
+            if is_ir_frame_emitter_off(&frame.rgb) {
+                ir_emitter_off_frames += 1;
+                if !saw_lit_ir_frame && ir_emitter_off_frames >= 3 {
+                    return Ok(ScanDecision::IrEmitterOff {
+                        frames: frames_seen,
+                    });
+                }
+                continue;
+            }
+            saw_lit_ir_frame = true;
+            ir_emitter_off_frames = 0;
+        }
+
+        let tmpl_mod = template.normalized_modality();
+        let active_mod = frame.modality.as_str();
+        if tmpl_mod != active_mod {
+            return Ok(ScanDecision::ModalityMismatch {
+                template_modality: tmpl_mod.to_string(),
+                active_modality: active_mod.to_string(),
+                frames: frames_seen,
+            });
+        }
 
         let t_inf = Instant::now();
-        let use_fast_confirm = consecutive_ok >= 1
+        let use_fast_confirm = !frame.modality.is_ir()
+            && consecutive_ok >= 1
             && consecutive_ok + 1 >= required_consecutive
             && fast_confirm_pad_score.is_some();
         let carry_pad = fast_confirm_pad_score.filter(|_| use_fast_confirm);
@@ -374,14 +415,16 @@ pub fn run_verification_scan_timed(
             }
         }
 
-        let id_ok = sim >= config.recognition.cosine_threshold;
-        let pad_ok = inf.pad_score >= config.pad.threshold;
+        let cos_threshold = config.recognition.effective_cosine_threshold(frame.modality);
+        let pad_threshold = config.pad.effective_threshold(frame.modality);
+        let id_ok = sim >= cos_threshold;
+        let pad_ok = inf.pad_score >= pad_threshold;
         if pad_ok {
             // Clear stale spoof flag from an early dark/blurry warmup frame once live PAD passes.
             spoof_seen = false;
         } else {
             spoof_seen = true;
-            if inf.pad_model_probs.len() < config.pad.models.len() {
+            if inf.pad_model_probs.len() < engine.pad_model_count_for_modality(frame.modality) {
                 timing.pad_short_circuits = timing.pad_short_circuits.saturating_add(1);
             }
         }
@@ -393,14 +436,14 @@ pub fn run_verification_scan_timed(
 
         if id_ok && pad_ok && att_ok {
             att_verified_bbox = Some(inf.detection.bbox_xyxy);
-            if consecutive_ok == 0 {
+            if !frame.modality.is_ir() && consecutive_ok == 0 {
                 // Never bypass replay-specialist heavy PAD models (`molkaatb` or weight > 0.25)
                 // on Frame 2 via MiniFASNet fast-confirm.
                 let has_replay_specialist = config.pad.models.iter().any(|m| {
                     m.weight > 0.25 || m.name.to_ascii_lowercase().contains("molkaatb")
                 });
-                let strong_sim = sim >= (config.recognition.cosine_threshold + 0.13).max(0.55);
-                let strong_pad = inf.pad_score >= config.pad.threshold + 1.0;
+                let strong_sim = sim >= (cos_threshold + 0.13).max(0.55);
+                let strong_pad = inf.pad_score >= pad_threshold + 1.0;
                 fast_confirm_pad_score = if !has_replay_specialist && strong_sim && strong_pad {
                     Some(inf.pad_score)
                 } else {
@@ -440,17 +483,25 @@ pub fn run_verification_scan_timed(
 
     if consecutive_ok < required_consecutive {
         if !any_face_seen {
+            if ir_emitter_off_frames > 0 && !saw_lit_ir_frame {
+                return Ok(ScanDecision::IrEmitterOff {
+                    frames: frames_seen,
+                });
+            }
             return Ok(ScanDecision::NoFace {
                 frames: frames_seen,
             });
         }
-        if spoof_seen && best_sim >= config.recognition.cosine_threshold {
+        let eff_cos_threshold = config
+            .recognition
+            .effective_cosine_threshold(last_frame_modality);
+        if spoof_seen && best_sim >= eff_cos_threshold {
             return Ok(ScanDecision::SpoofDenied {
                 pad_score: last_pad_score,
                 frames: frames_seen,
             });
         }
-        if best_sim < config.recognition.cosine_threshold {
+        if best_sim < eff_cos_threshold {
             return Ok(ScanDecision::NoMatch {
                 best_similarity: best_sim,
                 pad_score: last_pad_score,
@@ -476,7 +527,9 @@ pub fn run_verification_scan_timed(
         .expect("last_inf populated when consecutive_ok >= 1");
     let matched_sim = template.score_probe(&matched_inf.embedding, config.recognition.match_strategy);
 
-    if !flash_active {
+    // Screens emit visible light, not near-infrared; skip active screen-flash challenge on IR scans.
+    let is_ir_scan = last_frame.as_ref().is_some_and(|f| f.modality.is_ir());
+    if !flash_active || is_ir_scan {
         return Ok(ScanDecision::Unlocked {
             similarity: matched_sim,
             pad_score: matched_inf.pad_score,
@@ -636,6 +689,8 @@ pub struct EnrollmentCaptureDiag {
     pub pad_passed: usize,
     pub best_pad_score: Option<f32>,
     pub pad_threshold: f32,
+    pub modality: FrameModality,
+    pub ir_emitter_off: bool,
 }
 
 pub fn capture_enrollment_embeddings_with_diag(
@@ -646,15 +701,43 @@ pub fn capture_enrollment_embeddings_with_diag(
 ) -> Result<EnrollmentCaptureDiag, PipelineError> {
     let _ = camera.drain_stale()?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let pad_threshold = engine.pad_threshold();
+    let mut pad_threshold = engine.pad_threshold();
+    let mut modality = if camera.is_ir() {
+        FrameModality::IrGray8
+    } else {
+        FrameModality::Rgb
+    };
     let mut embeddings = Vec::with_capacity(captures);
     let mut faces_seen = 0usize;
     let mut pad_passed = 0usize;
     let mut best_pad_score: Option<f32> = None;
+    let mut ir_emitter_off_frames = 0usize;
+    let mut saw_lit_ir = false;
 
     while embeddings.len() < captures && Instant::now() < deadline {
         match camera.next_latest_frame(1000) {
             Ok(frame) => {
+                modality = frame.modality;
+                pad_threshold = engine.pad_threshold_for_modality(frame.modality);
+                if frame.modality.is_ir() {
+                    if is_ir_frame_emitter_off(&frame.rgb) {
+                        ir_emitter_off_frames += 1;
+                        if !saw_lit_ir && ir_emitter_off_frames >= 3 {
+                            return Ok(EnrollmentCaptureDiag {
+                                embeddings,
+                                faces_seen,
+                                pad_passed,
+                                best_pad_score,
+                                pad_threshold,
+                                modality,
+                                ir_emitter_off: true,
+                            });
+                        }
+                        continue;
+                    }
+                    saw_lit_ir = true;
+                    ir_emitter_off_frames = 0;
+                }
                 if let Some(inf) = engine.infer_frame_with_attention_and_modality(
                     &frame.rgb,
                     frame.width,
@@ -678,12 +761,15 @@ pub fn capture_enrollment_embeddings_with_diag(
             Err(e) => return Err(PipelineError::Capture(e)),
         }
     }
+    let ir_emitter_off = faces_seen == 0 && ir_emitter_off_frames > 0 && !saw_lit_ir;
     Ok(EnrollmentCaptureDiag {
         embeddings,
         faces_seen,
         pad_passed,
         best_pad_score,
         pad_threshold,
+        modality,
+        ir_emitter_off,
     })
 }
 

@@ -1,9 +1,9 @@
 {
   "distro": "fedora_vm",
   "status": "PASS",
-  "timestamp_utc": "2026-12-14T08:48:38Z",
-  "pre_disk_free": "24G free / 464G total (95% used)",
-  "post_disk_free": "24G free / 464G total (95% used)",
+  "timestamp_utc": "2026-12-15T03:05:42Z",
+  "pre_disk_free": "23G free / 464G total (96% used)",
+  "post_disk_free": "23G free / 464G total (96% used)",
   "pam_service": "authselect (custom/miru)",
   "systemd_dropin_used": false,
   "host_integrity_ok": true,
@@ -12,7 +12,7 @@
     "selinux_enforcing": "PASS",
     "rpm_install_and_semodule": "PASS",
     "selinux_file_contexts": "PASS",
-    "models_sha256_7": "PASS",
+    "models_sha256_8": "PASS",
     "mirud_systemd_unmodified_mirud_t": "PASS",
     "authselect_setup_pam": "PASS",
     "packaged_pre_enroll_no_face_ignore": "PASS",
@@ -23,9 +23,13 @@
     "spoof_pam_auth_err": "PASS",
     "closed_eyes_pam_ignore": "PASS",
     "no_face_pam_ignore": "PASS",
+    "ir_enroll_and_pam_success": "PASS",
+    "ir_spoof_pam_auth_err": "PASS",
+    "ir_toggle_off_on": "PASS",
+    "ir_emitter_off_rgb_fallback": "PASS",
     "ausearch_zero_avc_denials": "PASS",
     "authselect_unwire_clean": "PASS"
   },
   "notes": "vm_rc=0, inner_json_ok=true",
-  "log_tail": ":0.98.1-14.fc 100% |  21.1 MiB/s |  43.2 KiB |  00m00s\n[18/29] Installing pcre2-utf16-0:10.47- 100% | 312.5 MiB/s | 640.0 KiB |  00m00s\n[19/29] Installing qt6-qtbase-0:6.10.3- 100% | 177.5 MiB/s |  13.3 MiB |  00m00s\n[20/29] Installing qt6-qtbase-common-0: 100% | 343.8 KiB/s | 352.0   B |  00m00s\n[21/29] Installing qt6-qtbase-gui-0:6.1 100% | 273.8 MiB/s |  26.3 MiB |  00m00s\n[22/29] Installing qt6-qtsvg-0:6.10.3-1 100% | 124.7 MiB/s | 893.7 KiB |  00m00s\n[23/29] Installing qt6-qtdeclarative-0: 100% | 189.1 MiB/s |  55.6 MiB |  00m00s\n[24/29] Installing qt6-qtwayland-0:6.10 100% | 201.7 MiB/s |   3.2 MiB |  00m00s\n[25/29] Installing qt6-qtwayland-adwait 100% |  42.1 MiB/s | 129.3 KiB |  00m00s\n[26/29] Installing miru-enroll-0:0.2.1- 100% |   1.8 MiB/s | 411.9 KiB |  00m00s\n[27/29] Installing gstreamer1-plugins-g 100% | 105.9 MiB/s | 216.8 KiB |  00m00s\n[28/29] Installing xdriinfo-0:1.0.7-5.f 100% |   3.8 MiB/s |  31.5 KiB |  00m00s\n[29/29] Installing qt6-qttranslations-0 100% |  83.2 MiB/s |  15.4 MiB |  00m00s\nWarning: skipped OpenPGP checks for 1 package from repository: @commandline\nComplete!\n[miru-install] Skipping model fetch (--skip-models).\n[miru-install] Enabling mirud.service (skipping start because --skip-models was set)...\nCreated symlink '/etc/systemd/system/multi-user.target.wants/mirud.service' \u2192 '/usr/lib/systemd/system/mirud.service'.\n[miru-install] Skipping PAM wiring (--no-pam). Run 'sudo miru setup-pam' later to enable lock-screen unlock.\n[miru-install] Miru v0.2.1 installed!\n\nNext steps:\n  - Lock-screen PAM: skipped (--no-pam). Enable later with: sudo miru setup-pam\n  - Enroll your face: miru-enroll --user root\n    (CLI alternative: sudo miru enroll --user root)\n  - Lock-screen unlock: wake your lock screen (or press Enter with an empty password\n    field if prompted). Typing your password works anytime as an instant fallback.\n  - Optional scan pill: miru-indicator &  (for desktops without a built-in ring)\n  - Verify or undo: miru status  |  sudo miru unwire-pam\nVerified ORT + 7 models in Fedora VM\nsystem_u:system_r:mirud_t:s0       2274 ?        00:00:00 mirud\nWired pam_miru.so via authselect profile custom/miru\n\nMiru plugged directly into your Fedora/RHEL desktop lock screen and greeter via authselect (GDM/GNOME, KDE/SDDM, and system PAM) via PAM (no custom lock screen needed).\nHow it works: Wake your lock screen or select your user (press Enter with an empty password field if prompted) to start face unlock. Typing your password works anytime as an instant fallback.\nNext steps:\n  - Enroll your face: miru-enroll --user <user>  (or: sudo miru enroll --user <user>)\n  - Optional scan pill: miru-indicator &  (for desktops without a built-in ring)\n  - Check status: miru status\n  - Undo anytime: sudo miru unwire-pam\nsystem_u:system_r:mirud_t:s0       2359 ?        00:00:00 mirud\nRestored authselect profile local\n[fedora_vm][guest] SELinux Enforcing audit passed with 0 AVC denials (ausearch rc=1).\n[fedora_vm][guest] gdm_tested=true\n"
+  "log_tail": "alling qt6-qtbase-0:6.10.3- 100% | 225.6 MiB/s |  13.3 MiB |  00m00s\n[20/29] Installing qt6-qtbase-common-0: 100% | 343.8 KiB/s | 352.0   B |  00m00s\n[21/29] Installing qt6-qtbase-gui-0:6.1 100% | 295.4 MiB/s |  26.3 MiB |  00m00s\n[22/29] Installing qt6-qtsvg-0:6.10.3-1 100% | 109.1 MiB/s | 893.7 KiB |  00m00s\n[23/29] Installing qt6-qtdeclarative-0: 100% |  41.5 MiB/s |  55.6 MiB |  00m01s\n[24/29] Installing qt6-qtwayland-0:6.10 100% | 153.7 MiB/s |   3.2 MiB |  00m00s\n[25/29] Installing qt6-qtwayland-adwait 100% |  42.1 MiB/s | 129.3 KiB |  00m00s\n[26/29] Installing miru-enroll-0:0.3.0- 100% |  50.3 MiB/s | 411.9 KiB |  00m00s\n[27/29] Installing gstreamer1-plugins-g 100% | 105.9 MiB/s | 216.8 KiB |  00m00s\n[28/29] Installing xdriinfo-0:1.0.7-5.f 100% |   3.8 MiB/s |  31.5 KiB |  00m00s\n[29/29] Installing qt6-qttranslations-0 100% |  79.7 MiB/s |  15.4 MiB |  00m00s\nWarning: skipped OpenPGP checks for 1 package from repository: @commandline\nComplete!\n[miru-install] Skipping model fetch (--skip-models).\n[miru-install] Enabling mirud.service (skipping start because --skip-models was set)...\nCreated symlink '/etc/systemd/system/multi-user.target.wants/mirud.service' \u2192 '/usr/lib/systemd/system/mirud.service'.\n[miru-install] Skipping PAM wiring (--no-pam). Run 'sudo miru setup-pam' later to enable lock-screen unlock.\n[miru-install] Miru v0.3.0 installed!\n\nNext steps:\n  - Lock-screen PAM: skipped (--no-pam). Enable later with: sudo miru setup-pam\n  - Enroll your face: miru-enroll --user root\n    (CLI alternative: sudo miru enroll --user root)\n  - Lock-screen unlock: wake your lock screen (or press Enter with an empty password\n    field if prompted). Typing your password works anytime as an instant fallback.\n  - Optional scan pill: miru-indicator &  (for desktops without a built-in ring)\n  - Verify or undo: miru status  |  sudo miru unwire-pam\nVerified ORT + 8 models in Fedora VM\nsystem_u:system_r:mirud_t:s0       2280 ?        00:00:00 mirud\nWired pam_miru.so via authselect profile custom/miru\n\nMiru plugged directly into your Fedora/RHEL desktop lock screen and greeter via authselect (GDM/GNOME, KDE/SDDM, and system PAM) via PAM (no custom lock screen needed).\nHow it works: Wake your lock screen or select your user (press Enter with an empty password field if prompted) to start face unlock. Typing your password works anytime as an instant fallback.\nNext steps:\n  - Enroll your face: miru-enroll --user <user>  (or: sudo miru enroll --user <user>)\n  - Optional scan pill: miru-indicator &  (for desktops without a built-in ring)\n  - Check status: miru status\n  - Undo anytime: sudo miru unwire-pam\nsystem_u:system_r:mirud_t:s0       2366 ?        00:00:00 mirud\nMiru IR camera disabled for 'mirutest' (active_modality=rgb)\nMiru IR preference enabled for 'mirutest' (no IR camera currently detected; using rgb)\nRestored authselect profile local\n[fedora_vm][guest] SELinux Enforcing audit passed with 0 AVC denials (ausearch rc=1).\n[fedora_vm][guest] gdm_tested=true\n"
 }

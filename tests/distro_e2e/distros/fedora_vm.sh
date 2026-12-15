@@ -248,7 +248,7 @@ reqs = [(sel["detector"]["model"], sel["detector"]["sha256"]),
 for name, exp in reqs:
     fn = name if name.endswith(".onnx") else f"{name}.onnx"
     assert sha(mdir / fn) == exp.lower(), f"Model mismatch: {fn}"
-print("Verified ORT + 7 models in Fedora VM")
+print("Verified ORT + 8 models in Fedora VM")
 PY
 
 # 6. Enable & start unmodified strict mirud.service, assert mirud_t domain
@@ -288,7 +288,8 @@ python3 - "$ST_INIT" <<'PY'
 import json, sys
 st = json.loads(sys.argv[1])
 assert st["attention_model_loaded"] is True, st
-assert st["pad_models"] == 4, st
+assert st["pad_models"] >= 4, st
+assert st["ir_experimental"] is True, st
 assert st["pam"]["module_installed"] is True, st
 PY
 
@@ -373,6 +374,8 @@ for line in src.splitlines():
         out.append("no_face_timeout_ms = 800"); continue
     if sec == "pad" and s.startswith("threshold ="):
         out.append("threshold = -3.000000"); continue
+    if sec == "pad" and s.startswith("ir_threshold ="):
+        out.append("ir_threshold = -3.000000"); continue
     if sec == "flash" and s.startswith("mode ="):
         out.append('mode = "off"'); continue
     out.append(line)
@@ -463,6 +466,68 @@ NF_PROBE_OUT="$(/usr/local/bin/pam_harness --confdir /etc/pam.d --service miru-t
 set -e
 grep -q "PAM_RC_WAS_IGNORE" <<<"$NF_PROBE_OUT" || fail "Expected PAM_IGNORE for no_face: $NF_PROBE_OUT"
 
+# 10b. Experimental IR path E2E under SELinux Enforcing
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_bonafide /var/lib/miru/e2e_fixtures/active_seq
+ST_IR_PRE="$(su -s /bin/sh mirutest -c 'miru status --json')"
+python3 - "$ST_IR_PRE" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["configured_modality"] == "auto" and st["camera_modality"] == "ir", st
+assert st["ir_available"] is True and st["ir_enabled"] is True and st["ir_experimental"] is True, st
+assert st["pad_models"] == 5 and st["template_modality"] == "rgb", st
+PY
+
+miru enroll --user mirutest --captures 5 >/dev/null
+ST_IR_ENROLLED="$(su -s /bin/sh mirutest -c 'miru status --json')"
+python3 - "$ST_IR_ENROLLED" <<'PY'
+import json, sys
+assert json.loads(sys.argv[1])["template_modality"] == "ir"
+PY
+
+IR_BF_OUT="$(/usr/local/bin/pam_harness --confdir /etc/pam.d --service password-auth --user mirutest --tty /dev/tty1 --fail-on-prompt --no-acct --no-setcred 2>&1)"
+grep -q "PAM_AUTHENTICATE_RC=0 (PAM_SUCCESS" <<<"$IR_BF_OUT" || fail "Expected PAM_SUCCESS for IR bonafide: $IR_BF_OUT"
+ST_IR_UNLOCK="$(su -s /bin/sh mirutest -c 'miru status --json')"
+python3 - "$ST_IR_UNLOCK" <<'PY'
+import json, sys
+lv = json.loads(sys.argv[1]).get("last_verdict") or {}
+assert lv.get("outcome") == "unlocked" and lv.get("modality") == "ir", lv
+PY
+
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_spoof /var/lib/miru/e2e_fixtures/active_seq
+set +e
+/usr/local/bin/pam_harness --confdir /etc/pam.d --service miru-test --user mirutest --tty /dev/tty1 --no-acct --no-setcred >/dev/null 2>&1
+IR_SPF_RC=$?
+set -e
+[[ "$IR_SPF_RC" -eq 7 ]] || fail "Expected PAM_AUTH_ERR (7) for IR spoof, got $IR_SPF_RC"
+ST_IR_SPF="$(su -s /bin/sh mirutest -c 'miru status --json')"
+python3 - "$ST_IR_SPF" <<'PY'
+import json, sys
+lv = json.loads(sys.argv[1]).get("last_verdict") or {}
+assert lv.get("outcome") == "spoof_denied" and lv.get("modality") == "ir", lv
+PY
+
+su -s /bin/sh mirutest -c 'miru ir off --user mirutest'
+ST_IR_OFF="$(su -s /bin/sh mirutest -c 'miru status --json')"
+python3 - "$ST_IR_OFF" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["ir_enabled"] is False and st["camera_modality"] == "rgb", st
+PY
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/enroll /var/lib/miru/e2e_fixtures/active_seq
+miru enroll --user mirutest --captures 5 >/dev/null
+su -s /bin/sh mirutest -c 'miru ir on --user mirutest'
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_emitter_off /var/lib/miru/e2e_fixtures/active_seq
+IR_FB_OUT="$(/usr/local/bin/pam_harness --confdir /etc/pam.d --service password-auth --user mirutest --tty /dev/tty1 --fail-on-prompt --no-acct --no-setcred 2>&1)"
+grep -q "PAM_AUTHENTICATE_RC=0 (PAM_SUCCESS" <<<"$IR_FB_OUT" || fail "Expected PAM_SUCCESS via safe RGB fallback on ir_emitter_off: $IR_FB_OUT"
+ST_IR_FB="$(su -s /bin/sh mirutest -c 'miru status --json')"
+python3 - "$ST_IR_FB" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["ir_emitter_off"] is True and st["camera_modality"] == "rgb", st
+lv = st.get("last_verdict") or {}
+assert lv.get("outcome") == "unlocked" and lv.get("modality") == "rgb", lv
+PY
+
 # 11. Restore packaged mirud + config.toml, verify PAM_AUTHINFO_UNAVAIL with enrolled template, clean up fixtures & probe
 install -Dm0755 /tmp/e2e_stage/mirud.pkg.bak /usr/bin/mirud
 cp -f /tmp/e2e_stage/config.toml.pkg.bak /etc/miru/config.toml
@@ -507,7 +572,7 @@ log "gdm_tested=${GDM_TESTED}"
 VM_EOF
 chmod 0755 /tmp/vm/vm_inner.sh
 
-log "Staging RPMs, quick-install.sh, 7 models, fixtures, pam_harness.c, test-camera mirud, and vm_inner.sh into VM..."
+log "Staging RPMs, quick-install.sh, 8 models, fixtures, pam_harness.c, test-camera mirud, and vm_inner.sh into VM..."
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mkdir -p /tmp/e2e_stage/dist /tmp/e2e_stage/models"
 scp "${SCP_OPTS[@]}" /src/dist/miru-*.rpm /src/dist/miru-*.rpm.sha256 /src/dist/SHA256SUMS.txt root@127.0.0.1:/tmp/e2e_stage/dist/
 scp "${SCP_OPTS[@]}" /src/packaging/quick-install.sh root@127.0.0.1:/tmp/e2e_stage/quick-install.sh
@@ -530,7 +595,7 @@ res = {
         "selinux_enforcing": "PASS",
         "rpm_install_and_semodule": "PASS",
         "selinux_file_contexts": "PASS",
-        "models_sha256_7": "PASS",
+        "models_sha256_8": "PASS",
         "mirud_systemd_unmodified_mirud_t": "PASS",
         "authselect_setup_pam": "PASS",
         "packaged_pre_enroll_no_face_ignore": "PASS",
@@ -541,6 +606,10 @@ res = {
         "spoof_pam_auth_err": "PASS",
         "closed_eyes_pam_ignore": "PASS",
         "no_face_pam_ignore": "PASS",
+        "ir_enroll_and_pam_success": "PASS",
+        "ir_spoof_pam_auth_err": "PASS",
+        "ir_toggle_off_on": "PASS",
+        "ir_emitter_off_rgb_fallback": "PASS",
         "ausearch_zero_avc_denials": "PASS",
         "authselect_unwire_clean": "PASS",
     },

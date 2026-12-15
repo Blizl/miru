@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::capture::FrameModality;
+
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/miru/config.toml";
 
 #[derive(Debug, Error)]
@@ -88,6 +90,16 @@ pub enum CameraModality {
     Rgb,
     Ir,
     Auto,
+}
+
+impl CameraModality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rgb => "rgb",
+            Self::Ir => "ir",
+            Self::Auto => "auto",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -336,6 +348,8 @@ pub struct RecognitionConfig {
     pub match_strategy: MatchStrategy,
     #[serde(default = "default_cosine_threshold")]
     pub cosine_threshold: f32,
+    #[serde(default)]
+    pub ir_cosine_threshold: Option<f32>,
     #[serde(default = "default_min_consecutive_frames")]
     pub min_consecutive_frames: usize,
     #[serde(default = "default_scan_timeout_ms")]
@@ -352,6 +366,17 @@ pub struct RecognitionConfig {
     pub norm: RecNorm,
     #[serde(default = "default_true")]
     pub require_attention: bool,
+}
+
+impl RecognitionConfig {
+    pub fn effective_cosine_threshold(&self, modality: FrameModality) -> f32 {
+        match modality {
+            FrameModality::IrGray8 | FrameModality::IrGray16 => {
+                self.ir_cosine_threshold.unwrap_or(self.cosine_threshold)
+            }
+            FrameModality::Rgb => self.cosine_threshold,
+        }
+    }
 }
 
 fn default_cosine_threshold() -> f32 {
@@ -557,7 +582,20 @@ pub struct PadConfig {
     #[serde(default = "default_pad_threshold")]
     pub threshold: f32,
     #[serde(default)]
+    pub ir_threshold: Option<f32>,
+    #[serde(default)]
     pub score_space: PadScoreSpace,
+}
+
+impl PadConfig {
+    pub fn effective_threshold(&self, modality: FrameModality) -> f32 {
+        match modality {
+            FrameModality::IrGray8 | FrameModality::IrGray16 => {
+                self.ir_threshold.unwrap_or(self.threshold)
+            }
+            FrameModality::Rgb => self.threshold,
+        }
+    }
 }
 
 impl Default for PadConfig {
@@ -565,6 +603,7 @@ impl Default for PadConfig {
         Self {
             models: default_pad_models(),
             threshold: default_pad_threshold(),
+            ir_threshold: None,
             score_space: PadScoreSpace::Logit,
         }
     }

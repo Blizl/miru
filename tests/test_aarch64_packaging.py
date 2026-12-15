@@ -247,12 +247,16 @@ def test_render_config_py(repo_root: pathlib.Path, work_dir: pathlib.Path) -> No
         parsed = tomllib.loads(out_cfg.read_text(encoding="utf-8"))
         assert parsed["security"]["ort_dylib_sha256"] == exp_sha, (arch_arg, parsed["security"])
         assert parsed["camera"]["reject_v4l2loopback"] is True
-        assert parsed["camera"].get("modality") == "rgb", parsed["camera"]
+        assert parsed["camera"].get("modality") == "auto", parsed["camera"]
         assert abs(float(parsed["pad"]["threshold"]) - 2.09) < 1e-4, parsed["pad"]
-        assert len(parsed["pad"]["models"]) == 4, parsed["pad"]
+        assert abs(float(parsed["pad"]["ir_threshold"]) - 0.33779) < 1e-4, parsed["pad"]
+        assert len(parsed["pad"]["models"]) == 5, parsed["pad"]
         pad_names = [m["name"] for m in parsed["pad"]["models"]]
         assert "convnext_tiny_liveness.onnx" in pad_names, pad_names
         assert "dinov2_small_liveness.onnx" in pad_names, pad_names
+        assert "convnext_tiny_ir_liveness.onnx" in pad_names, pad_names
+        ir_models = [m for m in parsed["pad"]["models"] if m.get("modality") == "ir"]
+        assert len(ir_models) == 1 and ir_models[0]["name"] == "convnext_tiny_ir_liveness.onnx", ir_models
         assert "dinov2_liveness.onnx" not in pad_names, pad_names
         assert "mobilevitv2_liveness.onnx" not in pad_names, pad_names
 
@@ -491,7 +495,7 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
     for tok in (
         "x86_64-linux",
         "aarch64-linux",
-        'version = "0.2.2"',
+        'version = "0.3.0"',
         AARCH64_WHEEL_SHA,
         "manylinux_2_28_aarch64.whl",
         "{ pkgs, lib, ... }:",
@@ -547,8 +551,9 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
         )
         parsed = tomllib.loads(out_toml.read_text(encoding="utf-8"))
         assert parsed["security"]["ort_dylib_sha256"] == AARCH64_ORT_SHA
-        assert parsed["camera"].get("modality") == "rgb", parsed["camera"]
-        assert len(parsed["pad"]["models"]) == 4, parsed["pad"]
+        assert parsed["camera"].get("modality") == "auto", parsed["camera"]
+        assert len(parsed["pad"]["models"]) == 5, parsed["pad"]
+        assert abs(float(parsed["pad"]["ir_threshold"]) - 0.33779) < 1e-4, parsed["pad"]
         if idx == 1:
             assert parsed["camera"].get("pin_mode") == "platform", parsed["camera"]
             assert parsed["camera"].get("driver") == "qcom-camss", parsed["camera"]
@@ -563,7 +568,7 @@ def test_nix_flake_and_module(repo_root: pathlib.Path, work_dir: pathlib.Path) -
 def test_distro_packaging_defs(repo_root: pathlib.Path) -> None:
     print("\n=== [6/8] Distro Packaging Definitions (Arch, DEB, RPM) ===")
     spec = (repo_root / "packaging" / "rpm" / "miru.spec").read_text(encoding="utf-8")
-    assert "Version:        0.2.2" in spec or re.search(r"^Version:\s*0\.2\.2\b", spec, re.MULTILINE), spec
+    assert "Version:        0.3.0" in spec or re.search(r"^Version:\s*0\.3\.0\b", spec, re.MULTILINE), spec
     assert re.search(r"^ExclusiveArch:\s*.*\bx86_64\b.*\baarch64\b", spec, re.MULTILINE), spec
     assert re.search(r"^Requires:\s*tpm2-tss\b", spec, re.MULTILINE), spec
     assert "/dev/tpmrm0" in spec and "migrate-tpm-key" in spec, "miru.spec missing TPM 2.0 installer logic"
@@ -580,7 +585,7 @@ def test_distro_packaging_defs(repo_root: pathlib.Path) -> None:
     assert "Class-2" not in deb_ctrl and "4-model ViT-Base" not in deb_ctrl, "deb/control contains stale description"
 
     pkgbuild = (repo_root / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
-    assert "pkgver=0.2.2" in pkgbuild, pkgbuild
+    assert "pkgver=0.3.0" in pkgbuild, pkgbuild
     assert "x86_64" in pkgbuild and "aarch64" in pkgbuild
     assert "'tpm2-tss'" in pkgbuild, pkgbuild
     assert "libcamera-tools" in pkgbuild, "PKGBUILD missing libcamera-tools optdepend"

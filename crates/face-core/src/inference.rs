@@ -898,12 +898,42 @@ pub struct InferenceEngine {
     pad_runners: Vec<PadRunner>,
     pad_score_space: PadScoreSpace,
     pad_threshold: f32,
+    pad_ir_threshold: Option<f32>,
     attention_runner: Option<AttentionRunner>,
 }
 
 impl InferenceEngine {
     pub fn pad_threshold(&self) -> f32 {
         self.pad_threshold
+    }
+
+    pub fn pad_threshold_for_modality(&self, modality: FrameModality) -> f32 {
+        match modality {
+            FrameModality::IrGray8 | FrameModality::IrGray16 => {
+                self.pad_ir_threshold.unwrap_or(self.pad_threshold)
+            }
+            FrameModality::Rgb => self.pad_threshold,
+        }
+    }
+
+    pub fn has_ir_pad_models(&self) -> bool {
+        self.pad_runners
+            .iter()
+            .any(|r| matches!(r.spec.modality, PadModality::Ir | PadModality::Any))
+    }
+
+    pub fn pad_model_count_for_modality(&self, modality: FrameModality) -> usize {
+        self.pad_runners
+            .iter()
+            .filter(|r| {
+                matches!(
+                    (r.spec.modality, modality),
+                    (PadModality::Any, _)
+                        | (PadModality::Rgb, FrameModality::Rgb)
+                        | (PadModality::Ir, FrameModality::IrGray8 | FrameModality::IrGray16)
+                )
+            })
+            .count()
     }
 
     pub fn has_attention_model(&self) -> bool {
@@ -995,6 +1025,7 @@ impl InferenceEngine {
             pad_runners,
             pad_score_space: config.pad.score_space,
             pad_threshold: config.pad.threshold,
+            pad_ir_threshold: config.pad.ir_threshold,
             attention_runner,
         };
         engine.warmup()?;
@@ -1546,9 +1577,10 @@ impl InferenceEngine {
             }
         }
 
-        let allow_fast_confirm_bypass = !heavy.iter().any(|(_, r)| {
-            r.spec.weight > 0.25 || r.spec.name.to_ascii_lowercase().contains("molkaatb")
-        });
+        let allow_fast_confirm_bypass = !frame_modality.is_ir()
+            && !heavy.iter().any(|(_, r)| {
+                r.spec.weight > 0.25 || r.spec.name.to_ascii_lowercase().contains("molkaatb")
+            });
         if allow_fast_confirm_bypass
             && let Some(prev_score) = carry_pad_score
             && fast_all_strong
@@ -1583,12 +1615,13 @@ impl InferenceEngine {
         // on heavy ViT models) cannot lift the ensemble to `pad_threshold`,
         // skip heavy models immediately. Strictly fail-closed (never accepts a frame).
         if allow_impossible_early_exit && !fast.is_empty() && !heavy.is_empty() {
+            let eff_threshold = self.pad_threshold_for_modality(frame_modality);
             let heavy_weight_sum: f32 = heavy.iter().map(|(_, r)| r.spec.weight).sum();
             let max_heavy_unit = match self.pad_score_space {
                 PadScoreSpace::Logit => 7.5f32,
                 PadScoreSpace::Probability => 1.0f32,
             };
-            if fast_contrib + heavy_weight_sum * max_heavy_unit < self.pad_threshold {
+            if fast_contrib + heavy_weight_sum * max_heavy_unit < eff_threshold {
                 let mut model_probs = Vec::with_capacity(fast.len());
                 for (idx, runner) in &fast {
                     model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));

@@ -117,3 +117,32 @@ Verified via [`benchmarks/probe_pad_webcam.py`](probe_pad_webcam.py) with Ensemb
   - `probe_pad_webcam.py` live face: **`6 / 6 LIVE`**, fused logit med **`+3.684`** (`+3.503` / `+4.221`), `p_conv = 0.9415`, `p_dino = 0.8288`, PAD CPU p50 = **`45.66 ms`** (standalone parallel-heavy bench: **`43.48 ms` p50 / `45.56 ms` p95**).
   - `probe_pad_webcam.py` phone OLED video replay held up: **`16 / 16 SPOOF`**, fused logit med **`-3.812`** (`-7.151` / `-3.034`), `p_conv = 0.0166`, `p_dino = 0.0072`, PAD CPU p50 = **`43.29 ms`**.
   - Live `mirud.service` lock-screen E2E (`journalctl`): phone video, phone photo, and printed photograph all **`spoof_denied`** (`-8.95`, `-7.38`, `-4.10`); 7 repeated lid-open & tilted-angle unlocks **`7 / 7 unlocked`** (`+2.27` to `+5.62`), **`1.15 s` avg** pre-warmed lid open (`831 ms` fastest, `262–554 ms` total AI inference), peak daemon RAM **`608.7 MB`** (down from `1.4 GB`).
+
+---
+
+## 6. Experimental IR / 850nm NIR PAD & Identity Benchmarks
+
+Added **Experimental IR** support (`modality = "auto"` with automatic RGB fallback and a zero-sudo `miru ir on/off` toggle). When an IR camera (`GREY`, `Y16`/`Y10`/`Y12`, or `libcamera` monochrome IR) is active, Miru runs pure IR with a dedicated MIT-licensed **`convnext_tiny_ir_liveness.onnx`** INT8 PAD model (`32.25 MiB`, **`13.88 ms` p50 / `14.05 ms` p95** desktop CPU, `intra_threads=4`, `val`-calibrated `ir_threshold = +0.33779`, trained via [`benchmarks/train_ir_pad.py`](train_ir_pad.py) with strict zero-leakage splits). Full structured metrics live in [`benchmarks/results/ir_eval_report.json`](results/ir_eval_report.json).
+
+### 6.1 Real 850nm NIR Baseline (`EricJaebeom/CBSR-NIR-Face`, 197 subjects, disjoint 118/39/40 split)
+
+| Component | Real 850nm NIR Result (Held-Out Val+Test / Test) | Takeaway |
+|---|---|---|
+| **SCRFD-2.5G (`480×480`)** | **`100.00%`** detect rate (`1,580/1,580` val+test, `800/800` test) | Works natively on 850nm NIR without retraining. |
+| **ArcFace `w600k_r50` (`@ τ = 0.45`)** | **`AUC = 1.0000`**, 5-frame centroid **`0.00%` FRR / `0.00%` FAR** (1:1 `0.013%` FRR / `0.00016%` FAR) | Keep `ir_cosine_threshold = 0.45` (parity with RGB). |
+| **OCEC-M Attention Gate (`@ 0.50`)** | `71.84%` single-frame eyes-open pass (`73.12%` test; `92.63%` glasses, `67.26%` no glasses) | Multi-frame unlock absorbs single-frame misses; users can toggle eyes-open if needed on dark-pupil IR sensors. |
+| **BEFORE: 4-Model RGB PAD (`@ +2.09`)** | **`52.02%` BPCER** (`45.88%` test; `MiniFASNetV2` median `p = 0.031`) | RGB PAD rejects ~half of real IR faces — dedicated IR PAD is mandatory. |
+| **AFTER: `convnext_tiny_ir_liveness.onnx` (`@ +0.33779`)** | **`0.00%` BPCER** (`0/800` test, `0/780` val; test logit med **`+8.579`**, min **`+6.129`**) | Clean separation with >5.7-logit safety margin on real 850nm NIR faces. |
+
+### 6.2 Held-Out IR PAD Spoof Evaluation (`@ +0.33779`, Zero Test Leakage)
+
+| Held-Out Test Set | Category | APCER / BPCER | Notes |
+|---|---|---:|---|
+| **Real 850nm NIR Live** (`CBSR-NIR-Face` test, 800 imgs) | Live (`BPCER`) | **`0.00%`** | 40 unseen subjects (`logit med +8.579`, `min +6.129`). |
+| **Pitch-Black NIR Screens** (400 imgs, 0–18 intensity + glare) | Screen Spoof (`APCER`) | **`0.00%`** | Real OLED/LCD screens emit ~0 850nm IR (`logit med -5.751`, `max -4.169`). |
+| **Monochrome `CelebA-Spoof test_m`** (`AUC = 0.9915`) | 3D Mask (`APCER`) | **`0.42%`** | Worst-case residual-contrast monochrome spoof stress test. |
+| **Monochrome `CelebA-Spoof test_m`** | Printed Photo (`APCER`) | **`3.45%`** | Catches IR-reflective paper prints where IR-only unlockers like Howdy have zero check. |
+| **Monochrome `CelebA-Spoof test_m`** | Screen Photo (`APCER`) / Live (`BPCER`) | `4.98%` / `4.88%` | Even hypothetical reflective monochrome screen photos are blocked >95% single-frame. |
+| **Monochrome `LCC-FASD test_m`** (`AUC = 0.9745`) | Eval Spoof (`APCER`) / Live (`BPCER`) | **`0.12%`** / `7.97%` | Hypothetical residual-contrast monochrome replay: `10.62%` single-frame (`~1.1%` over 2 frames). |
+
+> **Experimental Caveat:** Public non-gated physical 850nm spoof datasets do not exist; live BPCER was measured on real 850nm studio NIR (`CBSR-NIR-Face`), while print/mask/replay APCER was measured on held-out monochrome spoofs plus pitch-black NIR screen simulation. IR remains marked **Experimental** until validated on physical laptop/tablet IR hardware (e.g., Surface Pro 11 `aarch64` & ThinkPad/Dell USB IR cameras).

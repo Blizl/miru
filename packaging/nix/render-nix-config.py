@@ -67,7 +67,7 @@ def main() -> None:
     if opts.get("serial"):
         lines.append(f"serial = {toml_str(str(opts['serial']))}")
     lines.extend([
-        f"modality = {toml_str(str(opts.get('modality') or 'rgb'))}",
+        f"modality = {toml_str(str(opts.get('modality') or 'auto'))}",
         f"width = {int(opts['width'])}",
         f"height = {int(opts['height'])}",
         f"fps = {int(opts['fps'])}",
@@ -88,6 +88,11 @@ def main() -> None:
         f"norm = {toml_str(str(rec.get('norm', 'arcface') or 'arcface'))}",
         f"match_strategy = {toml_str(str(rec.get('match_strategy', 'centroid') or 'centroid'))}",
         f"cosine_threshold = {float(rec.get('cosine_threshold', 0.45)):.6f}",
+        *(
+            [f"ir_cosine_threshold = {float(rec['ir_cosine_threshold']):.6f}"]
+            if rec.get("ir_cosine_threshold") is not None
+            else []
+        ),
         "min_consecutive_frames = 2",
         "scan_timeout_ms = 5000",
         "no_face_timeout_ms = 2500",
@@ -110,6 +115,8 @@ def main() -> None:
         "[pad]",
         f"threshold = {float(pad.get('threshold', 2.09)):.6f}",
     ])
+    if pad.get("ir_threshold") is not None:
+        lines.append(f"ir_threshold = {float(pad['ir_threshold']):.6f}")
     if pad.get("score_space"):
         lines.append(f"score_space = {toml_str(str(pad['score_space']))}")
     pad_models = pad.get("models", [])

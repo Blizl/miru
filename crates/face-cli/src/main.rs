@@ -71,6 +71,12 @@ enum AttentionMode {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum IrMode {
+    On,
+    Off,
+}
+
 impl PrewarmReason {
     fn as_str(self) -> &'static str {
         match self {
@@ -141,6 +147,15 @@ enum Commands {
     Attention {
         #[arg(value_enum)]
         mode: AttentionMode,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Toggle experimental IR camera support for a user (falls back to RGB when off).
+    Ir {
+        #[arg(value_enum)]
+        mode: IrMode,
         #[arg(long)]
         user: Option<String>,
         #[arg(long)]
@@ -999,6 +1014,30 @@ fn run(cli: Cli) -> Result<u8, u8> {
                     "require_attention: {}",
                     payload["require_attention"].as_bool().unwrap_or(false)
                 );
+                let cam_mod = payload["camera_modality"].as_str().unwrap_or("rgb");
+                let ir_exp = payload["ir_experimental"].as_bool().unwrap_or(true);
+                if cam_mod == "ir" && ir_exp {
+                    println!("camera_modality: ir (experimental)");
+                } else {
+                    println!("camera_modality: {cam_mod}");
+                }
+                if let Some(cfg_mod) = payload.get("configured_modality").and_then(|v| v.as_str()) {
+                    println!("configured_modality: {cfg_mod}");
+                }
+                if let Some(ir_avail) = payload.get("ir_available").and_then(|v| v.as_bool()) {
+                    println!("ir_available: {ir_avail}");
+                }
+                if let Some(ir_en) = payload.get("ir_enabled").and_then(|v| v.as_bool()) {
+                    println!("ir_enabled: {ir_en}");
+                }
+                if let Some(tmpl_mod) = payload.get("template_modality").and_then(|v| v.as_str()) {
+                    println!("template_modality: {tmpl_mod}");
+                }
+                if payload["ir_emitter_off"].as_bool().unwrap_or(false) {
+                    println!(
+                        "warning: IR emitter appears off (pitch-black IR frames detected — configure linux-enable-ir-emitter or run `miru ir off`)"
+                    );
+                }
                 println!(
                     "locked: {}",
                     payload["locked"].as_bool().unwrap_or(false)
@@ -1045,14 +1084,19 @@ fn run(cli: Cli) -> Result<u8, u8> {
                     let pad = lv.get("pad_score").and_then(|v| v.as_f64());
                     let cam = lv.get("camera_ms").and_then(|v| v.as_u64());
                     let inf = lv.get("inference_ms").and_then(|v| v.as_u64());
+                    let mod_tag = lv
+                        .get("modality")
+                        .and_then(|v| v.as_str())
+                        .map(|m| format!(" modality={m}"))
+                        .unwrap_or_default();
                     let split = match (cam, inf) {
                         (Some(c), Some(i)) => format!(" [camera={c}ms miru={i}ms]"),
                         _ => String::new(),
                     };
                     match (sim, pad) {
-                        (Some(s), Some(p)) => println!("last_verdict: {outcome} (sim={s:.3} pad={p:.2} {lat}ms{split})"),
-                        (None, Some(p)) => println!("last_verdict: {outcome} (pad={p:.2} {lat}ms{split})"),
-                        _ => println!("last_verdict: {outcome} ({lat}ms{split})"),
+                        (Some(s), Some(p)) => println!("last_verdict: {outcome} (sim={s:.3} pad={p:.2} {lat}ms{mod_tag}{split})"),
+                        (None, Some(p)) => println!("last_verdict: {outcome} (pad={p:.2} {lat}ms{mod_tag}{split})"),
+                        _ => println!("last_verdict: {outcome} ({lat}ms{mod_tag}{split})"),
                     }
                 }
             }
@@ -1097,6 +1141,10 @@ fn run(cli: Cli) -> Result<u8, u8> {
             )?;
             if resp["ok"].as_bool().unwrap_or(false) {
                 let p = &resp["payload"];
+                let mod_note = p["modality"]
+                    .as_str()
+                    .map(|m| format!(" [{m}]"))
+                    .unwrap_or_default();
                 let pad_note = match (
                     p["best_pad_score"].as_f64(),
                     p["pad_threshold"].as_f64(),
@@ -1107,8 +1155,9 @@ fn run(cli: Cli) -> Result<u8, u8> {
                     _ => String::new(),
                 };
                 println!(
-                    "Enrolled user '{}' ({} captures kept){} -> {}",
+                    "Enrolled user '{}'{} ({} captures kept){} -> {}",
                     p["user"].as_str().unwrap_or(&user),
+                    mod_note,
                     p["captures"].as_u64().unwrap_or(0),
                     pad_note,
                     p["path"].as_str().unwrap_or("")
@@ -1424,6 +1473,54 @@ fn run(cli: Cli) -> Result<u8, u8> {
                 }
             }
         }
+        Commands::Ir { mode, user, socket } => {
+            let target_user = user
+                .or_else(|| std::env::var("USER").ok())
+                .unwrap_or_default();
+            if let Err(e) = validate_username(&target_user) {
+                eprintln!("Invalid username: {e}");
+                return Ok(EXIT_USAGE_CONFIG);
+            }
+            let use_ir = matches!(mode, IrMode::On);
+            let sock = resolve_socket(&cli.config, socket.as_ref(), "auth.sock")?;
+            let resp = send_socket_request(
+                &sock,
+                &serde_json::json!({
+                    "verb": "set_ir",
+                    "payload": { "user": target_user, "use_ir": use_ir }
+                }),
+                5,
+            )?;
+            if resp["ok"].as_bool().unwrap_or(false) {
+                let active = resp["payload"]["camera_modality"]
+                    .as_str()
+                    .unwrap_or(if use_ir { "ir" } else { "rgb" });
+                let avail = resp["payload"]["ir_available"].as_bool().unwrap_or(false);
+                if use_ir {
+                    if avail {
+                        println!(
+                            "Miru IR camera (experimental) enabled for '{}' (active_modality={active})",
+                            target_user
+                        );
+                    } else {
+                        println!(
+                            "Miru IR preference enabled for '{}' (no IR camera currently detected; using {active})",
+                            target_user
+                        );
+                    }
+                } else {
+                    println!(
+                        "Miru IR camera disabled for '{}' (active_modality={active})",
+                        target_user
+                    );
+                }
+                Ok(EXIT_OK)
+            } else {
+                let err = resp["error"].as_str().unwrap_or("set_ir_failed");
+                eprintln!("Failed: {err}");
+                Ok(EXIT_UNAVAILABLE)
+            }
+        }
         Commands::WatchUi { socket, user } => {
             let target_user = user
                 .or_else(|| std::env::var("USER").ok())
@@ -1680,10 +1777,19 @@ fn run(cli: Cli) -> Result<u8, u8> {
                 EXIT_UNAVAILABLE
             })?;
             let f1_cap_ms = t_f1.elapsed().as_secs_f64() * 1000.0;
-            let f1_inf = engine.infer_frame(&f1.rgb, f1.width, f1.height).map_err(|e| {
-                eprintln!("Inference failed on f1: {e}");
-                EXIT_UNAVAILABLE
-            })?;
+            let f1_inf = engine
+                .infer_frame_with_attention_and_modality(
+                    &f1.rgb,
+                    f1.width,
+                    f1.height,
+                    f1.modality,
+                    true,
+                )
+                .map_err(|e| {
+                    eprintln!("Inference failed on f1: {e}");
+                    EXIT_UNAVAILABLE
+                })?;
+            let bench_pad_threshold = engine.pad_threshold_for_modality(f1.modality);
 
             let mut cap_ms_vec = Vec::with_capacity(frames);
             let mut inf_ms_vec = Vec::with_capacity(frames);
@@ -1698,7 +1804,7 @@ fn run(cli: Cli) -> Result<u8, u8> {
             let mut detected_count = usize::from(f1_inf.is_some());
             if let Some(ref inf) = f1_inf {
                 pad_scores.push(inf.pad_score as f64);
-                if inf.pad_score >= engine.pad_threshold() {
+                if inf.pad_score >= bench_pad_threshold {
                     pad_pass_count += 1;
                 }
                 sample_bbox = Some(inf.detection.bbox_xyxy);
@@ -1720,7 +1826,13 @@ fn run(cli: Cli) -> Result<u8, u8> {
                 cap_ms_vec.push(tc.elapsed().as_secs_f64() * 1000.0);
 
                 let ti = Instant::now();
-                match engine.infer_frame(&frm.rgb, frm.width, frm.height) {
+                match engine.infer_frame_with_attention_and_modality(
+                    &frm.rgb,
+                    frm.width,
+                    frm.height,
+                    frm.modality,
+                    true,
+                ) {
                     Ok(Some(inf)) => {
                         detected_count += 1;
                         inf_ms_vec.push(inf.total_ms);
@@ -1728,7 +1840,7 @@ fn run(cli: Cli) -> Result<u8, u8> {
                         rec_ms_vec.push(inf.rec_ms);
                         pad_ms_vec.push(inf.pad_ms);
                         pad_scores.push(inf.pad_score as f64);
-                        if inf.pad_score >= engine.pad_threshold() {
+                        if inf.pad_score >= engine.pad_threshold_for_modality(frm.modality) {
                             pad_pass_count += 1;
                         }
                         if sample_bbox.is_none() {
@@ -1762,6 +1874,7 @@ fn run(cli: Cli) -> Result<u8, u8> {
             pad_ms_vec.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
             println!("device: {}", dev_path.display());
+            println!("modality: {}", f1.modality.as_str());
             println!("open_ms: {open_ms:.2}");
             println!("cold_f1_ms: {f1_cap_ms:.2}");
             println!(
@@ -1784,7 +1897,7 @@ fn run(cli: Cli) -> Result<u8, u8> {
             println!(
                 "pad_score: p50={:.4} threshold={:.4} pass={}/{} models={:?}",
                 percentile(&pad_scores, 0.50),
-                engine.pad_threshold(),
+                bench_pad_threshold,
                 pad_pass_count,
                 detected_count,
                 sample_models
@@ -2310,5 +2423,27 @@ auth        required                                     pam_env.so
         let generic = lockscreen_hookup_guide("my-custom-pam");
         assert!(generic.contains("my-custom-pam"));
         assert!(generic.contains("sudo miru unwire-pam"));
+    }
+
+    #[test]
+    fn cli_parses_ir_on_and_off_subcommands() {
+        let on = Cli::try_parse_from(["miru", "ir", "on", "--user", "alice"]).unwrap();
+        assert!(matches!(
+            on.command,
+            Commands::Ir {
+                mode: IrMode::On,
+                user: Some(ref u),
+                ..
+            } if u == "alice"
+        ));
+        let off = Cli::try_parse_from(["miru", "ir", "off", "--socket", "/tmp/auth.sock"]).unwrap();
+        assert!(matches!(
+            off.command,
+            Commands::Ir {
+                mode: IrMode::Off,
+                user: None,
+                socket: Some(ref s),
+            } if s == Path::new("/tmp/auth.sock")
+        ));
     }
 }

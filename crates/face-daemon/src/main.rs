@@ -16,15 +16,20 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use face_core::config::{FaceConfig, FlashMode};
+use face_core::capture::{
+    FrameModality, camera_config_for_auto_ir_probe, detect_ir_camera_available,
+    is_fail_closed_pin_error,
+};
+use face_core::config::{CameraModality, FaceConfig, FlashMode};
 use face_core::inference::InferenceEngine;
 use face_core::pipeline::{
     FlashCoordinator, ScanDecision, ScanProgress, ScanTiming,
     capture_enrollment_embeddings_with_diag, run_verification_scan_timed,
 };
 use face_core::store::{
-    StoreError, build_enrolled_template, delete_template, ensure_master_key_with_policy,
-    list_enrolled_users, load_template, save_template, validate_username,
+    StoreError, build_enrolled_template_with_modality, delete_template,
+    ensure_master_key_with_policy, list_enrolled_users, load_template, save_template,
+    template_modality_for_user, validate_username,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::{UnixListener, UnixStream};
@@ -34,8 +39,8 @@ use tracing::{error, info, warn};
 use peercred::{PeerCred, get_peer_cred, is_ui_peer_allowed, passwd_uid};
 use protocol::{
     AuthFailurePayload, AuthPayload, AuthSuccessPayload, DisplayReadyPayload, EnrollPayload,
-    FlashAckPayload, LockStatePayload, PrewarmPayload, SetAttentionPayload, SkipNextAuthPayload,
-    SocketRequest, UserPayload, error_json, ok_json, ui_state_event_detail,
+    FlashAckPayload, LockStatePayload, PrewarmPayload, SetAttentionPayload, SetIrPayload,
+    SkipNextAuthPayload, SocketRequest, UserPayload, error_json, ok_json, ui_state_event_detail,
 };
 use state::{ActiveScan, DaemonFlashCoordinator, DaemonState, RuntimeEnv};
 
@@ -311,7 +316,7 @@ async fn write_line_and_flush(stream: &mut UnixStream, line: &str) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn auth_fail_json_with_threshold(
+fn auth_fail_json_full(
     outcome: &'static str,
     user: &str,
     similarity: Option<f32>,
@@ -320,6 +325,7 @@ fn auth_fail_json_with_threshold(
     frames: Option<usize>,
     latency_ms: u64,
     reason: Option<String>,
+    modality: Option<String>,
 ) -> String {
     let payload = AuthFailurePayload {
         outcome,
@@ -330,6 +336,7 @@ fn auth_fail_json_with_threshold(
         frames,
         latency_ms,
         reason: reason.clone(),
+        modality,
     };
     let resp = protocol::ApiResponse::failure_with_payload(
         reason.unwrap_or_else(|| outcome.to_string()),
@@ -337,6 +344,30 @@ fn auth_fail_json_with_threshold(
     );
     serde_json::to_string(&resp)
         .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialization_error\"}".to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auth_fail_json_with_threshold(
+    outcome: &'static str,
+    user: &str,
+    similarity: Option<f32>,
+    pad_score: Option<f32>,
+    pad_threshold: Option<f32>,
+    frames: Option<usize>,
+    latency_ms: u64,
+    reason: Option<String>,
+) -> String {
+    auth_fail_json_full(
+        outcome,
+        user,
+        similarity,
+        pad_score,
+        pad_threshold,
+        frames,
+        latency_ms,
+        reason,
+        None,
+    )
 }
 
 fn auth_fail_json(
@@ -570,47 +601,81 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
 
         let model_loaded = env.engine.has_attention_model();
         let default_att = env.config.recognition.require_attention;
-        let (visible_users, last_verdict, paused, require_attention) = if cred.uid == 0 {
-            let lv = req_user.as_deref().and_then(|u| state.last_verdict_for(u));
-            let p = req_user
-                .as_deref()
-                .map(|u| state.is_user_paused(u))
-                .unwrap_or_else(|| state.any_user_paused());
-            let att = req_user
-                .as_deref()
-                .map(|u| {
-                    state.effective_require_attention(
-                        &env.config.paths.templates_dir,
-                        u,
-                        default_att,
-                        model_loaded,
-                    )
-                })
-                .unwrap_or(default_att && model_loaded);
-            (all_enrolled, lv, p, att)
-        } else {
-            let own_users: Vec<String> = all_enrolled
-                .into_iter()
-                .filter(|u| passwd_uid(u) == Some(cred.uid))
-                .collect();
-            let own_name = req_user
-                .as_deref()
-                .filter(|u| passwd_uid(u) == Some(cred.uid))
-                .or_else(|| own_users.first().map(|s| s.as_str()));
-            let lv = own_name.and_then(|u| state.last_verdict_for(u));
-            let p = own_name.map(|u| state.is_user_paused(u)).unwrap_or(false);
-            let att = own_name
-                .map(|u| {
-                    state.effective_require_attention(
-                        &env.config.paths.templates_dir,
-                        u,
-                        default_att,
-                        model_loaded,
-                    )
-                })
-                .unwrap_or(default_att && model_loaded);
-            (own_users, lv, p, att)
-        };
+        let (visible_users, target_user_opt, last_verdict, paused, require_attention) =
+            if cred.uid == 0 {
+                let target_u = req_user
+                    .as_deref()
+                    .or_else(|| all_enrolled.first().map(|s| s.as_str()))
+                    .map(str::to_string);
+                let lv = req_user.as_deref().and_then(|u| state.last_verdict_for(u));
+                let p = req_user
+                    .as_deref()
+                    .map(|u| state.is_user_paused(u))
+                    .unwrap_or_else(|| state.any_user_paused());
+                let att = req_user
+                    .as_deref()
+                    .map(|u| {
+                        state.effective_require_attention(
+                            &env.config.paths.templates_dir,
+                            u,
+                            default_att,
+                            model_loaded,
+                        )
+                    })
+                    .unwrap_or(default_att && model_loaded);
+                (all_enrolled, target_u, lv, p, att)
+            } else {
+                let own_users: Vec<String> = all_enrolled
+                    .into_iter()
+                    .filter(|u| passwd_uid(u) == Some(cred.uid))
+                    .collect();
+                let own_name = req_user
+                    .as_deref()
+                    .filter(|u| passwd_uid(u) == Some(cred.uid))
+                    .or_else(|| own_users.first().map(|s| s.as_str()))
+                    .map(str::to_string);
+                let lv = own_name.as_deref().and_then(|u| state.last_verdict_for(u));
+                let p = own_name
+                    .as_deref()
+                    .map(|u| state.is_user_paused(u))
+                    .unwrap_or(false);
+                let att = own_name
+                    .as_deref()
+                    .map(|u| {
+                        state.effective_require_attention(
+                            &env.config.paths.templates_dir,
+                            u,
+                            default_att,
+                            model_loaded,
+                        )
+                    })
+                    .unwrap_or(default_att && model_loaded);
+                (own_users, own_name, lv, p, att)
+            };
+
+        let ir_available = detect_ir_camera_available(&env.config.camera);
+        let configured_modality = env.config.camera.modality.as_str();
+        let ir_enabled = state.effective_ir_enabled(
+            &env.config.paths.templates_dir,
+            target_user_opt.as_deref(),
+            env.config.camera.modality,
+        );
+        let camera_modality = state.resolved_active_camera_modality_str(
+            &env.config.paths.templates_dir,
+            target_user_opt.as_deref(),
+            env.config.camera.modality,
+            ir_available,
+            env.engine.has_ir_pad_models(),
+        );
+        let ir_emitter_off = state.is_ir_emitter_off();
+        let template_modality = target_user_opt.as_deref().and_then(|u| {
+            template_modality_for_user(
+                &env.config.paths.templates_dir,
+                &env.master_key,
+                u,
+                &env.config.recognition.model_sha256,
+            )
+        });
 
         let resp = ok_json(serde_json::json!({
             "state": state.camera_state_name(),
@@ -620,6 +685,13 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "paused": paused,
             "require_attention": require_attention,
             "attention_model_loaded": model_loaded,
+            "camera_modality": camera_modality,
+            "configured_modality": configured_modality,
+            "ir_available": ir_available,
+            "ir_enabled": ir_enabled,
+            "ir_experimental": true,
+            "ir_emitter_off": ir_emitter_off,
+            "template_modality": template_modality,
             "prewarm_enabled": env.config.prewarm.enabled,
             "prewarm_ttl_ms": env.config.prewarm.ttl_ms,
             "flash_mode": env.config.flash.mode,
@@ -630,6 +702,74 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "key_storage": env.key_storage,
             "pam": detect_pam_status(),
             "last_verdict": last_verdict,
+        }));
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
+    }
+
+    if req.verb == "set_ir" {
+        let payload: SetIrPayload = match serde_json::from_value(req.payload) {
+            Ok(p) => p,
+            Err(_) => {
+                write_line_and_flush(&mut stream, &error_json("invalid_payload")).await;
+                return;
+            }
+        };
+        if validate_username(&payload.user).is_err() {
+            write_line_and_flush(&mut stream, &error_json("invalid_username")).await;
+            return;
+        }
+        let allowed = cred.uid == 0 || passwd_uid(&payload.user) == Some(cred.uid);
+        if !allowed {
+            warn!(
+                peer_uid = cred.uid,
+                target_user = %payload.user,
+                "auth.sock set_ir permission_denied"
+            );
+            write_line_and_flush(&mut stream, &error_json("permission_denied")).await;
+            return;
+        }
+        let env = state.env();
+        if let Err(e) = state.set_user_ir(
+            &env.config.paths.templates_dir,
+            &payload.user,
+            payload.use_ir,
+        ) {
+            error!(
+                user = %payload.user,
+                error = %e,
+                "failed to persist per-user IR preference"
+            );
+            write_line_and_flush(&mut stream, &error_json("io_error")).await;
+            return;
+        }
+        let ir_available = detect_ir_camera_available(&env.config.camera);
+        let ir_enabled = state.effective_ir_enabled(
+            &env.config.paths.templates_dir,
+            Some(&payload.user),
+            env.config.camera.modality,
+        );
+        let camera_modality = state.resolved_active_camera_modality_str(
+            &env.config.paths.templates_dir,
+            Some(&payload.user),
+            env.config.camera.modality,
+            ir_available,
+            env.engine.has_ir_pad_models(),
+        );
+        info!(
+            user = %payload.user,
+            use_ir = payload.use_ir,
+            camera_modality,
+            ir_available,
+            "updated per-user IR camera preference"
+        );
+        let resp = ok_json(serde_json::json!({
+            "user": payload.user,
+            "use_ir": payload.use_ir,
+            "ir_enabled": ir_enabled,
+            "ir_available": ir_available,
+            "camera_modality": camera_modality,
+            "ir_experimental": true,
         }));
         write_line_and_flush(&mut stream, &resp).await;
         return;
@@ -1006,120 +1146,193 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
         }
     }
 
-    // Acquire camera (from Prewarmed or fresh open)
-    let t_cam = Instant::now();
-    let (mut camera, was_prewarmed) = match state.acquire_camera_for_scan(&env.config.camera).await {
-        Ok(res) => res,
-        Err(e) => {
-            if !is_test_service {
-                state.record_rapid_failure(&payload.user);
-            }
-            warn!(error = %e, "failed to acquire camera for authentication");
-            let resp = auth_fail_json(
-                "device_error",
-                &payload.user,
-                None,
-                None,
-                None,
-                t_start.elapsed().as_millis() as u64,
-                Some(e.to_string()),
-            );
-            write_line_and_flush(&mut stream, &resp).await;
-            return;
-        }
-    };
-    let cam_open_ms = t_cam.elapsed().as_millis() as u64;
-
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut active = state.active_scan.lock().expect("active_scan mutex poisoned");
-        *active = Some(ActiveScan {
-            user: payload.user.clone(),
-            started_while_locked: state.is_locked(),
-            cancel_flag: cancel_flag.clone(),
-            current_detail: std::sync::Mutex::new("verifying".to_string()),
-        });
-    }
-    let _cleanup = ScanCleanupGuard {
-        state: state.clone(),
-    };
-
-    state.broadcast_ui_state_detail(&payload.user, target_uid, "scanning", Some("verifying"));
-
     let effective_require_attention = state.effective_require_attention(
         &env.config.paths.templates_dir,
         &payload.user,
         env.config.recognition.require_attention,
         env.engine.has_attention_model(),
     );
-    let challenge_id = state.next_challenge_id.fetch_add(1, Ordering::Relaxed);
-    let flash_active = flash_conn_id.is_some();
-    let state_clone = state.clone();
-    let state_progress = state.clone();
-    let user_progress = payload.user.clone();
-    let env_clone = env.clone();
-    let cancel_clone = cancel_flag.clone();
+    let eff_modality = state.effective_camera_modality(
+        &env.config.paths.templates_dir,
+        Some(&payload.user),
+        env.config.camera.modality,
+    );
+    let ir_avail = detect_ir_camera_available(&env.config.camera);
+    let has_ir_pad = env.engine.has_ir_pad_models();
+    let mut attempt_cfgs: Vec<face_core::config::CameraConfig> = Vec::with_capacity(2);
+    match eff_modality {
+        CameraModality::Rgb => {
+            let mut rgb_cfg = env.config.camera.clone();
+            rgb_cfg.modality = CameraModality::Rgb;
+            attempt_cfgs.push(rgb_cfg);
+        }
+        CameraModality::Ir => {
+            let mut ir_cfg = env.config.camera.clone();
+            ir_cfg.modality = CameraModality::Ir;
+            attempt_cfgs.push(ir_cfg);
+        }
+        CameraModality::Auto => {
+            if ir_avail && has_ir_pad {
+                attempt_cfgs.push(camera_config_for_auto_ir_probe(&env.config.camera));
+            }
+            let mut rgb_cfg = env.config.camera.clone();
+            rgb_cfg.modality = CameraModality::Rgb;
+            attempt_cfgs.push(rgb_cfg);
+        }
+    }
 
-    let state_finish = state.clone();
-    let mut scan_handle = tokio::task::spawn_blocking(move || {
-        let mut coord_opt = flash_conn_id.map(|conn_id| DaemonFlashCoordinator {
-            state: state_clone,
-            conn_id,
-        });
-        let coord_dyn: Option<&mut dyn FlashCoordinator> = match coord_opt.as_mut() {
-            Some(c) => Some(c),
-            None => None,
+    type ScanRunResult = Result<
+        Result<ScanDecision, face_core::pipeline::PipelineError>,
+        tokio::task::JoinError,
+    >;
+    let mut cam_open_ms = 0u64;
+    let mut was_prewarmed = false;
+    let mut final_scan: Option<(ScanRunResult, ScanTiming)> = None;
+    let mut last_open_err: Option<face_core::capture::CaptureError> = None;
+
+    for (attempt_idx, cam_cfg) in attempt_cfgs.iter().enumerate() {
+        let has_fallback = attempt_idx + 1 < attempt_cfgs.len();
+        let t_cam = Instant::now();
+        let (mut camera, prewarmed) = match state.acquire_camera_for_scan(cam_cfg).await {
+            Ok(res) => res,
+            Err(e) => {
+                if has_fallback && !is_fail_closed_pin_error(&e) {
+                    warn!(
+                        user = %payload.user,
+                        error = %e,
+                        "auto IR camera open failed; falling back to RGB"
+                    );
+                    last_open_err = Some(e);
+                    continue;
+                }
+                last_open_err = Some(e);
+                break;
+            }
         };
-        let mut progress_cb = |prog: ScanProgress| {
-            let detail = prog.detail_str();
-            state_progress.update_active_scan_detail(&user_progress, detail);
-            state_progress.broadcast_ui_state_detail(
-                &user_progress,
-                target_uid,
-                "scanning",
-                Some(detail),
+        cam_open_ms = cam_open_ms.saturating_add(t_cam.elapsed().as_millis() as u64);
+        was_prewarmed = prewarmed;
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut active = state.active_scan.lock().expect("active_scan mutex poisoned");
+            *active = Some(ActiveScan {
+                user: payload.user.clone(),
+                started_while_locked: state.is_locked(),
+                cancel_flag: cancel_flag.clone(),
+                current_detail: std::sync::Mutex::new("verifying".to_string()),
+            });
+        }
+        let _cleanup = ScanCleanupGuard {
+            state: state.clone(),
+        };
+
+        state.broadcast_ui_state_detail(&payload.user, target_uid, "scanning", Some("verifying"));
+
+        let challenge_id = state.next_challenge_id.fetch_add(1, Ordering::Relaxed);
+        let flash_active = flash_conn_id.is_some();
+        let state_clone = state.clone();
+        let state_progress = state.clone();
+        let user_progress = payload.user.clone();
+        let env_clone = env.clone();
+        let template_clone = template.clone();
+        let cancel_clone = cancel_flag.clone();
+        let state_finish = state.clone();
+
+        let mut scan_handle = tokio::task::spawn_blocking(move || {
+            let mut coord_opt = flash_conn_id.map(|conn_id| DaemonFlashCoordinator {
+                state: state_clone,
+                conn_id,
+            });
+            let coord_dyn: Option<&mut dyn FlashCoordinator> = match coord_opt.as_mut() {
+                Some(c) => Some(c),
+                None => None,
+            };
+            let mut progress_cb = |prog: ScanProgress| {
+                let detail = prog.detail_str();
+                state_progress.update_active_scan_detail(&user_progress, detail);
+                state_progress.broadcast_ui_state_detail(
+                    &user_progress,
+                    target_uid,
+                    "scanning",
+                    Some(detail),
+                );
+            };
+            let mut timing = ScanTiming::default();
+            let decision = run_verification_scan_timed(
+                &mut camera,
+                &env_clone.engine,
+                &env_clone.config,
+                &template_clone,
+                challenge_id,
+                flash_active,
+                coord_dyn,
+                Some(cancel_clone.as_ref()),
+                Some(effective_require_attention),
+                Some(&mut progress_cb),
+                &mut timing,
             );
-        };
-        let mut timing = ScanTiming::default();
-        let decision = run_verification_scan_timed(
-            &mut camera,
-            &env_clone.engine,
-            &env_clone.config,
-            &template,
-            challenge_id,
-            flash_active,
-            coord_dyn,
-            Some(cancel_clone.as_ref()),
-            Some(effective_require_attention),
-            Some(&mut progress_cb),
-            &mut timing,
-        );
-        // Preserve already-warmed camera across transient cancelled wake probes while locked;
-        // for all other outcomes, synchronously execute VIDIOC_STREAMOFF + close(fd) (LED off).
-        if matches!(decision, Ok(ScanDecision::Cancelled { .. })) {
-            let _ = state_finish.return_prewarm_from_cancelled_scan(camera);
-        } else {
-            camera.close();
-        }
-        (decision, timing)
-    });
+            // Preserve already-warmed camera across transient cancelled wake probes while locked;
+            // for all other outcomes, synchronously execute VIDIOC_STREAMOFF + close(fd) (LED off).
+            if matches!(decision, Ok(ScanDecision::Cancelled { .. })) {
+                let _ = state_finish.return_prewarm_from_cancelled_scan(camera);
+            } else {
+                camera.close();
+            }
+            (decision, timing)
+        });
 
-    let scan_res = tokio::select! {
-        res = &mut scan_handle => res,
-        _ = wait_client_disconnect(&stream) => {
-            warn!(user = %payload.user, "auth.sock client disconnected during scan; cancelling");
-            cancel_flag.store(true, Ordering::Relaxed);
-            scan_handle.await
+        let scan_res = tokio::select! {
+            res = &mut scan_handle => res,
+            _ = wait_client_disconnect(&stream) => {
+                warn!(user = %payload.user, "auth.sock client disconnected during scan; cancelling");
+                cancel_flag.store(true, Ordering::Relaxed);
+                scan_handle.await
+            }
+        };
+        drop(_cleanup);
+
+        let (scan_decision_res, timing) = match scan_res {
+            Ok((dec, t)) => (Ok(dec), t),
+            Err(e) => (Err(e), ScanTiming::default()),
+        };
+
+        if let Ok(Ok(ScanDecision::IrEmitterOff { .. })) = &scan_decision_res {
+            state.set_ir_emitter_off(true);
+            if has_fallback {
+                warn!(
+                    user = %payload.user,
+                    "IR frames appear pitch black (IR emitter off — try linux-enable-ir-emitter); falling back to RGB"
+                );
+                continue;
+            }
+        } else if timing.modality.is_some_and(|m| m.is_ir()) {
+            state.set_ir_emitter_off(false);
         }
+
+        final_scan = Some((scan_decision_res, timing));
+        break;
+    }
+
+    let Some((scan_decision_res, timing)) = final_scan else {
+        let e = last_open_err.expect("at least one attempt error when final_scan is None");
+        if !is_test_service {
+            state.record_rapid_failure(&payload.user);
+        }
+        warn!(error = %e, "failed to acquire camera for authentication");
+        let resp = auth_fail_json(
+            "device_error",
+            &payload.user,
+            None,
+            None,
+            None,
+            t_start.elapsed().as_millis() as u64,
+            Some(e.to_string()),
+        );
+        write_line_and_flush(&mut stream, &resp).await;
+        return;
     };
 
     let latency_ms = t_start.elapsed().as_millis() as u64;
-    drop(_cleanup);
-
-    let (scan_decision_res, timing) = match scan_res {
-        Ok((dec, t)) => (Ok(dec), t),
-        Err(e) => (Err(e), ScanTiming::default()),
-    };
     let f1_cap_ms = timing.f1_cap_ms;
     let camera_ms = cam_open_ms.saturating_add(f1_cap_ms);
     let inf_ms = timing.total_inf_ms;
@@ -1127,6 +1340,9 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
     let stale_dropped = timing.stale_dropped;
     let att_short_circuits = timing.att_short_circuits;
     let pad_short_circuits = timing.pad_short_circuits;
+    let scan_frame_modality = timing.modality.unwrap_or(FrameModality::Rgb);
+    let scan_modality_str = timing.modality.map(|m| m.as_str());
+    let eff_pad_thr = env.engine.pad_threshold_for_modality(scan_frame_modality);
 
     let resp_json = match scan_decision_res {
         Ok(Ok(decision)) => match decision {
@@ -1146,6 +1362,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     latency_ms,
                     Some(camera_ms),
                     Some(inf_ms),
+                    scan_modality_str,
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "unlocked");
                 info!(
@@ -1154,6 +1371,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     pad_score,
                     flash_verified,
                     frames,
+                    modality = ?scan_modality_str,
                     was_prewarmed,
                     fast_confirm,
                     stale_dropped,
@@ -1175,6 +1393,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     latency_ms,
                     camera_ms: Some(camera_ms),
                     inference_ms: Some(inf_ms),
+                    modality: scan_modality_str.map(str::to_string),
                 })
             }
             ScanDecision::NoMatch {
@@ -1187,6 +1406,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     best_similarity,
                     pad_score,
                     frames,
+                    modality = ?scan_modality_str,
                     was_prewarmed,
                     cam_open_ms,
                     f1_cap_ms,
@@ -1207,29 +1427,31 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     latency_ms,
                     Some(camera_ms),
                     Some(inf_ms),
+                    scan_modality_str,
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
                 if !is_test_service {
                     state.record_rapid_failure(&payload.user);
                 }
-                auth_fail_json_with_threshold(
+                auth_fail_json_full(
                     "no_match",
                     &payload.user,
                     Some(best_similarity),
                     Some(pad_score),
-                    Some(env.engine.pad_threshold()),
+                    Some(eff_pad_thr),
                     Some(frames),
                     latency_ms,
                     Some("face embedding did not match template".to_string()),
+                    scan_modality_str.map(str::to_string),
                 )
             }
             ScanDecision::SpoofDenied { pad_score, frames } => {
-                let pad_thr = env.engine.pad_threshold();
                 info!(
                     user = %payload.user,
                     pad_score,
-                    pad_threshold = pad_thr,
+                    pad_threshold = eff_pad_thr,
                     frames,
+                    modality = ?scan_modality_str,
                     latency_ms,
                     "authentication spoof_denied"
                 );
@@ -1249,19 +1471,21 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     latency_ms,
                     Some(camera_ms),
                     Some(inf_ms),
+                    scan_modality_str,
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
-                auth_fail_json_with_threshold(
+                auth_fail_json_full(
                     "spoof_denied",
                     &payload.user,
                     None,
                     Some(pad_score),
-                    Some(pad_thr),
+                    Some(eff_pad_thr),
                     Some(frames),
                     latency_ms,
                     Some(format!(
-                        "presentation attack detected (pad_score={pad_score:.4} < threshold={pad_thr:.4})"
+                        "presentation attack detected (pad_score={pad_score:.4} < threshold={eff_pad_thr:.4})"
                     )),
+                    scan_modality_str.map(str::to_string),
                 )
             }
             ScanDecision::AttentionFailed { reason, frames } => {
@@ -1269,6 +1493,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     user = %payload.user,
                     reason = %reason,
                     frames,
+                    modality = ?scan_modality_str,
                     latency_ms,
                     "authentication no_attention"
                 );
@@ -1283,16 +1508,101 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     latency_ms,
                     Some(camera_ms),
                     Some(inf_ms),
+                    scan_modality_str,
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "idle");
-                auth_fail_json(
+                auth_fail_json_full(
                     "no_attention",
                     &payload.user,
+                    None,
                     None,
                     None,
                     Some(frames),
                     latency_ms,
                     Some(reason),
+                    scan_modality_str.map(str::to_string),
+                )
+            }
+            ScanDecision::IrEmitterOff { frames } => {
+                state.set_ir_emitter_off(true);
+                warn!(
+                    user = %payload.user,
+                    frames,
+                    latency_ms,
+                    "authentication failed: ir_emitter_off (try linux-enable-ir-emitter)"
+                );
+                if !is_test_service {
+                    state.record_rapid_failure(&payload.user);
+                }
+                state.record_verdict(
+                    &payload.user,
+                    "ir_emitter_off",
+                    None,
+                    None,
+                    latency_ms,
+                    Some(camera_ms),
+                    Some(inf_ms),
+                    Some("ir"),
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                auth_fail_json_full(
+                    "ir_emitter_off",
+                    &payload.user,
+                    None,
+                    None,
+                    None,
+                    Some(frames),
+                    latency_ms,
+                    Some(
+                        "IR camera frames are pitch black (IR emitter off — configure linux-enable-ir-emitter or run `miru ir off`)"
+                            .to_string(),
+                    ),
+                    Some("ir".to_string()),
+                )
+            }
+            ScanDecision::ModalityMismatch {
+                template_modality,
+                active_modality,
+                frames,
+            } => {
+                let reason = if active_modality == "ir" {
+                    format!(
+                        "enrolled with {template_modality} camera, active camera is {active_modality} — re-enroll or run `miru ir off`"
+                    )
+                } else {
+                    format!(
+                        "enrolled with {template_modality} camera, active camera is {active_modality} — re-enroll or run `miru ir on`"
+                    )
+                };
+                warn!(
+                    user = %payload.user,
+                    template_modality = %template_modality,
+                    active_modality = %active_modality,
+                    frames,
+                    latency_ms,
+                    "authentication modality_mismatch"
+                );
+                state.record_verdict(
+                    &payload.user,
+                    "modality_mismatch",
+                    None,
+                    None,
+                    latency_ms,
+                    Some(camera_ms),
+                    Some(inf_ms),
+                    Some(&active_modality),
+                );
+                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                auth_fail_json_full(
+                    "modality_mismatch",
+                    &payload.user,
+                    None,
+                    None,
+                    None,
+                    Some(frames),
+                    latency_ms,
+                    Some(reason),
+                    Some(active_modality),
                 )
             }
             ScanDecision::FlashFailed { reason, frames } => {
@@ -1309,14 +1619,16 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     env.config.security.lockout_seconds,
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
-                auth_fail_json(
+                auth_fail_json_full(
                     "flash_failed",
                     &payload.user,
+                    None,
                     None,
                     None,
                     Some(frames),
                     latency_ms,
                     Some(reason),
+                    scan_modality_str.map(str::to_string),
                 )
             }
             ScanDecision::TimedOut { frames } => {
@@ -1332,14 +1644,16 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     env.config.security.lockout_seconds,
                 );
                 state.broadcast_ui_state(&payload.user, target_uid, "failed");
-                auth_fail_json(
+                auth_fail_json_full(
                     "timed_out",
                     &payload.user,
+                    None,
                     None,
                     None,
                     Some(frames),
                     latency_ms,
                     Some("scan timed out".to_string()),
+                    scan_modality_str.map(str::to_string),
                 )
             }
             ScanDecision::NoFace { frames } => {
@@ -1347,26 +1661,30 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     state.record_rapid_failure(&payload.user);
                 }
                 state.broadcast_ui_state(&payload.user, target_uid, "idle");
-                auth_fail_json(
+                auth_fail_json_full(
                     "no_face",
                     &payload.user,
+                    None,
                     None,
                     None,
                     Some(frames),
                     latency_ms,
                     Some("no face detected".to_string()),
+                    scan_modality_str.map(str::to_string),
                 )
             }
             ScanDecision::Cancelled { frames } => {
                 state.broadcast_ui_state(&payload.user, target_uid, "idle");
-                auth_fail_json(
+                auth_fail_json_full(
                     "no_face",
                     &payload.user,
+                    None,
                     None,
                     None,
                     Some(frames),
                     latency_ms,
                     Some("cancelled".to_string()),
+                    scan_modality_str.map(str::to_string),
                 )
             }
         },
@@ -1463,11 +1781,40 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             let env = state.env();
             let enrolled =
                 list_enrolled_users(&env.config.paths.templates_dir).unwrap_or_default();
+            let first_user = enrolled.first().map(|s| s.as_str());
+            let ir_available = detect_ir_camera_available(&env.config.camera);
+            let ir_enabled = state.effective_ir_enabled(
+                &env.config.paths.templates_dir,
+                first_user,
+                env.config.camera.modality,
+            );
+            let camera_modality = state.resolved_active_camera_modality_str(
+                &env.config.paths.templates_dir,
+                first_user,
+                env.config.camera.modality,
+                ir_available,
+                env.engine.has_ir_pad_models(),
+            );
+            let template_modality = first_user.and_then(|u| {
+                template_modality_for_user(
+                    &env.config.paths.templates_dir,
+                    &env.master_key,
+                    u,
+                    &env.config.recognition.model_sha256,
+                )
+            });
             ok_json(serde_json::json!({
                 "state": state.camera_state_name(),
                 "locked": state.is_locked(),
                 "display_ready": state.any_display_ready(),
                 "enrolled_users": enrolled,
+                "camera_modality": camera_modality,
+                "configured_modality": env.config.camera.modality.as_str(),
+                "ir_available": ir_available,
+                "ir_enabled": ir_enabled,
+                "ir_experimental": true,
+                "ir_emitter_off": state.is_ir_emitter_off(),
+                "template_modality": template_modality,
                 "prewarm_enabled": env.config.prewarm.enabled,
                 "prewarm_ttl_ms": env.config.prewarm.ttl_ms,
                 "flash_mode": env.config.flash.mode,
@@ -1518,62 +1865,142 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             let master_key = env.master_key.clone();
 
             let _scan_guard = state.scan_lock.lock().await;
-            let (mut cam, _) = match state.acquire_camera_for_scan(&env.config.camera).await {
-                Ok(c) => c,
-                Err(e) => {
-                    write_line_and_flush(&mut stream, &error_json(&format!("device_error: {e}")))
-                        .await;
-                    return;
+            let eff_modality = state.effective_camera_modality(
+                &env.config.paths.templates_dir,
+                Some(&payload.user),
+                env.config.camera.modality,
+            );
+            let ir_avail = detect_ir_camera_available(&env.config.camera);
+            let has_ir_pad = env.engine.has_ir_pad_models();
+            let mut attempt_cfgs: Vec<face_core::config::CameraConfig> = Vec::with_capacity(2);
+            match eff_modality {
+                CameraModality::Rgb => {
+                    let mut rgb_cfg = env.config.camera.clone();
+                    rgb_cfg.modality = CameraModality::Rgb;
+                    attempt_cfgs.push(rgb_cfg);
                 }
-            };
-            let _cleanup = ScanCleanupGuard {
-                state: state.clone(),
-            };
+                CameraModality::Ir => {
+                    let mut ir_cfg = env.config.camera.clone();
+                    ir_cfg.modality = CameraModality::Ir;
+                    attempt_cfgs.push(ir_cfg);
+                }
+                CameraModality::Auto => {
+                    if ir_avail && has_ir_pad {
+                        attempt_cfgs.push(camera_config_for_auto_ir_probe(&env.config.camera));
+                    }
+                    let mut rgb_cfg = env.config.camera.clone();
+                    rgb_cfg.modality = CameraModality::Rgb;
+                    attempt_cfgs.push(rgb_cfg);
+                }
+            }
 
-            let env_clone = env.clone();
-            let user_clone = payload.user.clone();
-            let enroll_res = tokio::task::spawn_blocking(move || {
-                let cap_res = capture_enrollment_embeddings_with_diag(
-                    &mut cam,
-                    &env_clone.engine,
-                    captures,
-                    15_000,
-                );
-                // Synchronously close camera before returning
-                cam.close();
-                let diag = cap_res.map_err(|e| format!("device_error: {e}"))?;
+            let mut enroll_outcome: Result<(usize, PathBuf, Option<f32>, f32, String), String> =
+                Err("device_error: no camera attempts configured".to_string());
+            for (attempt_idx, cam_cfg) in attempt_cfgs.iter().enumerate() {
+                let has_fallback = attempt_idx + 1 < attempt_cfgs.len();
+                let (mut cam, _) = match state.acquire_camera_for_scan(cam_cfg).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        if has_fallback && !is_fail_closed_pin_error(&e) {
+                            warn!(error = %e, "enroll auto IR open failed; falling back to RGB");
+                            continue;
+                        }
+                        enroll_outcome = Err(format!("device_error: {e}"));
+                        break;
+                    }
+                };
+                let _cleanup = ScanCleanupGuard {
+                    state: state.clone(),
+                };
+                let env_clone = env.clone();
+                let cap_res = tokio::task::spawn_blocking(move || {
+                    let r = capture_enrollment_embeddings_with_diag(
+                        &mut cam,
+                        &env_clone.engine,
+                        captures,
+                        15_000,
+                    );
+                    cam.close();
+                    r
+                })
+                .await;
+                drop(_cleanup);
+
+                let diag = match cap_res {
+                    Ok(Ok(d)) => d,
+                    Ok(Err(e)) => {
+                        enroll_outcome = Err(format!("device_error: {e}"));
+                        break;
+                    }
+                    Err(_) => {
+                        enroll_outcome = Err("enroll_worker_panicked".to_string());
+                        break;
+                    }
+                };
+
+                if diag.ir_emitter_off {
+                    state.set_ir_emitter_off(true);
+                    if has_fallback {
+                        warn!(
+                            user = %payload.user,
+                            "enroll IR frames pitch black (emitter off); falling back to RGB"
+                        );
+                        continue;
+                    }
+                    enroll_outcome = Err(
+                        "ir_emitter_off: IR camera frames are dark — configure linux-enable-ir-emitter or run `miru ir off`"
+                            .to_string(),
+                    );
+                    break;
+                }
+                if diag.modality.is_ir() {
+                    state.set_ir_emitter_off(false);
+                }
+
                 if diag.embeddings.is_empty() {
                     if diag.faces_seen > 0 {
                         let best = diag.best_pad_score.unwrap_or(f32::NEG_INFINITY);
-                        return Err(format!(
+                        enroll_outcome = Err(format!(
                             "low_liveness: detected {} face(s) but none passed anti-spoofing (best pad_score={:.2} < threshold={:.2}); lighting may be too dim or backlit — add light in front of you",
                             diag.faces_seen, best, diag.pad_threshold
                         ));
+                    } else {
+                        enroll_outcome =
+                            Err("no_face: failed to capture face embeddings".to_string());
                     }
-                    return Err("no_face: failed to capture face embeddings".to_string());
+                    break;
                 }
-                let tmpl = build_enrolled_template(
-                    &user_clone,
-                    &env_clone.config.recognition.model_sha256,
-                    &diag.embeddings,
-                )
-                .map_err(|e| format!("enrollment_quality: {e}"))?;
-                let path = save_template(&env_clone.config.paths.templates_dir, &master_key, &tmpl)
-                    .map_err(|e| format!("store_error: {e}"))?;
-                Ok((tmpl.embeddings.len(), path, diag.best_pad_score, diag.pad_threshold))
-            })
-            .await;
 
-            match enroll_res {
-                Ok(Ok((kept, path, best_pad_score, pad_threshold))) => ok_json(serde_json::json!({
-                    "user": payload.user,
-                    "captures": kept,
-                    "path": path.display().to_string(),
-                    "best_pad_score": best_pad_score,
-                    "pad_threshold": pad_threshold,
-                })),
-                Ok(Err(e)) => error_json(&e),
-                Err(_) => error_json("enroll_worker_panicked"),
+                let tmpl_res = build_enrolled_template_with_modality(
+                    &payload.user,
+                    &env.config.recognition.model_sha256,
+                    &diag.embeddings,
+                    diag.modality.as_str(),
+                )
+                .map_err(|e| format!("enrollment_quality: {e}"))
+                .and_then(|tmpl| {
+                    let kept = tmpl.embeddings.len();
+                    let mod_str = tmpl.normalized_modality().to_string();
+                    let path = save_template(&env.config.paths.templates_dir, &master_key, &tmpl)
+                        .map_err(|e| format!("store_error: {e}"))?;
+                    Ok((kept, path, diag.best_pad_score, diag.pad_threshold, mod_str))
+                });
+                enroll_outcome = tmpl_res;
+                break;
+            }
+
+            match enroll_outcome {
+                Ok((kept, path, best_pad_score, pad_threshold, modality)) => {
+                    ok_json(serde_json::json!({
+                        "user": payload.user,
+                        "captures": kept,
+                        "modality": modality,
+                        "path": path.display().to_string(),
+                        "best_pad_score": best_pad_score,
+                        "pad_threshold": pad_threshold,
+                    }))
+                }
+                Err(e) => error_json(&e),
             }
         }
         "reload" => {
@@ -1597,6 +2024,9 @@ async fn handle_ctl_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 Ok(Ok(new_env)) => {
                     let mut guard = state.runtime.write().expect("runtime rwlock poisoned");
                     *guard = Arc::new(new_env);
+                    drop(guard);
+                    state.set_ir_emitter_off(false);
+                    state.teardown_prewarm();
                     info!("reloaded configuration and inference engine");
                     ok_json(serde_json::json!({ "reloaded": true }))
                 }

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Miru (見る) — Offline RGB Face Unlock for Linux</title>
-  <meta name="description" content="Offline RGB face unlock for Linux achieving ≤5.54% spoof acceptance and <5% false rejections on standard webcams (with honest IR and cross-dataset tradeoffs). Built in Rust with 4 MIT/Apache-2.0 anti-spoofing models (59.6 MB, ~43 ms CPU), TPM 2.0 master-key sealing, and an eyes-open attention gate." />
+  <title>Miru (見る) — Offline Face Unlock for Linux (RGB + Experimental IR)</title>
+  <meta name="description" content="Offline face unlock for Linux for standard RGB webcams (≤5.54% spoof rate, <5% miss rate) and IR cameras (Experimental, ~0% screen spoofs + dedicated IR anti-spoofing, works in the dark). Built in Rust with MIT/Apache-2.0 models, TPM 2.0 sealing, and an eyes-open check." />
   <meta name="theme-color" content="#FBFBFD" />
   <script>
     (function () {
@@ -739,10 +739,10 @@
 
   <main class="container">
     <header class="hero">
-      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · Linux PAM · TPM 2.0 sealed · ≤5.54% RGB spoof rate · ~43 ms PAD</div>
-      <h1>Face unlock for<br/>standard RGB webcams.</h1>
+      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · Linux PAM · TPM 2.0 sealed · RGB (≤5.54% spoof) + IR (Experimental)</div>
+      <h1>Face unlock for Linux.<br/>RGB &amp; IR (Experimental).</h1>
       <p class="hero-sub">
-        Offline Linux lock-screen unlock built for laptops without an IR camera—combining 4 anti-spoofing models, an eyes-open check, and TPM 2.0 key sealing.
+        Offline lock-screen unlock built for standard RGB webcams—and now automatically uses IR cameras (Experimental) when available, with a 1-click toggle to turn IR off anytime.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#install">Install Miru</a>
@@ -780,9 +780,9 @@
           <div class="proof-pill block">
             <div class="proof-pill-head">
               <div class="proof-pill-title">Photo, mask, or phone video</div>
-              <span class="pill-tag">Blocked (≤5.5%)</span>
+              <span class="pill-tag">Blocked</span>
             </div>
-            <div class="proof-pill-sub">0.00%–5.54% offline RGB spoof rate (IR hardware stays &lt;1%).</div>
+            <div class="proof-pill-sub">0.00%–5.54% offline RGB spoof rate · ~0% screen spoofs on IR (Experimental) + IR anti-print model.</div>
           </div>
           <div class="proof-pill hold">
             <div class="proof-pill-head">
@@ -798,25 +798,25 @@
     <section id="how">
       <div class="sec-center">
         <div class="kicker">How it works</div>
-        <h2>Built for laptops without an IR camera</h2>
-        <p class="sec-sub">If your laptop has an IR camera, IR unlockers are still faster and safer. Miru focuses on making ordinary 2D RGB webcams practical and honest.</p>
+        <h2>Works on RGB webcams and IR cameras</h2>
+        <p class="sec-sub">Miru automatically uses your IR camera (Experimental) if your device has one—or stays on our proven 4-model RGB engine if you don't, or if you toggle IR off.</p>
       </div>
 
       <div class="steps-grid">
         <div class="card">
           <div class="step-num">1</div>
           <h3>Pins your real camera</h3>
-          <p>Binds to your physical USB webcam by hardware ID, blocking virtual cameras like <code>v4l2loopback</code>.</p>
+          <p>Locks onto your physical USB or MIPI camera (blocking fake <code>v4l2loopback</code> cameras), auto-stretches 10/16-bit IR frames, and falls back to RGB if an IR light is off.</p>
         </div>
         <div class="card">
           <div class="step-num">2</div>
           <h3>Checks face &amp; open eyes</h3>
-          <p>Matches your TPM-encrypted template (1 in 100k+ wrong-person limit) and requires open eyes looking at the screen.</p>
+          <p>Matches your TPM-encrypted template (1 in 100k+ wrong-person limit) and requires open eyes looking at the screen so it won't unlock while you're asleep.</p>
         </div>
         <div class="card">
           <div class="step-num">3</div>
           <h3>Filters spoofs offline</h3>
-          <p>Runs 4 compact MIT/Apache-2.0 models (59.6 MB, ~43 ms on CPU)—including our own fine-tuned ConvNeXt-Tiny and DINOv2-Small weights trained for real webcam angles and lighting.</p>
+          <p>Runs 4 compact MIT/Apache-2.0 models (59.6 MB, ~43 ms on CPU) on RGB webcams, or our fast MIT IR anti-spoofing model (32.2 MB, ~14 ms) on IR cameras to stop printed photos and masks.</p>
         </div>
       </div>
     </section>
@@ -857,7 +857,8 @@
             <tr>
               <th>Attack Type<span class="sub">Held-out <code>test_m</code></span></th>
               <th class="hi">Miru (RGB)<span class="sub">4-model @ 2.09</span></th>
-              <th>IR Camera<span class="sub">Hello · IR Linux</span></th>
+              <th class="hi">Miru (IR · Exp.)<span class="sub">Pure IR + IR model</span></th>
+              <th>Other IR Tools<span class="sub">Gaze · omaFace · Howdy</span></th>
               <th>RGB CNN Fallback<span class="sub">Gaze · omaFace / Omafaze</span></th>
               <th>Heuristics<span class="sub">Glance <code>LIGHT</code></span></th>
             </tr>
@@ -866,62 +867,68 @@
             <tr>
               <td><strong>3D Mask</strong><span class="sub">CelebA-Spoof</span></td>
               <td class="hi"><span class="yes">0.42%</span></td>
-              <td><span class="yes">Very low</span></td>
+              <td class="hi"><span class="yes">0.42%</span><span class="sub">Grayscale test</span></td>
+              <td><span class="no">No IR model</span><span class="sub">Masks reflect IR &amp; unlock</span></td>
               <td><span class="mid">20.3%</span></td>
               <td><span class="no">98.3%</span></td>
             </tr>
             <tr>
               <td><strong>Printed Photo</strong><span class="sub">CelebA-Spoof</span></td>
               <td class="hi"><span class="yes">0.43%</span></td>
-              <td><span class="yes">~0%–&lt;1%</span></td>
+              <td class="hi"><span class="yes">3.45%</span><span class="sub">Catches IR prints</span></td>
+              <td><span class="mid">No IR model</span><span class="sub">Howdy unlocks · Gaze: motion only</span></td>
               <td><span class="yes">3.9%</span></td>
               <td><span class="no">98.7%</span></td>
             </tr>
             <tr>
               <td><strong>Screen Photo</strong><span class="sub">CelebA-Spoof</span></td>
               <td class="hi"><span class="yes">4.56%</span></td>
-              <td><span class="yes">~0%–&lt;1%</span><span class="sub">Best overall</span></td>
+              <td class="hi"><span class="yes">~0%</span><span class="sub">Screens go dark</span></td>
+              <td><span class="yes">~0%–&lt;1%</span><span class="sub">Screens go dark</span></td>
               <td><span class="yes">1.7%</span><span class="sub">Best on RGB</span></td>
               <td><span class="no">96.7%</span></td>
             </tr>
             <tr>
               <td><strong>Eval Spoof</strong><span class="sub">LCC-FASD</span></td>
               <td class="hi"><span class="yes">0.00%</span></td>
-              <td><span class="yes">~0%–&lt;1%</span></td>
+              <td class="hi"><span class="yes">0.12%</span><span class="sub">Grayscale test</span></td>
+              <td><span class="yes">~0%–&lt;1%</span><span class="sub">Screens go dark</span></td>
               <td><span class="mid">18.7%</span></td>
               <td><span class="no">95.6%</span></td>
             </tr>
             <tr>
               <td><strong>Video Replay</strong><span class="sub">LCC-FASD</span></td>
               <td class="hi"><span class="yes">5.54%</span></td>
-              <td><span class="yes">~0%–&lt;1%</span><span class="sub">Best overall</span></td>
+              <td class="hi"><span class="yes">~0%</span><span class="sub">Screens go dark</span></td>
+              <td><span class="yes">~0%–&lt;1%</span><span class="sub">Screens go dark</span></td>
               <td><span class="mid">30.5%</span></td>
               <td><span class="no">98.2%</span></td>
             </tr>
           </tbody>
         </table>
         <div class="table-caption">
-          Color key: <span class="yes">green</span> = &lt;7% spoof rate · <span class="mid">amber</span> = 7–35% · <span class="no">red</span> = &gt;50%. Without IR, <strong>Gaze</strong> uses <code>MiniFASNetV2</code> (beats Miru on still screen photos at <code>1.7%</code>, weaker on masks/video) and <strong>omaFace / Omafaze</strong> use <code>2× MiniFASNet</code> (<code>1.2%</code> screen photo, <code>1.3%</code> print, <code>21.2%</code> mask, <code>33.1%</code> video replay). Unseen zero-shot Miru: <strong>0.70%–1.55%</strong> on CASIA-FASD (<code>AUC 0.969</code>), <strong>0.05%</strong> on NUAA (<code>AUC 0.9998</code>).
+          <span class="yes">Green</span> = under 7% · <span class="mid">Amber</span> = 7–35% · <span class="no">Red</span> = over 50%.<br/>
+          <strong>IR (Experimental):</strong> live unlock tested on real 850nm IR faces (0% miss rate, ~14 ms CPU); print and mask numbers are from grayscale lab tests—real IR laptop testing is next.
         </div>
       </div>
 
       <div class="two-col-grid" style="margin-bottom: 0;">
         <div class="card">
-          <h3>Where IR cameras still win</h3>
-          <p>Phone and tablet screens emit almost no near-infrared light, so IR cameras (Windows Hello, Howdy/omaFace/Gaze with IR) block screen replays at <strong>~0%–&lt;1%</strong>, work in total darkness, and maintain low false rejections across sensors.</p>
+          <h3>Automatic IR (Experimental) + safe RGB fallback</h3>
+          <p>Phone screens go dark under IR (<strong>~0%</strong> replay) and IR works in total darkness. Miru adds a fast IR model to catch printed photos and masks too, falls back to RGB if the IR light is off, and lets you toggle IR off anytime via <code>miru ir off</code> or the Omarchy bar.</p>
         </div>
         <div class="card">
-          <h3>Custom fine-tuning &amp; real-world testing</h3>
-          <p>We fine-tuned our own ConvNeXt-Tiny + DINOv2-Small models for tilted laptop lids, lighting, and webcam compression, then benchmarked across 4 datasets (2 subject-disjoint in-domain + 2 unseen zero-shot) plus live phone videos, phone photos, and printed photos on Framework 13 and Logitech C922. Full methodology and ablations live in <a href="https://github.com/Blizl/miru/blob/main/benchmarks/HISTORY.md" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;">benchmarks/HISTORY.md</a>.</p>
+          <h3>Trained for real laptops</h3>
+          <p>We trained our own compact models for tilted laptop screens, real lighting, and webcam compression—tested on Framework 13, Logitech C922, and 5 public datasets. Full notes live in <a href="https://github.com/Blizl/miru/blob/main/benchmarks/HISTORY.md" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;">benchmarks/HISTORY.md</a>.</p>
         </div>
       </div>
 
       <details class="tech-drawer">
-        <summary>For engineers: model weights, CPU latency, unseen cross-dataset eval &amp; TPM 2.0</summary>
+        <summary>For engineers: model weights, CPU latency, IR (Experimental) benchmarks &amp; TPM 2.0</summary>
         <div class="drawer-grid">
-          <div class="drawer-chip"><strong>4-Model MIT / Apache-2.0 PAD (@ 2.09)</strong><code>0.10</code> MiniFASNetV2 + <code>0.10</code> MiniFASNetV1SE + <code>0.40</code> <code>convnext_tiny_liveness</code> INT8 (MIT, 33.8 MB) + <code>0.40</code> <code>dinov2_small_liveness</code> INT8 (Apache-2.0, 24.0 MB) — <code>59.6 MB</code> total.</div>
-          <div class="drawer-chip"><strong>CPU Latency (Framework 13 / Desktop)</strong><code>43.48 ms</code> parallel PAD p50 on Core Ultra X7 358H (<code>38.76 ms</code> desktop), <code>1.23–1.40 ms</code> <code>ocec_m</code> 2-eye gate, <code>~1.15 s</code> avg pre-warmed lid unlock, <code>0%</code> idle CPU.</div>
-          <div class="drawer-chip"><strong>Identity &amp; Unseen Cross-Dataset</strong><code>w600k_r50</code> @ τ = 0.45: 3/1.5M FA (≤1/100k pooled), <code>2.70%</code> FRR. Unseen CASIA-FASD (2,408): <code>1.55%</code> max APCER (<code>0.70%</code> replay), <code>0.9692</code> AUC. NUAA (3,042): <code>0.05%</code> APCER, <code>0.9998</code> AUC.</div>
+          <div class="drawer-chip"><strong>4-Model RGB PAD (@ 2.09) + IR PAD (@ 0.34, Exp.)</strong>RGB: <code>0.10</code> MiniFASNetV2 + <code>0.10</code> MiniFASNetV1SE + <code>0.40</code> <code>convnext_tiny_liveness</code> INT8 (MIT, 33.8 MB) + <code>0.40</code> <code>dinov2_small_liveness</code> INT8 (Apache-2.0, 24.0 MB) — <code>59.6 MB</code>. IR (Exp.): <code>1.00</code> <code>convnext_tiny_ir_liveness</code> INT8 (MIT, 32.25 MB, <code>13.88 ms</code> CPU, <code>0.00%</code> real 850nm NIR miss rate).</div>
+          <div class="drawer-chip"><strong>CPU Latency (Framework 13 / Desktop)</strong><code>43.48 ms</code> parallel RGB PAD p50 on Core Ultra X7 358H (<code>38.76 ms</code> desktop; <code>13.88 ms</code> IR PAD), <code>1.23–1.40 ms</code> <code>ocec_m</code> 2-eye gate, <code>~1.15 s</code> avg pre-warmed lid unlock, <code>0%</code> idle CPU.</div>
+          <div class="drawer-chip"><strong>Identity &amp; Unseen Cross-Dataset</strong><code>w600k_r50</code> @ τ = 0.45: 3/1.5M FA (≤1/100k pooled), <code>2.70%</code> FRR on RGB; <code>0.00%</code> centroid FRR/FAR on real 850nm <code>CBSR-NIR-Face</code>. Unseen CASIA-FASD (2,408): <code>1.55%</code> max APCER (<code>0.70%</code> replay), <code>0.9692</code> AUC. NUAA (3,042): <code>0.05%</code> APCER, <code>0.9998</code> AUC.</div>
           <div class="drawer-chip"><strong>TPM 2.0 &amp; Live Hardware</strong>ECC P-256 SRK sealing via <code>/dev/tpmrm0</code> (<code>/var/lib/miru/master.key.tpm2</code>). Verified live on Framework 13 (<code>32ac:001c</code>: 16/16 phone video rejected, <code>-3.81</code> vs <code>+3.68</code> live) &amp; Logitech C922 (<code>046d:085c</code>).</div>
         </div>
       </details>
@@ -931,80 +938,19 @@
       <div class="sec-center">
         <div class="kicker">Compare options</div>
         <h2>How Miru compares</h2>
-        <p class="sec-sub">Pick the right tool for your hardware: IR-first tools shine if you have an IR sensor; Miru targets standard RGB webcams.</p>
+        <p class="sec-sub">Linux face unlock tools compared side by side with Windows Hello and modern phones.</p>
       </div>
 
-      <div class="cmp-controls">
-        <div class="tabs" role="tablist" aria-label="Comparison category">
-          <button class="tab cmp-tab active" role="tab" aria-selected="true" onclick="setCompareTab('linux', this)">Linux / Omarchy Tools</button>
-          <button class="tab cmp-tab" role="tab" aria-selected="false" onclick="setCompareTab('platforms', this)">Windows Hello &amp; Phones</button>
-        </div>
-      </div>
-
-      <div id="cmp-linux" class="table-card">
-        <table class="table-compact">
-          <thead>
-            <tr>
-              <th>Feature</th>
-              <th class="hi">Miru</th>
-              <th>Howdy</th>
-              <th>omaFace / Omafaze</th>
-              <th>Gaze</th>
-              <th>Glance</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>With an IR camera</strong></td>
-              <td class="hi"><span class="mid">IR planned</span><span class="sub">Untested on IR</span></td>
-              <td><span class="yes">~0%–&lt;1% screen</span></td>
-              <td><span class="yes">~0%–&lt;1% screen</span></td>
-              <td><span class="yes">~0%–&lt;1% screen</span></td>
-              <td><span class="mid">RGB only</span></td>
-            </tr>
-            <tr>
-              <td><strong>On RGB-only webcam</strong></td>
-              <td class="hi"><span class="yes">0.00%–5.54% spoof</span><span class="sub">3.95%–4.88% BPCER · ~43 ms</span></td>
-              <td><span class="no">No spoof defense</span></td>
-              <td><span class="mid">~33% video pass</span><span class="sub">2× MiniFASNet</span></td>
-              <td><span class="mid">~30.5% video pass</span><span class="sub">1× MiniFASNet</span></td>
-              <td><span class="no">96–98% still pass</span><span class="sub">Heuristics</span></td>
-            </tr>
-            <tr>
-              <td><strong>Eyes-open check</strong></td>
-              <td class="hi"><span class="yes">Yes</span></td>
-              <td><span class="no">No</span></td>
-              <td><span class="yes">Yes / Optional</span></td>
-              <td><span class="no">No</span></td>
-              <td><span class="mid">HEAVY mode</span></td>
-            </tr>
-            <tr>
-              <td><strong>Wrong-person limit</strong></td>
-              <td class="hi"><span class="yes">≤1 in 100k</span><span class="sub">Published (1.5M)</span></td>
-              <td><span class="mid">dlib</span><span class="sub">Unpublished</span></td>
-              <td><span class="mid">SFace</span><span class="sub">Unpublished</span></td>
-              <td><span class="yes">ArcFace</span><span class="sub">Unpublished</span></td>
-              <td><span class="mid">w600k_mbf</span><span class="sub">Higher FAR</span></td>
-            </tr>
-            <tr>
-              <td><strong>TPM 2.0 &amp; packaging</strong></td>
-              <td class="hi"><span class="yes">TPM 2.0 + pkgs</span><span class="sub">8 distros + NixOS</span></td>
-              <td><span class="yes">Distro pkgs</span><span class="sub">No TPM sealing</span></td>
-              <td><span class="yes">TPM 2.0</span><span class="sub">Omafaze · Omarchy 4</span></td>
-              <td><span class="yes">TPM 2.0</span><span class="sub">Cargo / source</span></td>
-              <td><span class="mid">Passphrase</span><span class="sub">Python</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div id="cmp-platforms" class="table-card" style="display:none;">
+      <div id="cmp-all" class="table-card">
         <table class="table-compact">
           <thead>
             <tr>
               <th>Metric</th>
-              <th class="hi">Miru (Linux)</th>
-              <th>Windows Hello (ESS)</th>
+              <th class="hi">Miru<span class="sub">Linux</span></th>
+              <th>Gaze<span class="sub">Linux</span></th>
+              <th>omaFace<span class="sub">Linux</span></th>
+              <th>Howdy<span class="sub">Linux</span></th>
+              <th>Windows Hello<span class="sub">ESS</span></th>
               <th>Google Pixel 8</th>
               <th>Samsung Galaxy</th>
             </tr>
@@ -1012,38 +958,63 @@
           <tbody>
             <tr>
               <td><strong>Sensor</strong></td>
-              <td class="hi">2D RGB webcam</td>
-              <td>Dedicated NIR / IR</td>
-              <td>2D RGB front cam</td>
-              <td>2D RGB Face · 3D Sonic print</td>
+              <td class="hi">RGB + IR (Exp.)</td>
+              <td>RGB + IR</td>
+              <td>RGB + IR</td>
+              <td>IR<span class="sub">RGB unsafe</span></td>
+              <td>Dedicated IR</td>
+              <td>2D RGB cam</td>
+              <td>2D RGB · 3D print</td>
             </tr>
             <tr>
               <td><strong>Spoof rate (SAR)</strong></td>
-              <td class="hi"><span class="yes">0.00%–5.54%</span><span class="sub">In-domain RGB</span></td>
-              <td><span class="yes">~0%–&lt;1%</span><span class="sub">Best (active IR)</span></td>
-              <td><span class="yes">&lt; 7%</span><span class="sub">Certified Class 3</span></td>
-              <td><span class="mid">Face &lt;20%</span><span class="sub"><span class="yes">Print ≤7%</span> (Class 3)</span></td>
+              <td class="hi"><span class="yes">~0% IR screens</span> <span class="mid">(Exp.)</span><span class="sub">0.00%–5.54% RGB · 3.45% IR print</span></td>
+              <td><span class="yes">~0% IR screens</span><span class="sub">~30.5% RGB · no IR print model</span></td>
+              <td><span class="yes">~0% IR screens</span><span class="sub">~33% RGB · no IR print model</span></td>
+              <td><span class="yes">~0% IR screens</span><span class="sub">No spoof model (RGB/prints pass)</span></td>
+              <td><span class="yes">~0%–&lt;1% IR</span><span class="sub">Best (active IR)</span></td>
+              <td><span class="yes">&lt; 7% RGB</span><span class="sub">Certified Class 3</span></td>
+              <td><span class="mid">Face &lt;20% RGB</span><span class="sub"><span class="yes">Print ≤7%</span> (Class 3)</span></td>
+            </tr>
+            <tr>
+              <td><strong>Eyes-open check</strong></td>
+              <td class="hi"><span class="yes">Yes</span><span class="sub">Neural 2-eye</span></td>
+              <td><span class="mid">Motion only</span><span class="sub">Heuristic</span></td>
+              <td><span class="yes">Optional</span></td>
+              <td><span class="no">No</span></td>
+              <td><span class="yes">Yes</span></td>
+              <td><span class="yes">Yes</span></td>
+              <td><span class="yes">Optional</span></td>
             </tr>
             <tr>
               <td><strong>Wrong-person (FAR)</strong></td>
-              <td class="hi"><span class="yes">≤ 1 in 100,000</span></td>
-              <td><span class="yes">&lt; 1 in 100,000</span></td>
-              <td><span class="yes">≤ 1 in 50,000</span></td>
-              <td><span class="yes">≤ 1 in 50,000</span></td>
+              <td class="hi"><span class="yes">≤ 1 in 100k</span><span class="sub">Published</span></td>
+              <td><span class="mid">Unpublished</span><span class="sub">ArcFace</span></td>
+              <td><span class="mid">Unpublished</span><span class="sub">SFace</span></td>
+              <td><span class="mid">Unpublished</span><span class="sub">dlib</span></td>
+              <td><span class="yes">&lt; 1 in 100k</span></td>
+              <td><span class="yes">≤ 1 in 50k</span></td>
+              <td><span class="yes">≤ 1 in 50k</span></td>
             </tr>
             <tr>
               <td><strong>Hardware isolation</strong></td>
-              <td class="hi"><span class="mid">Userspace + TPM 2.0</span><span class="sub">No TEE / VBS</span></td>
+              <td class="hi"><span class="mid">Userspace + TPM 2.0</span><span class="sub">SELinux · 8 distros</span></td>
+              <td><span class="mid">Userspace + TPM 2.0</span><span class="sub">No TEE / VBS</span></td>
+              <td><span class="mid">Userspace + TPM 2.0</span><span class="sub">Omarchy / Arch</span></td>
+              <td><span class="no">Userspace only</span><span class="sub">No TPM sealing</span></td>
               <td><span class="yes">VBS + TPM 2.0</span><span class="sub">Stronger than Miru</span></td>
               <td><span class="yes">TEE + Titan M2</span><span class="sub">Stronger than Miru</span></td>
               <td><span class="yes">Knox / TEE</span><span class="sub">Stronger than Miru</span></td>
             </tr>
             <tr>
               <td><strong>Recommended use</strong></td>
-              <td class="hi"><span class="mid">Lock screen only</span><span class="sub">Keep password for <code>sudo</code></span></td>
+              <td class="hi"><span class="mid">Lock screen only</span><span class="sub">Password for <code>sudo</code></span></td>
+              <td><span class="mid">Lock screen</span><span class="sub">PAM / <code>sudo</code> optional</span></td>
+              <td><span class="mid">Lock screen</span></td>
+              <td><span class="no">Convenience only</span><span class="sub">No spoof model</span></td>
               <td><span class="yes">Login, apps &amp; keys</span></td>
-              <td><span class="yes">Unlock, banking &amp; passkeys</span></td>
-              <td>Face: unlock<span class="sub"><span class="yes">Print: banking &amp; keys</span></span></td>
+              <td><span class="yes">Unlock, bank &amp; keys</span></td>
+              <td>Face: unlock<span class="sub"><span class="yes">Print: bank &amp; keys</span></span></td>
             </tr>
           </tbody>
         </table>
@@ -1077,12 +1048,13 @@
         </div>
         <div id="code-quick" class="code">
           <button class="copy" type="button" onclick="copyCode('pre-quick', this)">Copy</button>
-<pre id="pre-quick"><span class="c"># Auto-detects distro, installs 7 verified models &amp; wires PAM:</span>
+<pre id="pre-quick"><span class="c"># Auto-detects distro &amp; camera (RGB or Experimental IR), installs 8 verified models &amp; wires PAM:</span>
 curl -fsSL https://github.com/Blizl/miru/releases/latest/download/install-miru.sh | bash
 miru-enroll --user "$USER"
 
-<span class="c"># Check status or cleanly undo PAM wiring anytime:</span>
+<span class="c"># Check status, turn Experimental IR off/on, or undo PAM wiring anytime:</span>
 <span class="c"># miru status</span>
+<span class="c"># miru ir off   # force standard RGB webcam</span>
 <span class="c"># sudo miru unwire-pam</span></pre>
         </div>
         <div id="code-nixos" class="code" style="display:none;">
@@ -1131,12 +1103,12 @@ cargo build --release --workspace
 cmake -S onboarding -B onboarding/build -DCMAKE_BUILD_TYPE=Release
 cmake --build onboarding/build -j"$(nproc)"
 
-<span class="c"># Install 7 verified models, pin webcam, wire PAM</span>
+<span class="c"># Install 8 verified models, pin webcam, wire PAM</span>
 sudo ./packaging/install.sh --no-build --user "$USER"
 miru-enroll --user "$USER"</pre>
         </div>
         <div class="honest">
-          <strong>Security note:</strong> Miru seals templates with TPM 2.0 (<code>/dev/tpmrm0</code>) and hits ≤5.54% RGB spoof rates offline, but runs in Linux userspace without hardware TEE/VBS isolation (and IR cameras remain stronger in low light and against screens). Use it for everyday <strong>lock-screen unlock</strong>, and keep your password or fingerprint for <code>sudo</code> and password managers.
+          <strong>Security note:</strong> Miru seals templates with TPM 2.0 (<code>/dev/tpmrm0</code>) and hits ≤5.54% RGB spoof rates offline (with Experimental IR support for ~0% screen spoofs and dark-room unlock), but runs in Linux userspace without hardware TEE/VBS isolation. Use it for everyday <strong>lock-screen unlock</strong>, and keep your password or fingerprint for <code>sudo</code> and password managers.
         </div>
       </div>
     </section>

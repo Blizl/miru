@@ -167,7 +167,8 @@ python3 - "$ST_PKG" <<'PY'
 import json, sys
 st = json.loads(sys.argv[1])
 assert st["attention_model_loaded"] is True, st
-assert st["pad_models"] == 4, st
+assert st["pad_models"] >= 4, st
+assert st["ir_experimental"] is True, st
 PY
 
 set +e
@@ -204,6 +205,10 @@ for line in src.splitlines():
         out.append("no_face_timeout_ms = 800"); continue
     if sec == "pad" and s.startswith("threshold ="):
         out.append("threshold = -3.000000"); continue
+    if sec == "pad" and s.startswith("ir_threshold ="):
+        out.append("ir_threshold = -3.000000"); continue
+    if sec == "camera" and s.startswith("modality ="):
+        out.append('modality = "auto"'); continue
     if sec == "flash" and s.startswith("mode ="):
         out.append('mode = "off"'); continue
     out.append(line)
@@ -250,6 +255,45 @@ NF_OUT="$("$HARNESS" --confdir /tmp/pam.d --service miru-test --user mirutest --
 set -e
 grep -q "PAM_RC_WAS_IGNORE" <<<"$NF_OUT" || fail "Expected PAM_IGNORE for no_face: $NF_OUT"
 
+# 2b. Experimental IR path E2E on NixOS
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_bonafide /var/lib/miru/e2e_fixtures/active_seq
+ST_IR_PRE="$(USER=mirutest "$MIRU" status --json)"
+python3 - "$ST_IR_PRE" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["configured_modality"] == "auto" and st["camera_modality"] == "ir", st
+assert st["ir_available"] is True and st["ir_enabled"] is True and st["ir_experimental"] is True, st
+assert st["pad_models"] == 5 and st["template_modality"] == "rgb", st
+PY
+"$MIRU" enroll --user mirutest --captures 5 >/dev/null
+IR_BF_OUT="$("$HARNESS" --confdir /tmp/pam.d --service gdm-password --user mirutest --tty /dev/tty1 --fail-on-prompt --no-acct --no-setcred 2>&1)"
+grep -q "PAM_AUTHENTICATE_RC=0 (PAM_SUCCESS" <<<"$IR_BF_OUT" || fail "Expected PAM_SUCCESS for IR bonafide: $IR_BF_OUT"
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_spoof /var/lib/miru/e2e_fixtures/active_seq
+set +e
+"$HARNESS" --confdir /tmp/pam.d --service gdm-password --user mirutest --tty /dev/tty1 --fail-on-prompt --no-acct --no-setcred >/dev/null 2>&1
+IR_SPF_RC=$?
+set -e
+[[ "$IR_SPF_RC" -eq 7 ]] || fail "Expected PAM_AUTH_ERR (7) for IR spoof, got $IR_SPF_RC"
+"$MIRU" ir off --user mirutest
+ST_IR_OFF="$(USER=mirutest "$MIRU" status --json)"
+python3 - "$ST_IR_OFF" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["ir_enabled"] is False and st["camera_modality"] == "rgb", st
+PY
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/enroll /var/lib/miru/e2e_fixtures/active_seq
+"$MIRU" enroll --user mirutest --captures 5 >/dev/null
+"$MIRU" ir on --user mirutest
+ln -sfn /var/lib/miru/e2e_fixtures/sequences/ir_emitter_off /var/lib/miru/e2e_fixtures/active_seq
+IR_FB_OUT="$("$HARNESS" --confdir /tmp/pam.d --service gdm-password --user mirutest --tty /dev/tty1 --fail-on-prompt --no-acct --no-setcred 2>&1)"
+grep -q "PAM_AUTHENTICATE_RC=0 (PAM_SUCCESS" <<<"$IR_FB_OUT" || fail "Expected PAM_SUCCESS via safe RGB fallback on ir_emitter_off: $IR_FB_OUT"
+ST_IR_FB="$(USER=mirutest "$MIRU" status --json)"
+python3 - "$ST_IR_FB" <<'PY'
+import json, sys
+st = json.loads(sys.argv[1])
+assert st["ir_emitter_off"] is True and st["camera_modality"] == "rgb", st
+PY
+
 cleanup_mirud
 
 # 3. Packaged Nix mirud fail-closed PAM_AUTHINFO_UNAVAIL check with enrolled template
@@ -286,6 +330,10 @@ res = {
         "spoof_pam_auth_err": "PASS",
         "closed_eyes_pam_ignore": "PASS",
         "no_face_pam_ignore": "PASS",
+        "ir_enroll_and_pam_success": "PASS",
+        "ir_spoof_pam_auth_err": "PASS",
+        "ir_toggle_off_on": "PASS",
+        "ir_emitter_off_rgb_fallback": "PASS",
     },
 }
 pathlib.Path(sys.argv[1]).write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")

@@ -417,14 +417,27 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
 
     sel = json.loads(sel_path.read_text(encoding="utf-8"))
     assert abs(float(sel["pad"]["threshold"]) - 2.09) < 1e-4, sel["pad"]
+    assert abs(float(sel["pad"]["ir_threshold"]) - 0.33779) < 1e-4, sel["pad"]
     assert sel["pad"].get("score_space") == "logit", sel["pad"]
-    pad_weights = {m["name"]: round(float(m["weight"]), 4) for m in sel["pad"]["models"]}
-    assert pad_weights == {
+    rgb_pad_weights = {
+        m["name"]: round(float(m["weight"]), 4)
+        for m in sel["pad"]["models"]
+        if m.get("modality", "rgb") == "rgb"
+    }
+    assert rgb_pad_weights == {
         "2.7_80x80_MiniFASNetV2": 0.10,
         "4_0_0_80x80_MiniFASNetV1SE": 0.10,
         "convnext_tiny_liveness": 0.40,
         "dinov2_small_liveness": 0.40,
-    }, pad_weights
+    }, rgb_pad_weights
+    ir_pad_weights = {
+        m["name"]: round(float(m["weight"]), 4)
+        for m in sel["pad"]["models"]
+        if m.get("modality") == "ir"
+    }
+    assert ir_pad_weights == {
+        "convnext_tiny_ir_liveness": 1.0,
+    }, ir_pad_weights
     assert all(m.get("license") in ("Apache-2.0", "MIT") for m in sel["pad"]["models"]), sel["pad"]["models"]
     assert sel["attention"]["model"] == "ocec_m", sel["attention"]
 

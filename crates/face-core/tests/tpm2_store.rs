@@ -247,6 +247,7 @@ fn migration_verifies_unseal_before_deleting_plaintext_and_preserves_on_failure(
         created_at_unix: 1_700_000_000,
         centroid: vec![0.1f32; 512],
         embeddings: vec![vec![0.1f32; 512]],
+        modality: "rgb".to_string(),
     };
     save_template(&templates_dir, &orig_key, &payload).unwrap();
 

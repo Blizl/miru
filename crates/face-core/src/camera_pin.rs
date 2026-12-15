@@ -12,6 +12,13 @@ pub const V4L2_CAP_VIDEO_CAPTURE_MPLANE: u32 = 0x0000_1000;
 pub const V4L2_CAP_META_CAPTURE: u32 = 0x0080_0000;
 pub const V4L2_CAP_STREAMING: u32 = 0x0400_0000;
 const VIDIOC_QUERYCAP: libc::c_ulong = 0x8068_5600;
+const VIDIOC_ENUM_FMT: libc::c_ulong = 0xc040_5602;
+const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
+const V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE: u32 = 9;
+const PIX_FMT_GREY: u32 = u32::from_le_bytes(*b"GREY");
+const PIX_FMT_Y16: u32 = u32::from_le_bytes(*b"Y16 ");
+const PIX_FMT_Y10: u32 = u32::from_le_bytes(*b"Y10 ");
+const PIX_FMT_Y12: u32 = u32::from_le_bytes(*b"Y12 ");
 
 pub const PHYSICAL_CAMERA_DRIVERS: &[&str] = &[
     "qcom-camss",
@@ -44,6 +51,20 @@ struct V4l2Capability {
 }
 
 const _: () = assert!(std::mem::size_of::<V4l2Capability>() == 104);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct V4l2FmtDesc {
+    index: u32,
+    type_: u32,
+    flags: u32,
+    description: [u8; 32],
+    pixelformat: u32,
+    mbus_code: u32,
+    reserved: [u32; 3],
+}
+
+const _: () = assert!(std::mem::size_of::<V4l2FmtDesc>() == 64);
 
 #[derive(Debug, Error)]
 pub enum PinError {
@@ -208,6 +229,9 @@ pub fn is_ir_or_depth_sensor_name(s: &str) -> bool {
         "depth",
         "ov7251",
         "ov9282",
+        "hm1091",
+        "hm1092",
+        "monochrome",
     ] {
         if lower.contains(pat) {
             return true;
@@ -215,15 +239,168 @@ pub fn is_ir_or_depth_sensor_name(s: &str) -> bool {
     }
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|tok| matches!(tok, "ir" | "grey" | "y8" | "y10" | "y12" | "y16" | "z16"))
+        .any(|tok| matches!(tok, "ir" | "grey" | "y8" | "y10" | "y12" | "y16" | "z16" | "mono"))
 }
 
 pub fn is_ir_or_depth_format_name(fmt: &str) -> bool {
     let upper = fmt.trim().to_ascii_uppercase();
     matches!(
         upper.as_str(),
-        "GREY" | "Y8" | "Y10" | "Y12" | "Y16" | "Z16" | "R8" | "R16" | "GRAY8" | "GRAY16_LE"
+        "GREY"
+            | "Y8"
+            | "Y10"
+            | "Y10P"
+            | "Y12"
+            | "Y12P"
+            | "Y16"
+            | "Z16"
+            | "R8"
+            | "R10"
+            | "R12"
+            | "R16"
+            | "GRAY8"
+            | "GRAY16_LE"
+            | "GRAY16_BE"
     )
+}
+
+/// Probes a `/dev/video*` node via `VIDIOC_QUERYCAP` + `VIDIOC_ENUM_FMT` to determine whether it
+/// is capture-capable and exposes IR pixel formats (`GREY`, `Y16`, `Y10`, `Y12`).
+/// Returns `None` if the node cannot be opened or is not a video capture node (e.g. metadata node).
+pub fn probe_v4l2_device_ir_formats(dev_path: &Path) -> Option<bool> {
+    let c_path = CString::new(dev_path.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: `c_path` is NUL-terminated.
+    let raw_fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if raw_fd < 0 {
+        return None;
+    }
+    // SAFETY: `raw_fd` is newly opened and owned.
+    let owned_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    let cap = query_v4l2_capability(owned_fd.as_raw_fd(), dev_path, true).ok()?;
+
+    let mut buf_types = Vec::with_capacity(2);
+    if (cap.capabilities & V4L2_CAP_VIDEO_CAPTURE) != 0 {
+        buf_types.push(V4L2_BUF_TYPE_VIDEO_CAPTURE);
+    }
+    if (cap.capabilities & V4L2_CAP_VIDEO_CAPTURE_MPLANE) != 0 {
+        buf_types.push(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    }
+    if buf_types.is_empty() {
+        return None;
+    }
+
+    for buf_type in buf_types {
+        for idx in 0..32u32 {
+            let mut desc: V4l2FmtDesc = unsafe { std::mem::zeroed() };
+            desc.index = idx;
+            desc.type_ = buf_type;
+            // SAFETY: `desc` matches kernel `struct v4l2_fmtdesc`.
+            let rc = unsafe {
+                libc::ioctl(
+                    owned_fd.as_raw_fd(),
+                    VIDIOC_ENUM_FMT as _,
+                    &mut desc as *mut V4l2FmtDesc,
+                )
+            };
+            if rc != 0 {
+                break;
+            }
+            if matches!(
+                desc.pixelformat,
+                PIX_FMT_GREY | PIX_FMT_Y16 | PIX_FMT_Y10 | PIX_FMT_Y12
+            ) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+/// Checks whether a sysfs video node (`videoN`) represents a capture-capable IR camera.
+/// When `probe_dev_ioctl` is true (real `/sys`), probes `/dev/<dev_name>` so metadata-only
+/// companion nodes (e.g. `video3` with `V4L2_CAP_META_CAPTURE`) are excluded and unnamed
+/// GREY/Y16 IR sensors are detected.
+pub fn is_sysfs_video_node_ir(dev_name: &str, sysfs_root: &Path, probe_dev_ioctl: bool) -> bool {
+    let card = fs::read_to_string(
+        sysfs_root
+            .join("class")
+            .join("video4linux")
+            .join(dev_name)
+            .join("name"),
+    )
+    .unwrap_or_default();
+    let name_is_ir = is_ir_or_depth_sensor_name(&card) || is_ir_or_depth_sensor_name(dev_name);
+
+    if probe_dev_ioctl {
+        let dev_path = PathBuf::from("/dev").join(dev_name);
+        match probe_v4l2_device_ir_formats(&dev_path) {
+            Some(true) => true,
+            Some(false) => name_is_ir,
+            None => false,
+        }
+    } else {
+        name_is_ir
+    }
+}
+
+/// Returns true if any physical (non-virtual, allowlisted driver) V4L2 node in `sysfs_root`
+/// is an IR-capable capture device.
+pub fn has_ir_camera_in_sysfs(sysfs_root: &Path, reject_virtual: bool) -> bool {
+    let Ok(names) = scan_sysfs_video_nodes(sysfs_root) else {
+        return false;
+    };
+    let probe_dev_ioctl = sysfs_root == Path::new("/sys");
+    names.into_iter().any(|name| {
+        verify_sysfs_platform_pin(&name, None, None, reject_virtual, sysfs_root).is_ok()
+            && is_sysfs_video_node_ir(&name, sysfs_root, probe_dev_ioctl)
+    })
+}
+
+/// Finds the best physical IR V4L2 node path (`/dev/videoN`) in `sysfs_root`, preferring
+/// nodes whose USB VID:PID matches `preferred_vid`/`preferred_pid`, then same vendor, then any
+/// physical allowlisted IR node. Strictly rejects virtual/loopback devices.
+pub fn find_ir_video_device_in_sysfs(
+    sysfs_root: &Path,
+    preferred_vid: Option<&str>,
+    preferred_pid: Option<&str>,
+    reject_virtual: bool,
+) -> Option<PathBuf> {
+    let names = scan_sysfs_video_nodes(sysfs_root).ok()?;
+    let probe_dev_ioctl = sysfs_root == Path::new("/sys");
+    let pref_v = preferred_vid
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let pref_p = preferred_pid
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut candidates: Vec<(u8, String)> = Vec::new();
+    for name in names {
+        let Ok(info) = verify_sysfs_platform_pin(&name, None, None, reject_virtual, sysfs_root)
+        else {
+            continue;
+        };
+        if !is_sysfs_video_node_ir(&name, sysfs_root, probe_dev_ioctl) {
+            continue;
+        }
+        let rank = match (&pref_v, &pref_p, &info.vendor_id, &info.product_id) {
+            (Some(pv), Some(pp), Some(v), Some(p)) if v == pv && p == pp => 0u8,
+            (Some(pv), _, Some(v), _) if v == pv => 1u8,
+            _ if info.is_usb => 2u8,
+            _ => 3u8,
+        };
+        candidates.push((rank, name));
+    }
+    candidates.sort_by_key(|(rank, _)| *rank);
+    candidates
+        .into_iter()
+        .next()
+        .map(|(_, name)| PathBuf::from("/dev").join(name))
 }
 
 pub fn is_capture_capable_caps(caps: u32) -> bool {
@@ -696,6 +873,7 @@ fn scan_and_open_usb(
     config: &CameraConfig,
     sysfs_root: &Path,
 ) -> Result<(OwnedFd, PinnedDeviceInfo), PinError> {
+    let probe_dev_ioctl = sysfs_root == Path::new("/sys");
     let mut matching: Vec<(&String, bool)> = Vec::new();
     for name in names {
         if verify_sysfs_pin(
@@ -708,19 +886,11 @@ fn scan_and_open_usb(
         )
         .is_ok()
         {
-            let card = fs::read_to_string(
-                sysfs_root
-                    .join("class")
-                    .join("video4linux")
-                    .join(name)
-                    .join("name"),
-            )
-            .unwrap_or_default();
-            let is_ir = is_ir_or_depth_sensor_name(&card) || is_ir_or_depth_sensor_name(name);
+            let is_ir = is_sysfs_video_node_ir(name, sysfs_root, probe_dev_ioctl);
             matching.push((name, is_ir));
         }
     }
-    if config.modality == CameraModality::Ir {
+    if matches!(config.modality, CameraModality::Ir | CameraModality::Auto) {
         matching.sort_by_key(|(_, is_ir)| !*is_ir);
     } else {
         matching.sort_by_key(|(_, is_ir)| *is_ir);
@@ -750,6 +920,7 @@ fn scan_and_open_platform(
     config: &CameraConfig,
     sysfs_root: &Path,
 ) -> Result<(OwnedFd, PinnedDeviceInfo), PinError> {
+    let probe_dev_ioctl = sysfs_root == Path::new("/sys");
     let mut candidates: Vec<(&String, bool)> = Vec::new();
     for name in names {
         if let Ok(info) = verify_sysfs_platform_pin(
@@ -762,15 +933,11 @@ fn scan_and_open_platform(
             if info.is_usb && config.driver.as_deref() != Some("uvcvideo") {
                 continue;
             }
-            let is_ir = info
-                .card
-                .as_deref()
-                .is_some_and(is_ir_or_depth_sensor_name)
-                || is_ir_or_depth_sensor_name(name);
+            let is_ir = is_sysfs_video_node_ir(name, sysfs_root, probe_dev_ioctl);
             candidates.push((name, is_ir));
         }
     }
-    if config.modality == CameraModality::Ir {
+    if matches!(config.modality, CameraModality::Ir | CameraModality::Auto) {
         candidates.sort_by_key(|(_, is_ir)| !*is_ir);
     } else {
         candidates.sort_by_key(|(_, is_ir)| *is_ir);
