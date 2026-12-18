@@ -535,11 +535,54 @@ def apply_3d_perspective_and_bbox(
     return warped, [nx1, ny1, nx2 - nx1, ny2 - ny1]
 
 
+def apply_backlit_veiling_glare(
+    crop_bgr: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Simulate overhead/rear backlighting optical veiling glare on live webcam crops.
+
+    Models the exact physical signature measured on backlit laptop webcams
+    (lifted black floor p10 ~30-55, compressed contrast, smooth directional
+    top/corner lens bloom) without introducing moire, subpixel grids, or bezels.
+    """
+    h, w = crop_bgr.shape[:2]
+    f = crop_bgr.astype(np.float32)
+
+    # Optional slight shadow-face attenuation before lens veil hits the sensor
+    if rng.random() < 0.50:
+        g_shadow = float(rng.uniform(0.75, 0.95))
+        f = 255.0 * np.power(np.clip(f / 255.0, 0.0, 1.0), 1.0 / g_shadow)
+
+    # 1. Global veiling glare: raises black floor and compresses contrast
+    alpha = float(rng.uniform(0.10, 0.28))
+    veil_luma = float(rng.uniform(175.0, 240.0))
+    veil_tint = rng.uniform(0.95, 1.05, size=(1, 1, 3)).astype(np.float32)
+    f = (1.0 - alpha) * f + alpha * (veil_luma * veil_tint)
+
+    # 2. Smooth low-frequency overhead / rear-corner optical bloom
+    if rng.random() < 0.75:
+        yy, xx = np.meshgrid(
+            np.linspace(0.0, 1.0, h, dtype=np.float32),
+            np.linspace(0.0, 1.0, w, dtype=np.float32),
+            indexing="ij",
+        )
+        cx = float(rng.uniform(0.0, 1.0))
+        cy = float(rng.uniform(-0.15, 0.20))
+        sigma = float(rng.uniform(0.45, 0.85))
+        bloom = np.exp(-(((xx - cx) ** 2 + (yy - cy) ** 2) / (2.0 * sigma * sigma)))
+        strength = float(rng.uniform(18.0, 55.0))
+        f = f + (bloom[..., None] * strength * veil_tint)
+
+    return np.clip(f, 0.0, 255.0).astype(np.uint8)
+
+
 def augment_webcam_and_crop(
     ctx_bgr: np.ndarray,
     bbox_xywh: list[float],
     species: str,
     rng: np.random.Generator,
+    backlit_aug: bool = False,
+    backlit_prob: float = 0.25,
 ) -> np.ndarray:
     """Apply webcam realism augmentations, then exact silent_face_crop(scale=1.2, out_size=224)."""
     img = ctx_bgr
@@ -595,6 +638,10 @@ def augment_webcam_and_crop(
         f_img = f_img * gains + bias
         crop = np.clip(f_img, 0.0, 255.0).astype(np.uint8)
 
+    # 6b. Optional backlit optical veiling glare (LIVE ONLY — never applied to spoofs)
+    if backlit_aug and species == "live" and rng.random() < backlit_prob:
+        crop = apply_backlit_veiling_glare(crop, rng)
+
     # 7. Random JPEG recompression (quality 55-95, mimicking 720p/1080p MJPG webcams)
     if rng.random() < 0.65:
         q = int(rng.integers(55, 96))
@@ -620,10 +667,19 @@ def rgb_uint8_to_half_tensor(rgb: np.ndarray) -> torch.Tensor:
 
 
 class PadTrainDataset(Dataset):
-    def __init__(self, work_dir: Path, records: list[dict[str, Any]], seed: int = 42):
+    def __init__(
+        self,
+        work_dir: Path,
+        records: list[dict[str, Any]],
+        seed: int = 42,
+        backlit_aug: bool = False,
+        backlit_prob: float = 0.25,
+    ):
         self.work_dir = work_dir
         self.records = records
         self.seed = seed
+        self.backlit_aug = backlit_aug
+        self.backlit_prob = backlit_prob
 
     def __len__(self) -> int:
         return len(self.records)
@@ -635,7 +691,14 @@ class PadTrainDataset(Dataset):
         if ctx is None:
             ctx = np.zeros((384, 384, 3), dtype=np.uint8)
         rng = np.random.default_rng()
-        rgb = augment_webcam_and_crop(ctx, rec["bbox_xywh"], rec["species"], rng)
+        rgb = augment_webcam_and_crop(
+            ctx,
+            rec["bbox_xywh"],
+            rec["species"],
+            rng,
+            backlit_aug=self.backlit_aug,
+            backlit_prob=self.backlit_prob,
+        )
         tensor = rgb_uint8_to_half_tensor(rgb)
         # Class index convention matching Miru Rust daemon: 0 = live, 1 = spoof!
         target_cls = 0 if rec["label"] == 1 else 1
@@ -854,6 +917,8 @@ def train_backbone(
     lr_override: Optional[float],
     samples_per_epoch: int,
     seed: int = 42,
+    backlit_aug: bool = False,
+    backlit_prob: float = 0.25,
 ) -> Path:
     seed_everything(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -871,9 +936,19 @@ def train_backbone(
     lr = lr_override if lr_override is not None else default_lr
     model.to(device)
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
-    print(f"\n=== Training {backbone} ({n_params:.1f}M params) | lr={lr} | epochs={epochs} | device={device} ===", flush=True)
+    print(
+        f"\n=== Training {backbone} ({n_params:.1f}M params) | lr={lr} | epochs={epochs} | "
+        f"backlit_aug={backlit_aug} (p={backlit_prob:.2f}) | device={device} ===",
+        flush=True,
+    )
 
-    ds = PadTrainDataset(work_dir, train_records, seed=seed)
+    ds = PadTrainDataset(
+        work_dir,
+        train_records,
+        seed=seed,
+        backlit_aug=backlit_aug,
+        backlit_prob=backlit_prob,
+    )
     sampler = build_balanced_sampler(train_records, samples_per_epoch=samples_per_epoch)
     dl = DataLoader(ds, batch_size=batch_size, sampler=sampler, num_workers=8, pin_memory=True, persistent_workers=True, drop_last=True)
 
@@ -1132,6 +1207,17 @@ def main() -> None:
     parser.add_argument("--samples-per-epoch", type=int, default=16000)
     parser.add_argument("--onnx", type=Path, default=None)
     parser.add_argument("--max-val-apcer", type=float, default=0.060)
+    parser.add_argument(
+        "--backlit-aug",
+        action="store_true",
+        help="Apply live-only optical veiling-glare / backlit bloom augmentation during training",
+    )
+    parser.add_argument(
+        "--backlit-prob",
+        type=float,
+        default=0.25,
+        help="Probability of applying backlit veiling-glare augmentation to live crops (default: 0.25)",
+    )
     args = parser.parse_args()
 
     if args.prepare_data:
@@ -1147,6 +1233,8 @@ def main() -> None:
             batch_size=args.batch_size,
             lr_override=args.lr,
             samples_per_epoch=args.samples_per_epoch,
+            backlit_aug=args.backlit_aug,
+            backlit_prob=args.backlit_prob,
         )
     if args.export:
         export_and_quantize(args.backbone, args.work_dir)
