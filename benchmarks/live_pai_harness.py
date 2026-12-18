@@ -303,8 +303,8 @@ def extract_eye_crop_40x24(
     out_h: int = 24,
 ) -> np.ndarray:
     """Roll-invariant 40x24 bilinear eye crop normalized to RGB [0, 1] NCHW [1, 3, 24, 40]."""
-    crop_w = 0.68 * inter_ocular
-    crop_h = 0.408 * inter_ocular
+    crop_w = 0.40 * inter_ocular
+    crop_h = 0.18 * inter_ocular
 
     nx = (np.arange(out_w, dtype=np.float32) + 0.5) / float(out_w) - 0.5
     ny = (np.arange(out_h, dtype=np.float32) + 0.5) / float(out_h) - 0.5

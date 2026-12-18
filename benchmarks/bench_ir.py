@@ -6,7 +6,7 @@ Measures on strictly held-out CBSR-NIR-Face subjects (60% train / 20% val / 20% 
      - 1:1 pairwise AND 5-frame enrollment centroid (matching Miru's `centroid` strategy)
      - FRR, FAR, and Clopper-Pearson 95% FAR upper bound at tau=0.45 and sweep thresholds.
   3. OCEC-M eyes-open + 5-landmark head-pose attention gate pass rate (exact parity with
-     crates/face-core/src/attention.rs: 0.85*d x 0.51*d eye crops, 40x24 RGB [0,1], thr=0.50),
+     crates/face-core/src/attention.rs: 0.40*d x 0.18*d eye crops, 40x24 RGB [0,1], thr=0.50),
      including glasses (`-g`) vs no-glasses breakdown.
   4. Miru's current 4-model RGB PAD ensemble on real 850nm NIR live faces (proving why a
      dedicated IR PAD model is required).
@@ -205,7 +205,7 @@ def check_head_pose_exact(kps5: np.ndarray) -> dict[str, Any]:
 
 
 def extract_eye_crop_exact(frame_rgb: np.ndarray, kps5: np.ndarray, eye_idx: int) -> Optional[np.ndarray]:
-    """Exact port of crates/face-core/src/attention.rs::extract_eye_crop_nchw_rgb (0.85*d x 0.51*d)."""
+    """Exact port of crates/face-core/src/attention.rs::extract_eye_crop_nchw_rgb (0.40*d x 0.18*d)."""
     pts = np.asarray(kps5, dtype=np.float64).reshape(5, 2)
     le, re = pts[0], pts[1]
     dx = float(re[0] - le[0])
@@ -215,8 +215,8 @@ def extract_eye_crop_exact(frame_rgb: np.ndarray, kps5: np.ndarray, eye_idx: int
         return None
     ux = np.array([dx / d, dy / d], dtype=np.float64)
     uy = np.array([-ux[1], ux[0]], dtype=np.float64)
-    crop_w = 0.85 * d
-    crop_h = 0.51 * d
+    crop_w = 0.40 * d
+    crop_h = 0.18 * d
     center = pts[eye_idx]
     out_w, out_h = 40, 24
     nx = (np.arange(out_w, dtype=np.float32) + 0.5) / float(out_w) - 0.5
