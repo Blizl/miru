@@ -175,11 +175,11 @@ mkdir -p "$DEST_DIR"
 if [[ -z "$MODELS_BASE_URL" ]] && command -v git >/dev/null 2>&1; then
   origin_url="$(git -C "$REPO_ROOT" remote get-url origin 2>/dev/null || true)"
   if [[ "$origin_url" =~ github\.com[:/]([^/]+)/([^/.]+)(\.git)?$ ]]; then
-    MODELS_BASE_URL="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/releases/download/models-v2"
+    MODELS_BASE_URL="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/releases/download/models-v3-rc2"
   fi
 fi
 if [[ -z "$MODELS_BASE_URL" ]]; then
-  MODELS_BASE_URL="https://github.com/Blizl/miru/releases/download/models-v2"
+  MODELS_BASE_URL="https://github.com/Blizl/miru/releases/download/models-v3-rc2"
 fi
 
 missing=0
