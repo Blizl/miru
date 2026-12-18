@@ -687,12 +687,14 @@ def augment_webcam_and_crop(
         f_img = f_img * gains + bias
         crop = np.clip(f_img, 0.0, 255.0).astype(np.uint8)
 
-    # 6b. Optional backlit optical veiling glare (LIVE ONLY — never applied to spoofs)
-    if backlit_aug and species == "live" and rng.random() < backlit_prob:
+    # 6b. Optional backlit optical veiling glare (applied symmetrically to live & spoof
+    #     so models cannot use synthetic glare as a live-label shortcut; lens glare hits
+    #     the camera optics regardless of whether a live face or spoof is presented)
+    if backlit_aug and rng.random() < backlit_prob:
         crop = apply_backlit_veiling_glare(crop, rng)
 
-    # 6c. Optional harsh directional window side-lighting (LIVE ONLY — never applied to spoofs)
-    if sidelight_aug and species == "live" and rng.random() < sidelight_prob:
+    # 6c. Optional harsh directional window side-lighting (applied symmetrically to live & spoof)
+    if sidelight_aug and rng.random() < sidelight_prob:
         crop = apply_sidelight_split(crop, rng)
 
     # 7. Random JPEG recompression (quality 55-95, mimicking 720p/1080p MJPG webcams)
@@ -1273,24 +1275,24 @@ def main() -> None:
     parser.add_argument(
         "--backlit-aug",
         action="store_true",
-        help="Apply live-only optical veiling-glare / backlit bloom augmentation during training",
+        help="Apply symmetric optical veiling-glare / backlit bloom augmentation during training",
     )
     parser.add_argument(
         "--backlit-prob",
         type=float,
-        default=0.25,
-        help="Probability of applying backlit veiling-glare augmentation to live crops (default: 0.25)",
+        default=0.20,
+        help="Probability of applying backlit veiling-glare augmentation (default: 0.20)",
     )
     parser.add_argument(
         "--sidelight-aug",
         action="store_true",
-        help="Apply live-only directional window side-lighting (half-sun / half-shadow) augmentation",
+        help="Apply symmetric directional window side-lighting (half-sun / half-shadow) augmentation",
     )
     parser.add_argument(
         "--sidelight-prob",
         type=float,
-        default=0.25,
-        help="Probability of applying directional side-lighting augmentation to live crops (default: 0.25)",
+        default=0.20,
+        help="Probability of applying directional side-lighting augmentation (default: 0.20)",
     )
     args = parser.parse_args()
 
