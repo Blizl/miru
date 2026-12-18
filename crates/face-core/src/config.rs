@@ -655,7 +655,7 @@ pub fn default_pad_models() -> Vec<PadModelConfig> {
             path: None,
             scale: 1.2,
             weight: 0.40,
-            sha256: "d9b5653cc9b2722b44a153eb21cced5a07bf4cba8df94c498ff6ec6a8a45d0ea".to_string(),
+            sha256: "d89e51cf4c3539163bd946923c7e9621480378ffa17643a0d44449691eecaf4b".to_string(),
             input_size: Some([224, 224]),
             channel_order: Some(ChannelOrder::RGB),
             norm: Some(PadNorm::Half),
