@@ -576,6 +576,53 @@ def apply_backlit_veiling_glare(
     return np.clip(f, 0.0, 255.0).astype(np.uint8)
 
 
+def apply_sidelight_split(
+    crop_bgr: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Simulate harsh directional window side-lighting (half-sun / half-shadow) on live crops.
+
+    Models the 1.8x-3.0x left/right facial illumination split measured next to a
+    bright morning window (e.g. shadow eye luma ~60 vs sunlit eye luma ~140),
+    without adding moire, subpixel patterns, or screen bezels.
+    """
+    h, w = crop_bgr.shape[:2]
+    f = crop_bgr.astype(np.float32)
+
+    yy, xx = np.meshgrid(
+        np.linspace(-0.5, 0.5, h, dtype=np.float32),
+        np.linspace(-0.5, 0.5, w, dtype=np.float32),
+        indexing="ij",
+    )
+    angle = math.radians(float(rng.uniform(-25.0, 25.0)))
+    proj = xx * math.cos(angle) + yy * math.sin(angle)
+    if rng.random() < 0.5:
+        proj = -proj
+
+    # Smooth S-curve across the face so one half is in shadow and the other is sunlit
+    center = float(rng.uniform(-0.15, 0.15))
+    sharpness = float(rng.uniform(3.5, 7.5))
+    t = 1.0 / (1.0 + np.exp(-sharpness * (proj - center)))
+
+    g_dark = float(rng.uniform(0.45, 0.75))
+    g_bright = float(rng.uniform(1.20, 1.75))
+    gain_map = g_dark + (g_bright - g_dark) * t
+
+    # Slight warm sunlight tint on the bright side (BGR channel order)
+    warm_tint = np.array(
+        [float(rng.uniform(0.95, 1.02)), float(rng.uniform(0.98, 1.03)), float(rng.uniform(1.00, 1.06))],
+        dtype=np.float32,
+    )
+    f = f * gain_map[..., None] * (1.0 + (warm_tint - 1.0) * t[..., None])
+
+    # Optional mild sunlit highlight lift on the bright half
+    if rng.random() < 0.50:
+        lift = float(rng.uniform(10.0, 30.0))
+        f = f + ((t * t)[..., None] * lift * warm_tint)
+
+    return np.clip(f, 0.0, 255.0).astype(np.uint8)
+
+
 def augment_webcam_and_crop(
     ctx_bgr: np.ndarray,
     bbox_xywh: list[float],
@@ -583,6 +630,8 @@ def augment_webcam_and_crop(
     rng: np.random.Generator,
     backlit_aug: bool = False,
     backlit_prob: float = 0.25,
+    sidelight_aug: bool = False,
+    sidelight_prob: float = 0.25,
 ) -> np.ndarray:
     """Apply webcam realism augmentations, then exact silent_face_crop(scale=1.2, out_size=224)."""
     img = ctx_bgr
@@ -642,6 +691,10 @@ def augment_webcam_and_crop(
     if backlit_aug and species == "live" and rng.random() < backlit_prob:
         crop = apply_backlit_veiling_glare(crop, rng)
 
+    # 6c. Optional harsh directional window side-lighting (LIVE ONLY — never applied to spoofs)
+    if sidelight_aug and species == "live" and rng.random() < sidelight_prob:
+        crop = apply_sidelight_split(crop, rng)
+
     # 7. Random JPEG recompression (quality 55-95, mimicking 720p/1080p MJPG webcams)
     if rng.random() < 0.65:
         q = int(rng.integers(55, 96))
@@ -674,12 +727,16 @@ class PadTrainDataset(Dataset):
         seed: int = 42,
         backlit_aug: bool = False,
         backlit_prob: float = 0.25,
+        sidelight_aug: bool = False,
+        sidelight_prob: float = 0.25,
     ):
         self.work_dir = work_dir
         self.records = records
         self.seed = seed
         self.backlit_aug = backlit_aug
         self.backlit_prob = backlit_prob
+        self.sidelight_aug = sidelight_aug
+        self.sidelight_prob = sidelight_prob
 
     def __len__(self) -> int:
         return len(self.records)
@@ -698,6 +755,8 @@ class PadTrainDataset(Dataset):
             rng,
             backlit_aug=self.backlit_aug,
             backlit_prob=self.backlit_prob,
+            sidelight_aug=self.sidelight_aug,
+            sidelight_prob=self.sidelight_prob,
         )
         tensor = rgb_uint8_to_half_tensor(rgb)
         # Class index convention matching Miru Rust daemon: 0 = live, 1 = spoof!
@@ -919,6 +978,8 @@ def train_backbone(
     seed: int = 42,
     backlit_aug: bool = False,
     backlit_prob: float = 0.25,
+    sidelight_aug: bool = False,
+    sidelight_prob: float = 0.25,
 ) -> Path:
     seed_everything(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -938,7 +999,7 @@ def train_backbone(
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
     print(
         f"\n=== Training {backbone} ({n_params:.1f}M params) | lr={lr} | epochs={epochs} | "
-        f"backlit_aug={backlit_aug} (p={backlit_prob:.2f}) | device={device} ===",
+        f"backlit_aug={backlit_aug} (p={backlit_prob:.2f}) | sidelight_aug={sidelight_aug} (p={sidelight_prob:.2f}) | device={device} ===",
         flush=True,
     )
 
@@ -948,6 +1009,8 @@ def train_backbone(
         seed=seed,
         backlit_aug=backlit_aug,
         backlit_prob=backlit_prob,
+        sidelight_aug=sidelight_aug,
+        sidelight_prob=sidelight_prob,
     )
     sampler = build_balanced_sampler(train_records, samples_per_epoch=samples_per_epoch)
     dl = DataLoader(ds, batch_size=batch_size, sampler=sampler, num_workers=8, pin_memory=True, persistent_workers=True, drop_last=True)
@@ -1218,6 +1281,17 @@ def main() -> None:
         default=0.25,
         help="Probability of applying backlit veiling-glare augmentation to live crops (default: 0.25)",
     )
+    parser.add_argument(
+        "--sidelight-aug",
+        action="store_true",
+        help="Apply live-only directional window side-lighting (half-sun / half-shadow) augmentation",
+    )
+    parser.add_argument(
+        "--sidelight-prob",
+        type=float,
+        default=0.25,
+        help="Probability of applying directional side-lighting augmentation to live crops (default: 0.25)",
+    )
     args = parser.parse_args()
 
     if args.prepare_data:
@@ -1235,6 +1309,8 @@ def main() -> None:
             samples_per_epoch=args.samples_per_epoch,
             backlit_aug=args.backlit_aug,
             backlit_prob=args.backlit_prob,
+            sidelight_aug=args.sidelight_aug,
+            sidelight_prob=args.sidelight_prob,
         )
     if args.export:
         export_and_quantize(args.backbone, args.work_dir)
