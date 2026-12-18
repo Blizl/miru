@@ -600,12 +600,12 @@ def apply_sidelight_split(
         proj = -proj
 
     # Smooth S-curve across the face so one half is in shadow and the other is sunlit
-    center = float(rng.uniform(-0.15, 0.15))
-    sharpness = float(rng.uniform(3.5, 7.5))
+    center = float(rng.uniform(-0.12, 0.12))
+    sharpness = float(rng.uniform(5.0, 10.0))
     t = 1.0 / (1.0 + np.exp(-sharpness * (proj - center)))
 
-    g_dark = float(rng.uniform(0.45, 0.75))
-    g_bright = float(rng.uniform(1.20, 1.75))
+    g_dark = float(rng.uniform(0.40, 0.70))
+    g_bright = float(rng.uniform(1.25, 1.85))
     gain_map = g_dark + (g_bright - g_dark) * t
 
     # Slight warm sunlight tint on the bright side (BGR channel order)
