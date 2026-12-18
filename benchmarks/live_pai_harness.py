@@ -394,7 +394,10 @@ def load_pipeline_runners(sel: Optional[dict[str, Any]] = None) -> dict[str, Any
     rec_threads = int(pb_cfg.get("recognizer_intra_threads", 5))
 
     pad_cfg = sel.get("pad", {}) if isinstance(sel.get("pad"), dict) else {}
-    pad_specs = pad_cfg.get("models") or DEFAULT_PAD_MODELS
+    pad_specs = [
+        m for m in (pad_cfg.get("models") or DEFAULT_PAD_MODELS)
+        if str(m.get("modality", "rgb")).lower() != "ir"
+    ]
     pad_threads = int(pb_cfg.get("pad_intra_threads", 3))
 
     att_cfg = {**DEFAULT_ATTENTION_CFG, **(sel.get("attention", {}) if isinstance(sel.get("attention"), dict) else {})}
@@ -775,6 +778,7 @@ def run_attention_benchmark(
         "model_size_bytes": att_path.stat().st_size,
         "sha256": att_cfg.get("sha256"),
         "input_shape": [1, 3, in_h, in_w],
+        "eye_crop_inter_ocular": [0.40, 0.18],
         "channel_order": att_cfg.get("channel_order", "RGB"),
         "norm": att_cfg.get("norm", "unit_0_1"),
         "eye_open_threshold": float(att_cfg.get("eye_open_threshold", 0.5)),
@@ -802,7 +806,7 @@ def run_attention_benchmark(
             "# Eyes-Open & Attention Gate Benchmark (`ocec_m.onnx`)",
             "",
             f"- **Model:** `{att_file}` ({result['model_size_bytes']:,} bytes, SHA-256 `{result['sha256']}`)",
-            f"- **Input Tensor:** `float32 [1, 3, {in_h}, {in_w}]` (`{result['channel_order']}`, `{result['norm']}`)",
+            f"- **Input Tensor:** `float32 [1, 3, {in_h}, {in_w}]` (`{result['channel_order']}`, `{result['norm']}`, `0.40×d × 0.18×d` eye crop)",
             f"- **Head-Pose Tolerances:** `|yaw_ratio| <= {result['head_pose_tolerances']['max_yaw_ratio']}`, "
             f"`{result['head_pose_tolerances']['min_pitch_ratio']} <= pitch_ratio <= {result['head_pose_tolerances']['max_pitch_ratio']}`, "
             f"`|roll_deg| <= {result['head_pose_tolerances']['max_roll_deg']} deg`",
