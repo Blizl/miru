@@ -96,6 +96,16 @@ impl DetectedFace {
     }
 }
 
+/// Safe Frame-2 DINOv2 carry state: allows skipping only `dinov2_small` on Frame 2
+/// when Frame 1 cleared full 4-model PAD with strong margin (`>= threshold + 1.5`),
+/// Frame 2 maintains tight face continuity (`bbox IoU >= 0.80`), and all remaining
+/// Frame-2 PAD models (MiniFASNetV2/V1SE + ConvNeXt-Tiny) confirm strongly live (`>= 0.85`).
+#[derive(Debug, Clone, Copy)]
+pub struct Frame2DinoCarry {
+    pub prev_bbox_xyxy: [f32; 4],
+    pub dinov2_prob: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct FrameInference {
     pub detection: DetectedFace,
@@ -1448,6 +1458,7 @@ impl InferenceEngine {
             bbox_xywh,
             FrameModality::Rgb,
             None,
+            None,
             false,
             false,
         )
@@ -1467,6 +1478,7 @@ impl InferenceEngine {
             img_h,
             bbox_xywh,
             frame_modality,
+            None,
             None,
             false,
             false,
@@ -1493,6 +1505,7 @@ impl InferenceEngine {
             bbox_xywh,
             FrameModality::Rgb,
             carry_pad_score,
+            None,
             true,
             false,
         )
@@ -1509,6 +1522,7 @@ impl InferenceEngine {
         bbox_xywh: [f32; 4],
         frame_modality: FrameModality,
         carry_pad_score: Option<f32>,
+        carry_dino_prob: Option<f32>,
         allow_impossible_early_exit: bool,
         fast_only_attention_rejected: bool,
     ) -> Result<(f32, Vec<(String, f32)>, f64), InferenceError> {
@@ -1634,8 +1648,53 @@ impl InferenceEngine {
             }
         }
 
-        for (idx, p_live) in self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh)? {
-            probs_by_idx[idx] = p_live;
+        // Safe Frame-2 partial carry: run ConvNeXt-Tiny freshly on Frame 2 alongside
+        // MiniFASNetV2/V1SE; only reuse Frame 1's DINOv2-Small probability when every
+        // fresh Frame-2 model confirms strongly live (>= 0.85). Otherwise fall back
+        // seamlessly and run DINOv2-Small on Frame 2 too.
+        let mut carried_dino_applied = false;
+        if let Some(carried_dino_p) = carry_dino_prob
+            && !frame_modality.is_ir()
+            && fast_all_strong
+            && heavy.len() >= 2
+        {
+            let mut dino_entries: Vec<(usize, &PadRunner)> = Vec::new();
+            let mut non_dino_heavy: Vec<(usize, &PadRunner)> = Vec::new();
+            for &(idx, runner) in &heavy {
+                if runner.spec.name.to_ascii_lowercase().contains("dinov2") {
+                    dino_entries.push((idx, runner));
+                } else {
+                    non_dino_heavy.push((idx, runner));
+                }
+            }
+            if dino_entries.len() == 1 && !non_dino_heavy.is_empty() {
+                let mut non_dino_strong = true;
+                for (idx, p_live) in
+                    self.run_parallel_heavy_pads(&non_dino_heavy, rgb, w, h, bbox_xywh)?
+                {
+                    probs_by_idx[idx] = p_live;
+                    if p_live < 0.85 {
+                        non_dino_strong = false;
+                    }
+                }
+                if non_dino_strong {
+                    probs_by_idx[dino_entries[0].0] = carried_dino_p;
+                    carried_dino_applied = true;
+                } else {
+                    for (idx, p_live) in
+                        self.run_parallel_heavy_pads(&dino_entries, rgb, w, h, bbox_xywh)?
+                    {
+                        probs_by_idx[idx] = p_live;
+                    }
+                    carried_dino_applied = true;
+                }
+            }
+        }
+
+        if !carried_dino_applied {
+            for (idx, p_live) in self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh)? {
+                probs_by_idx[idx] = p_live;
+            }
         }
 
         let mut total_score = 0.0f32;
@@ -1744,6 +1803,30 @@ impl InferenceEngine {
         carry_pad_score: Option<f32>,
         verified_subject_bbox: Option<[f32; 4]>,
     ) -> Result<ScanFrameOutcome, InferenceError> {
+        self.infer_frame_for_scan_fast_with_carry(
+            rgb,
+            width,
+            height,
+            frame_modality,
+            run_attention,
+            carry_pad_score,
+            None,
+            verified_subject_bbox,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn infer_frame_for_scan_fast_with_carry(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        frame_modality: FrameModality,
+        run_attention: bool,
+        carry_pad_score: Option<f32>,
+        dino_carry: Option<Frame2DinoCarry>,
+        verified_subject_bbox: Option<[f32; 4]>,
+    ) -> Result<ScanFrameOutcome, InferenceError> {
         let t0 = std::time::Instant::now();
         let det_opt = self.detect_primary(rgb, width, height)?;
         let det_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1774,6 +1857,18 @@ impl InferenceEngine {
             });
         }
 
+        let effective_dino_carry = if attention_rejected || frame_modality.is_ir() {
+            None
+        } else {
+            dino_carry.and_then(|c| {
+                if crate::pipeline::bbox_iou(c.prev_bbox_xyxy, det.bbox_xyxy) >= 0.80 {
+                    Some(c.dinov2_prob)
+                } else {
+                    None
+                }
+            })
+        };
+
         let bbox_xywh = det.bbox_xywh();
         let (rec_res, pad_res) = rayon::join(
             || self.run_recognizer(rgb, width, height, &det.kps5),
@@ -1789,6 +1884,7 @@ impl InferenceEngine {
                     } else {
                         carry_pad_score
                     },
+                    effective_dino_carry,
                     true,
                     attention_rejected,
                 )
@@ -1863,6 +1959,7 @@ impl InferenceEngine {
                     bbox_xywh,
                     frame_modality,
                     carry_pad_score,
+                    None,
                     false,
                     false,
                 )

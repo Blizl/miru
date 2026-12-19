@@ -8,7 +8,8 @@ use crate::capture::{
 };
 use crate::config::FaceConfig;
 use crate::inference::{
-    FrameInference, InferenceEngine, InferenceError, ScanFrameOutcome, cosine_similarity,
+    Frame2DinoCarry, FrameInference, InferenceEngine, InferenceError, ScanFrameOutcome,
+    cosine_similarity,
 };
 use crate::liveness_flash::{
     FlashChallenge, FlashObservation, FlashVerifyOutcome, extract_face_rois, generate_challenge,
@@ -247,6 +248,7 @@ pub fn run_verification_scan_timed(
     let mut last_inf: Option<FrameInference> = None;
     let mut last_frame: Option<CapturedFrame> = None;
     let mut fast_confirm_pad_score: Option<f32> = None;
+    let mut frame2_dino_carry: Option<Frame2DinoCarry> = None;
     let mut att_verified_bbox: Option<[f32; 4]> = None;
     let mut last_frame_modality = FrameModality::Rgb;
     let mut ir_emitter_off_frames = 0usize;
@@ -334,21 +336,22 @@ pub fn run_verification_scan_timed(
         }
 
         let t_inf = Instant::now();
-        let use_fast_confirm = !frame.modality.is_ir()
+        let is_final_confirm_frame = !frame.modality.is_ir()
             && consecutive_ok >= 1
-            && consecutive_ok + 1 >= required_consecutive
-            && fast_confirm_pad_score.is_some();
-        let carry_pad = fast_confirm_pad_score.filter(|_| use_fast_confirm);
-        if carry_pad.is_some() {
+            && consecutive_ok + 1 >= required_consecutive;
+        let carry_pad = fast_confirm_pad_score.filter(|_| is_final_confirm_frame);
+        let carry_dino = frame2_dino_carry.filter(|_| is_final_confirm_frame);
+        if carry_pad.is_some() || carry_dino.is_some() {
             timing.fast_confirm_used = true;
         }
-        let outcome = engine.infer_frame_for_scan_fast_with_modality(
+        let outcome = engine.infer_frame_for_scan_fast_with_carry(
             &frame.rgb,
             frame.width,
             frame.height,
             frame.modality,
             require_attention,
             carry_pad,
+            carry_dino,
             att_verified_bbox,
         )?;
         timing.total_inf_ms = timing
@@ -359,6 +362,7 @@ pub fn run_verification_scan_timed(
             ScanFrameOutcome::NoFace => {
                 consecutive_ok = 0;
                 fast_confirm_pad_score = None;
+            frame2_dino_carry = None;
                 continue;
             }
             ScanFrameOutcome::AttentionRejectedFast {
@@ -372,6 +376,7 @@ pub fn run_verification_scan_timed(
                 att_verified_bbox = Some(detection.bbox_xyxy);
                 consecutive_ok = 0;
                 fast_confirm_pad_score = None;
+            frame2_dino_carry = None;
                 attention_blocked = true;
                 timing.att_short_circuits = timing.att_short_circuits.saturating_add(1);
                 let reason = attention.reason;
@@ -396,6 +401,7 @@ pub fn run_verification_scan_timed(
             baseline_obs.clear();
             consecutive_ok = 0;
             fast_confirm_pad_score = None;
+            frame2_dino_carry = None;
             attention_blocked = false;
             last_attention_reason = None;
         }
@@ -449,6 +455,17 @@ pub fn run_verification_scan_timed(
                 } else {
                     None
                 };
+                frame2_dino_carry = if strong_sim && inf.pad_score >= pad_threshold + 1.5 {
+                    inf.pad_model_probs
+                        .iter()
+                        .find(|(n, _)| n.to_ascii_lowercase().contains("dinov2"))
+                        .map(|(_, p)| Frame2DinoCarry {
+                            prev_bbox_xyxy: inf.detection.bbox_xyxy,
+                            dinov2_prob: *p,
+                        })
+                } else {
+                    None
+                };
             }
             consecutive_ok += 1;
             last_inf = Some(inf);
@@ -464,6 +481,7 @@ pub fn run_verification_scan_timed(
             timing.att_short_circuits = timing.att_short_circuits.saturating_add(1);
             consecutive_ok = 0;
             fast_confirm_pad_score = None;
+            frame2_dino_carry = None;
             attention_blocked = true;
             let reason = inf.attention.as_ref().and_then(|a| a.reason);
             last_attention_reason = reason;
@@ -478,6 +496,7 @@ pub fn run_verification_scan_timed(
             att_verified_bbox = None;
             consecutive_ok = 0;
             fast_confirm_pad_score = None;
+            frame2_dino_carry = None;
         }
     }
 
