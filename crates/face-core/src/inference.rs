@@ -1707,8 +1707,9 @@ impl InferenceEngine {
             && heavy.len() >= 2
         {
             // Safe Frame-2 partial carry: run MiniFASNetV2/V1SE and ConvNeXt-Tiny in parallel;
-            // only reuse Frame 1's DINOv2-Small probability when every fresh Frame-2 model
-            // confirms strongly live (>= 0.85). Otherwise fall back and run DINOv2-Small too.
+            // reuse Frame 1's DINOv2-Small probability when fresh ConvNeXt-Tiny confirms
+            // strongly live (>= 0.80), both 80x80 MiniFASNet models stay clearly live (>= 0.60),
+            // and the combined score clears the PAD threshold. Otherwise run DINOv2-Small too.
             let mut dino_entries: Vec<(usize, &PadRunner)> = Vec::new();
             let mut non_dino_heavy: Vec<(usize, &PadRunner)> = Vec::new();
             for &(idx, runner) in &heavy {
@@ -1726,19 +1727,36 @@ impl InferenceEngine {
                 let mut all_fresh_strong = !fast.is_empty();
                 for (idx, p_live) in fast_res? {
                     probs_by_idx[idx] = p_live;
-                    if p_live < 0.85 {
+                    if p_live < 0.60 {
                         all_fresh_strong = false;
                     }
                 }
                 for (idx, p_live) in non_dino_res? {
                     probs_by_idx[idx] = p_live;
-                    if p_live < 0.85 {
+                    if p_live < 0.80 {
                         all_fresh_strong = false;
                     }
                 }
+                let mut carry_ok = false;
                 if all_fresh_strong {
                     probs_by_idx[dino_entries[0].0] = carried_dino_p;
-                } else {
+                    let mut candidate_score = 0.0f32;
+                    for (idx, runner) in &matching_runners {
+                        let p = probs_by_idx[*idx];
+                        match self.pad_score_space {
+                            PadScoreSpace::Logit => {
+                                candidate_score += runner.spec.weight * prob_to_logit(p);
+                            }
+                            PadScoreSpace::Probability => {
+                                candidate_score += runner.spec.weight * p;
+                            }
+                        }
+                    }
+                    if candidate_score >= self.pad_threshold_for_modality(frame_modality) {
+                        carry_ok = true;
+                    }
+                }
+                if !carry_ok {
                     for (idx, p_live) in
                         self.run_parallel_heavy_pads(&dino_entries, rgb, w, h, bbox_xywh)?
                     {
