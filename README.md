@@ -1,6 +1,6 @@
 # Miru (見る)
 
-**[Website & Benchmarks](https://blizl.github.io/miru/)** · **[Releases](https://github.com/Blizl/miru/releases/latest)** · **[Model Pack (`models-v2`)](https://github.com/Blizl/miru/releases/tag/models-v2)** · **[Omarchy Bar Plugin](https://github.com/Blizl/omarchy-miru)** · **[Snapdragon `aarch64` Guide](docs/snapdragon-aarch64-testing.md)**
+**[Website & Benchmarks](https://blizl.github.io/miru/)** · **[Releases](https://github.com/Blizl/miru/releases/latest)** · **[Model Pack (`models-v3`)](https://github.com/Blizl/miru/releases/tag/models-v3)** · **[Omarchy Bar Plugin](https://github.com/Blizl/omarchy-miru)** · **[Snapdragon `aarch64` Guide](docs/snapdragon-aarch64-testing.md)**
 
 Offline face unlock for Linux — built for standard RGB webcams, with automatic Experimental IR support.
 
@@ -8,7 +8,7 @@ Miru blocks printed photos, screen photos, and phone video replays without blind
 
 | | What You Get |
 |---|---|
-| **Anti-Spoofing** | **`≤5.54%`** RGB spoof acceptance (`0.00%–5.54%` APCER, `<5%` BPCER, `43.48 ms` CPU) · **`~14 ms`** Experimental IR PAD |
+| **Anti-Spoofing** | **`≤6.64%`** RGB spoof acceptance (`0.00%–6.64%` APCER, **`4.80%`** video replay, `<4%` BPCER, `43.48 ms` CPU) · **`~14 ms`** Experimental IR PAD |
 | **Identity Security** | **`1 / 500,000`** empirical FAR across 1.5M pairs (`<= 1/100,000` CP95) · `2.70%` mean FRR |
 | **Attention & Keys** | Blink-tolerant eyes-open & head-pose gate (`ocec_m`) · TPM 2.0 sealed master key (`/var/lib/miru/master.key.tpm2`) |
 | **Architecture** | Offline Rust root daemon (`mirud`, `miru`, `pam_miru.so`), Qt 6 onboarding (`miru-enroll`), SHA-256-pinned ONNX models |
@@ -129,7 +129,7 @@ All targets below are E2E verified on `x86_64` (including `systemd` sandboxing, 
 
 ## How It Works
 
-- **RGB by default, IR automatically when present (`modality = "auto"`):** Standard webcams run our 4-model RGB anti-spoofing ensemble (`0.10` `MiniFASNetV2` + `0.10` `MiniFASNetV1SE` + `0.40` `convnext_tiny_liveness` INT8 + `0.40` `dinov2_small_liveness` INT8 `@ 2.09`, `59.6 MB`). Devices with monochrome IR cameras automatically switch to pure IR + `convnext_tiny_ir_liveness` (`32.25 MB`, `13.88 ms`) and fall back safely to RGB if the IR emitter is off.
+- **RGB by default, IR automatically when present (`modality = "auto"`):** Standard webcams run our 4-model RGB anti-spoofing ensemble (`0.175` `MiniFASNetV2` + `0.175` `MiniFASNetV1SE` + `0.325` `convnext_tiny_liveness` INT8 + `0.325` `dinov2_small_liveness` INT8 `@ 2.09`, `59.6 MB`, `models-v3`). Devices with monochrome IR cameras automatically switch to pure IR + `convnext_tiny_ir_liveness` (`32.25 MB`, `13.88 ms`) and fall back safely to RGB if the IR emitter is off.
 - **Eyes-open attention gate (`ocec_m`):** Checks 5-landmark head pose (`SCRFD-2.5G`) and both eyes open (`ocec_m.onnx`, `1.69 MB`, `~1 ms`) before unlocking. Blinking or closed-eye frames keep scanning without burning lockout strikes.
 - **Hardened offline daemon:** `mirud` runs under strict `systemd` sandboxing with zero network access (`AF_UNIX`/`AF_NETLINK` only), pins physical cameras via USB `sysfs` or MIPI/SoC platform paths (rejecting `v4l2loopback`/`vivid`), verifies SHA-256 hashes of all 8 ONNX models + ONNX Runtime, enforces `SO_PEERCRED` socket ACLs and a 5-strike 300 s lockout, and seals the ChaCha20-Poly1305 master key to TPM 2.0 (`/dev/tpmrm0` → `/var/lib/miru/master.key.tpm2`) with clean fallback to `0400` `/etc/miru/master.key`.
 
@@ -172,10 +172,10 @@ All models are trained strictly on subject-disjoint splits, calibrated on `val_m
 
 | Metric | `v0.1.3` (`@ 3.50`) | **Current (`@ 2.09`)** | Target |
 |---|---|---|---|
-| **CelebA `mask` / `print` / `screen_photo` APCER** | `0.85%` / `6.90%` / `12.03%` | **`0.42%` / `0.43%` / `4.56%`** | `< 7%` |
-| **LCC-FASD `eval_spoof` / `screen_replay` APCER** | `5.40%` / `20.41%` | **`0.00%` / `5.54%`** | `< 7%` |
-| **CelebA / LCC-FASD Single-Frame BPCER** | `4.42%` / `11.82%` | **`3.95%` / `4.88%`** | `< 10%` |
-| **Unseen Zero-Shot APCER** (`CASIA-FASD` / `NUAA`) | `0.00%` / `0.10%` | **`1.55%` max (`0.70%` video) / `0.05%`** | Zero-shot |
+| **CelebA `mask` / `print` / `screen_photo` APCER** | `0.85%` / `6.90%` / `12.03%` | **`0.42%` / `2.16%` / `6.64%`** | `< 7%` |
+| **LCC-FASD `eval_spoof` / `screen_replay` APCER** | `5.40%` / `20.41%` | **`0.00%` / `4.80%`** | `< 7%` |
+| **CelebA / LCC-FASD Single-Frame BPCER** | `4.42%` / `11.82%` | **`3.72%` / `3.34%`** | `< 10%` |
+| **Unseen Zero-Shot APCER** (`CASIA-FASD` / `NUAA`) | `0.00%` / `0.10%` | **`0.84%` max (`0.00%` video) / `0.05%`** | Zero-shot |
 | **PAD Size & Framework 13 CPU p50** | `348.9 MB` · `126.33 ms` | **`59.6 MB` · `43.48 ms`** *(desktop `38.76 ms`)* | **3.1× faster** |
 
 ### How Miru Compares
@@ -185,7 +185,7 @@ All models are trained strictly on subject-disjoint splits, calibrated on `val_m
 | **Google Pixel 8** *(Android Class 3)* | 2D RGB + Tensor G3 + Titan M2 | `< 7%` SAR · `<= 1/50,000` FAR | TEE + Titan M2 hardware isolation |
 | **Samsung Galaxy (S / Z)** | 2D RGB Face *(Weak)* · Ultrasonic FP *(Strong)* | Face `< 20%` SAR · Ultrasonic `<= 7%` SAR | Knox / TEE (2D face lockscreen-only) |
 | **Windows Hello (ESS)** | Dedicated NIR/IR camera | `~0%–<1%` screen replay · `< 1/100,000` FAR | TPM 2.0 + VBS isolated pipeline (Windows-only) |
-| **Miru on Linux** | Standard 2D RGB (extensible IR) + TPM 2.0 | **`0.00%–5.54%`** RGB SAR · **`<= 1/100,000`** pooled FAR | TPM 2.0 sealed key (`/dev/tpmrm0` → `/var/lib/miru/master.key.tpm2`), offline Linux PAM *(userspace capture; not TEE-isolated)* |
+| **Miru on Linux** | Standard 2D RGB (extensible IR) + TPM 2.0 | **`0.00%–6.64%`** RGB SAR · **`<= 1/100,000`** pooled FAR | TPM 2.0 sealed key (`/dev/tpmrm0` → `/var/lib/miru/master.key.tpm2`), offline Linux PAM *(userspace capture; not TEE-isolated)* |
 
 <details>
 <summary><strong>Identity Verification (1.5M Held-Out Impostor Pairs)</strong></summary>

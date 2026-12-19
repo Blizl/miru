@@ -22,7 +22,7 @@ DEST_DIR="$REPO_ROOT/models"
 BUNDLE_DIR=""
 
 # Override via env when mirroring or hosting your own GitHub Release model pack.
-# Example: MIRU_MODELS_URL="https://github.com/<owner>/<repo>/releases/download/models-v2"
+# Example: MIRU_MODELS_URL="https://github.com/<owner>/<repo>/releases/download/models-v3"
 MODELS_BASE_URL="${MIRU_MODELS_URL:-${FACEUNLOCK_MODELS_URL:-}}"
 
 usage() {
@@ -164,22 +164,22 @@ if [[ -n "$BUNDLE_DIR" ]]; then
     printf '%s  %s\n' "$expected_sha" "$fname" >> "$BUNDLE_DIR/SHA256SUMS.txt"
     echo "[bundle] OK $fname ($(du -h "$BUNDLE_DIR/$fname" | awk '{print $1}'))"
   done < <(list_models)
-  echo "[bundle] Ready to publish: gh release create models-v2 \"$BUNDLE_DIR\"/*"
+  echo "[bundle] Ready to publish: gh release create models-v3 \"$BUNDLE_DIR\"/*"
   exit 0
 fi
 
 mkdir -p "$DEST_DIR"
 
 # Auto-detect GitHub Release URL from git origin remote if MIRU_MODELS_URL / FACEUNLOCK_MODELS_URL is unset,
-# falling back to the upstream Blizl/miru models-v2 release for packaged installs (no .git directory).
+# falling back to the upstream Blizl/miru models-v3 release for packaged installs (no .git directory).
 if [[ -z "$MODELS_BASE_URL" ]] && command -v git >/dev/null 2>&1; then
   origin_url="$(git -C "$REPO_ROOT" remote get-url origin 2>/dev/null || true)"
   if [[ "$origin_url" =~ github\.com[:/]([^/]+)/([^/.]+)(\.git)?$ ]]; then
-    MODELS_BASE_URL="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/releases/download/models-v2"
+    MODELS_BASE_URL="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/releases/download/models-v3"
   fi
 fi
 if [[ -z "$MODELS_BASE_URL" ]]; then
-  MODELS_BASE_URL="https://github.com/Blizl/miru/releases/download/models-v2"
+  MODELS_BASE_URL="https://github.com/Blizl/miru/releases/download/models-v3"
 fi
 
 missing=0

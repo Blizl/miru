@@ -467,13 +467,14 @@
     }
   },
   "locked_selection": {
+    "model_pack": "models-v3",
     "threshold": 2.09,
     "score_space": "logit",
     "weights": {
-      "2.7_80x80_MiniFASNetV2": 0.1,
-      "4_0_0_80x80_MiniFASNetV1SE": 0.1,
-      "convnext_tiny_liveness": 0.4,
-      "dinov2_small_liveness": 0.4
+      "2.7_80x80_MiniFASNetV2": 0.175,
+      "4_0_0_80x80_MiniFASNetV1SE": 0.175,
+      "convnext_tiny_liveness": 0.325,
+      "dinov2_small_liveness": 0.325
     },
     "quantization": {
       "convnext_tiny_liveness": "int8_dynamic_matmul_gemm",
@@ -485,47 +486,53 @@
         "threshold": 2.09,
         "apcer_by_species": {
           "mask": 0.00424,
-          "print": 0.00431,
-          "screen_photo": 0.04564
+          "print": 0.02155,
+          "screen_photo": 0.06639
         },
-        "apcer_max": 0.04564,
-        "bpcer": 0.03953,
-        "acer": 0.0426,
-        "eer": 0.0254,
-        "auc": 0.9967
+        "apcer_max": 0.06639,
+        "bpcer": 0.03721,
+        "acer": 0.0518,
+        "eer": 0.0321,
+        "auc": 0.9944
       },
       "lcc_fasd": {
         "threshold": 2.09,
         "apcer_by_species": {
           "eval_spoof": 0.0,
-          "screen_replay": 0.05542
+          "screen_replay": 0.04803
         },
-        "apcer_max": 0.05542,
-        "bpcer": 0.04884,
-        "acer": 0.0521,
-        "eer": 0.0438,
-        "auc": 0.99
+        "apcer_max": 0.04803,
+        "bpcer": 0.03342,
+        "acer": 0.0407,
+        "eer": 0.0398,
+        "auc": 0.9919
       }
     },
     "unseen_cross_dataset": {
       "casia_fasd": {
         "n": 2408,
-        "apcer_max": 0.01545,
+        "apcer_max": 0.0084,
         "apcer_by_species": {
-          "cut_print": 0.00933,
-          "warped_print": 0.01545,
-          "video_replay": 0.00703
+          "cut_print": 0.0062,
+          "warped_print": 0.0084,
+          "video_replay": 0.0
         },
-        "bpcer": 0.38917,
-        "auc": 0.9692
+        "bpcer": 0.2877,
+        "auc": 0.9782
       },
       "nuaa": {
         "n": 3042,
         "apcer_max": 0.00052,
-        "bpcer": 0.25781,
+        "bpcer": 0.0856,
         "eer": 0.0021,
         "auc": 0.9998
       }
+    },
+    "lighting_stress": {
+      "celeba_backlit_bpcer": 0.0907,
+      "celeba_sidelight_bpcer": 0.0395,
+      "lcc_backlit_bpcer": 0.1182,
+      "lcc_sidelight_bpcer": 0.0643
     },
     "joint_val_calibrated": true
   },

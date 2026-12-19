@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Miru (見る) — Offline Face Unlock for Linux (RGB + Experimental IR)</title>
-  <meta name="description" content="Offline face unlock for Linux for standard RGB webcams (≤5.54% spoof rate, <5% miss rate) and IR cameras (Experimental, ~0% screen spoofs + dedicated IR anti-spoofing, works in the dark). Built in Rust with MIT/Apache-2.0 models, TPM 2.0 sealing, and an eyes-open check." />
+  <meta name="description" content="Offline face unlock for Linux for standard RGB webcams (≤6.64% spoof rate, 4.80% video replay, <4% miss rate) and IR cameras (Experimental, ~0% screen spoofs + dedicated IR anti-spoofing, works in the dark). Built in Rust with MIT/Apache-2.0 models, TPM 2.0 sealing, and an eyes-open check." />
   <meta name="theme-color" content="#FBFBFD" />
   <script>
     (function () {
@@ -739,7 +739,7 @@
 
   <main class="container">
     <header class="hero">
-      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · Linux PAM · TPM 2.0 sealed · RGB (≤5.54% spoof) + IR (Experimental)</div>
+      <div class="hero-badge"><span class="badge-dot"></span> 100% offline · Linux PAM · TPM 2.0 sealed · RGB (≤6.64% spoof) + IR (Experimental)</div>
       <h1>Face unlock for Linux.<br/>RGB &amp; IR (Experimental).</h1>
       <p class="hero-sub">
         Offline lock-screen unlock built for standard RGB webcams—and now automatically uses IR cameras (Experimental) when available, with a 1-click toggle to turn IR off anytime.
@@ -782,7 +782,7 @@
               <div class="proof-pill-title">Photo, mask, or phone video</div>
               <span class="pill-tag">Blocked</span>
             </div>
-            <div class="proof-pill-sub">0.00%–5.54% offline RGB spoof rate · ~0% screen spoofs on IR (Experimental) + IR anti-print model.</div>
+            <div class="proof-pill-sub">0.00%–6.64% offline RGB spoof rate (4.80% video replay) · ~0% screen spoofs on IR (Experimental) + IR anti-print model.</div>
           </div>
           <div class="proof-pill hold">
             <div class="proof-pill-head">
@@ -830,14 +830,14 @@
 
       <div class="stats-row">
         <div class="stat">
-          <div class="stat-val"><span>5.54%</span> max</div>
+          <div class="stat-val"><span>6.64%</span> max</div>
           <div class="stat-lbl">Worst-case RGB spoof rate</div>
-          <div class="stat-note">Masks 0.42% · prints 0.43% · video 5.54%</div>
+          <div class="stat-note">Masks 0.42% · prints 2.16% · video 4.80%</div>
         </div>
         <div class="stat">
-          <div class="stat-val"><span>&lt;5%</span></div>
+          <div class="stat-val"><span>&lt;4%</span></div>
           <div class="stat-lbl">Real-face miss rate (BPCER)</div>
-          <div class="stat-note">CelebA 3.95% · LCC 4.88% (clears &lt;10% bar)</div>
+          <div class="stat-note">CelebA 3.72% · LCC 3.34% (clears &lt;10% bar)</div>
         </div>
         <div class="stat">
           <div class="stat-val">1 in <span>100k+</span></div>
@@ -874,7 +874,7 @@
             </tr>
             <tr>
               <td><strong>Printed Photo</strong><span class="sub">CelebA-Spoof</span></td>
-              <td class="hi"><span class="yes">0.43%</span></td>
+              <td class="hi"><span class="yes">2.16%</span></td>
               <td class="hi"><span class="yes">3.45%</span><span class="sub">Catches IR prints</span></td>
               <td><span class="mid">No IR model</span><span class="sub">Howdy unlocks · Gaze: motion only</span></td>
               <td><span class="yes">3.9%</span></td>
@@ -882,7 +882,7 @@
             </tr>
             <tr>
               <td><strong>Screen Photo</strong><span class="sub">CelebA-Spoof</span></td>
-              <td class="hi"><span class="yes">4.56%</span></td>
+              <td class="hi"><span class="yes">6.64%</span></td>
               <td class="hi"><span class="yes">~0%</span><span class="sub">Screens go dark</span></td>
               <td><span class="yes">~0%–&lt;1%</span><span class="sub">Screens go dark</span></td>
               <td><span class="yes">1.7%</span><span class="sub">Best on RGB</span></td>
@@ -898,7 +898,7 @@
             </tr>
             <tr>
               <td><strong>Video Replay</strong><span class="sub">LCC-FASD</span></td>
-              <td class="hi"><span class="yes">5.54%</span></td>
+              <td class="hi"><span class="yes">4.80%</span></td>
               <td class="hi"><span class="yes">~0%</span><span class="sub">Screens go dark</span></td>
               <td><span class="yes">~0%–&lt;1%</span><span class="sub">Screens go dark</span></td>
               <td><span class="mid">30.5%</span></td>
@@ -926,9 +926,9 @@
       <details class="tech-drawer">
         <summary>For engineers: model weights, CPU latency, IR (Experimental) benchmarks &amp; TPM 2.0</summary>
         <div class="drawer-grid">
-          <div class="drawer-chip"><strong>4-Model RGB PAD (@ 2.09) + IR PAD (@ 0.34, Exp.)</strong>RGB: <code>0.10</code> MiniFASNetV2 + <code>0.10</code> MiniFASNetV1SE + <code>0.40</code> <code>convnext_tiny_liveness</code> INT8 (MIT, 33.8 MB) + <code>0.40</code> <code>dinov2_small_liveness</code> INT8 (Apache-2.0, 24.0 MB) — <code>59.6 MB</code>. IR (Exp.): <code>1.00</code> <code>convnext_tiny_ir_liveness</code> INT8 (MIT, 32.25 MB, <code>13.88 ms</code> CPU, <code>0.00%</code> real 850nm NIR miss rate).</div>
-          <div class="drawer-chip"><strong>CPU Latency (Framework 13 / Desktop)</strong><code>43.48 ms</code> parallel RGB PAD p50 on Core Ultra X7 358H (<code>38.76 ms</code> desktop; <code>13.88 ms</code> IR PAD), <code>1.23–1.40 ms</code> <code>ocec_m</code> 2-eye gate, <code>~1.15 s</code> avg pre-warmed lid unlock, <code>0%</code> idle CPU.</div>
-          <div class="drawer-chip"><strong>Identity &amp; Unseen Cross-Dataset</strong><code>w600k_r50</code> @ τ = 0.45: 3/1.5M FA (≤1/100k pooled), <code>2.70%</code> FRR on RGB; <code>0.00%</code> centroid FRR/FAR on real 850nm <code>CBSR-NIR-Face</code>. Unseen CASIA-FASD (2,408): <code>1.55%</code> max APCER (<code>0.70%</code> replay), <code>0.9692</code> AUC. NUAA (3,042): <code>0.05%</code> APCER, <code>0.9998</code> AUC.</div>
+          <div class="drawer-chip"><strong>4-Model RGB PAD (models-v3 @ 2.09) + IR PAD (@ 0.34, Exp.)</strong>RGB: <code>0.175</code> MiniFASNetV2 + <code>0.175</code> MiniFASNetV1SE + <code>0.325</code> <code>convnext_tiny_liveness</code> INT8 (MIT, 33.8 MB) + <code>0.325</code> <code>dinov2_small_liveness</code> INT8 (Apache-2.0, 24.0 MB) — <code>59.6 MB</code>, trained symmetrically for backlit &amp; side-light resilience. IR (Exp.): <code>1.00</code> <code>convnext_tiny_ir_liveness</code> INT8 (MIT, 32.25 MB, <code>13.88 ms</code> CPU, <code>0.00%</code> real 850nm NIR miss rate).</div>
+          <div class="drawer-chip"><strong>CPU Latency (Framework 13 / Desktop)</strong><code>43.48 ms</code> parallel RGB PAD p50 on Core Ultra X7 358H (<code>38.76 ms</code> desktop; <code>13.88 ms</code> IR PAD), <code>1.23–1.40 ms</code> <code>ocec_m</code> 2-eye gate, <code>~250–450 ms</code> pre-warmed lid unlock, <code>0%</code> idle CPU.</div>
+          <div class="drawer-chip"><strong>Identity &amp; Unseen Cross-Dataset</strong><code>w600k_r50</code> @ τ = 0.45: 3/1.5M FA (≤1/100k pooled), <code>2.70%</code> FRR on RGB; <code>0.00%</code> centroid FRR/FAR on real 850nm <code>CBSR-NIR-Face</code>. Unseen CASIA-FASD (2,408): <code>0.84%</code> max APCER (<code>0.00%</code> replay), <code>0.9782</code> AUC. NUAA (3,042): <code>0.05%</code> APCER, <code>8.56%</code> BPCER, <code>0.9998</code> AUC.</div>
           <div class="drawer-chip"><strong>TPM 2.0 &amp; Live Hardware</strong>ECC P-256 SRK sealing via <code>/dev/tpmrm0</code> (<code>/var/lib/miru/master.key.tpm2</code>). Verified live on Framework 13 (<code>32ac:001c</code>: 16/16 phone video rejected, <code>-3.81</code> vs <code>+3.68</code> live) &amp; Logitech C922 (<code>046d:085c</code>).</div>
         </div>
       </details>
@@ -968,7 +968,7 @@
             </tr>
             <tr>
               <td><strong>Spoof rate (SAR)</strong></td>
-              <td class="hi"><span class="yes">~0% IR screens</span> <span class="mid">(Exp.)</span><span class="sub">0.00%–5.54% RGB · 3.45% IR print</span></td>
+              <td class="hi"><span class="yes">~0% IR screens</span> <span class="mid">(Exp.)</span><span class="sub">0.00%–6.64% RGB · 3.45% IR print</span></td>
               <td><span class="yes">~0% IR screens</span><span class="sub">~30.5% RGB · no IR print model</span></td>
               <td><span class="yes">~0% IR screens</span><span class="sub">~33% RGB · no IR print model</span></td>
               <td><span class="yes">~0% IR screens</span><span class="sub">No spoof model (RGB/prints pass)</span></td>
@@ -1108,7 +1108,7 @@ sudo ./packaging/install.sh --no-build --user "$USER"
 miru-enroll --user "$USER"</pre>
         </div>
         <div class="honest">
-          <strong>Security note:</strong> Miru seals templates with TPM 2.0 (<code>/dev/tpmrm0</code>) and hits ≤5.54% RGB spoof rates offline (with Experimental IR support for ~0% screen spoofs and dark-room unlock), but runs in Linux userspace without hardware TEE/VBS isolation. Use it for everyday <strong>lock-screen unlock</strong>, and keep your password or fingerprint for <code>sudo</code> and password managers.
+          <strong>Security note:</strong> Miru seals templates with TPM 2.0 (<code>/dev/tpmrm0</code>) and hits ≤6.64% RGB spoof rates offline (4.80% video replay, with Experimental IR support for ~0% screen spoofs and dark-room unlock), but runs in Linux userspace without hardware TEE/VBS isolation. Use it for everyday <strong>lock-screen unlock</strong>, and keep your password or fingerprint for <code>sudo</code> and password managers.
         </div>
       </div>
     </section>

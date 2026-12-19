@@ -425,10 +425,10 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
         if m.get("modality", "rgb") == "rgb"
     }
     assert rgb_pad_weights == {
-        "2.7_80x80_MiniFASNetV2": 0.10,
-        "4_0_0_80x80_MiniFASNetV1SE": 0.10,
-        "convnext_tiny_liveness": 0.40,
-        "dinov2_small_liveness": 0.40,
+        "2.7_80x80_MiniFASNetV2": 0.175,
+        "4_0_0_80x80_MiniFASNetV1SE": 0.175,
+        "convnext_tiny_liveness": 0.325,
+        "dinov2_small_liveness": 0.325,
     }, rgb_pad_weights
     ir_pad_weights = {
         m["name"]: round(float(m["weight"]), 4)
@@ -503,7 +503,7 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
         assert "2.09" in text, f"{label} missing threshold 2.09"
         assert "convnext_tiny_liveness" in text.lower(), f"{label} missing convnext_tiny_liveness"
         assert "dinov2_small_liveness" in text.lower(), f"{label} missing dinov2_small_liveness"
-        for tok in ("0.10", "0.40", "0.42%", "0.43%", "4.56%", "0.00%", "5.54%", "3.95%", "4.88%", "43.48"):
+        for tok in ("0.175", "0.325", "0.42%", "2.16%", "6.64%", "0.00%", "4.80%", "3.72%", "3.34%", "43.48"):
             assert tok in text, f"{label} missing locked metric/weight {tok!r}"
         assert "ocec_m" in text.lower() or "ocec-m" in text.lower(), f"{label} missing ocec_m"
         assert "32ac:001c" in text, f"{label} missing Framework pin 32ac:001c"
@@ -525,7 +525,7 @@ def test_benchmarks_and_doc_sync(repo_root: pathlib.Path) -> None:
     ):
         assert tok in notices, f"THIRD_PARTY_NOTICES.md missing {tok!r}"
 
-    print("[PASS] Benchmark JSONs (<=5.54% APCER, <5% BPCER, 32ac:001c, ocec_m) and SELECTION.md/README.md/docs/index.html/THIRD_PARTY_NOTICES.md sync verified")
+    print("[PASS] Benchmark JSONs (<=6.64% APCER, <4% BPCER, 32ac:001c, ocec_m) and SELECTION.md/README.md/docs/index.html/THIRD_PARTY_NOTICES.md sync verified")
 
 
 def test_miru_bin_install_migrate_config_idempotent(

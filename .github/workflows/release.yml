@@ -102,7 +102,7 @@ jobs:
           - **Clearer \`aarch64\` / MIPI diagnostics & packaging (#3):** Added \`libcamera-tools\` to Arch/Omarchy install hints and \`PKGBUILD\` \`optdepends\`, combined errors across all attempted \`backend = "auto"\` backends instead of masking libcamera failures behind PipeWire, set \`MESA_SHADER_CACHE_DISABLE=true\` in \`mirud.service\` + NixOS module while prioritizing real \`ERROR\` stderr lines, and documented Surface Pro 11 SoftISP \`cma=512M@34G-64G\` in \`docs/snapdragon-aarch64-testing.md\`.
           - **Enrollment PAD gating & \`miru verify\` score output (#4):** Guided enrollment now requires at least one PAD-passing baseline frame and warns clearly when lighting is too dim or backlit; headless \`miru enroll\` reports \`low_liveness\` with best \`pad_score < threshold\`; \`miru verify\` prints exact \`pad_score\` vs \`pad_threshold\` on \`spoof_denied\`.
 
-          > Uses the existing \`models-v2\` model pack (~231 MB total, SHA-256 verified). Existing \`v0.2.x\` enrollments and TPM 2.0 keys are preserved—no re-enrollment needed.
+          > Uses the \`models-v3\` model pack (~263 MB total, SHA-256 verified). Existing \`v0.2.x\` / \`v0.3.x\` enrollments and TPM 2.0 keys are preserved—no re-enrollment needed.
           EOF
           )"
           if gh release view "$TAG" >/dev/null 2>&1; then
