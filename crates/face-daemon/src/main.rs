@@ -2142,6 +2142,16 @@ async fn handle_ui_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
             "prewarm" => {
                 let payload: PrewarmPayload = serde_json::from_value(req.payload)
                     .unwrap_or(PrewarmPayload { reason: None });
+                if let Some(sub_user) = state.ui_subscribed_user(conn_id) {
+                    if state.is_user_paused(&sub_user) {
+                        let _ = tx.send(error_json("paused"));
+                        continue;
+                    }
+                    if state.check_lockout(&sub_user).is_some() {
+                        let _ = tx.send(error_json("locked_out"));
+                        continue;
+                    }
+                }
                 if state.is_camera_idle() && !state::is_lid_closed() {
                     info!(reason = ?payload.reason, "ui.sock prewarm requested");
                 }
