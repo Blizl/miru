@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use face_core::capture::{
-    CameraSession, CaptureError, FrameModality, camera_config_for_auto_ir_probe,
-    detect_ir_camera_available, is_fail_closed_pin_error, is_ir_frame_emitter_off,
+    CameraSession, CaptureError, FrameModality, IrStrobeAction, IrStrobeTracker,
+    camera_config_for_auto_ir_probe, detect_ir_camera_available, is_fail_closed_pin_error,
 };
 use face_core::config::CameraModality;
 use face_core::inference::{DetectedFace, InferenceEngine, cosine_similarity};
@@ -292,41 +292,27 @@ pub async fn handle_enroll_guided(
         env.config.camera.modality,
     );
     let ir_avail = detect_ir_camera_available(&env.config.camera);
-    let try_ir = eff_modality == CameraModality::Ir
-        || (eff_modality == CameraModality::Auto && ir_avail && env.engine.has_ir_pad_models());
-    let cam_res = if try_ir {
-        let ir_cfg = if eff_modality == CameraModality::Auto {
-            camera_config_for_auto_ir_probe(&env.config.camera)
-        } else {
-            let mut c = env.config.camera.clone();
-            c.modality = CameraModality::Ir;
-            c
-        };
-        match state.acquire_camera_for_scan(&ir_cfg).await {
-            Ok(c) => Ok(c),
-            Err(e) if eff_modality == CameraModality::Auto && !is_fail_closed_pin_error(&e) => {
-                warn!(error = %e, "guided enroll auto IR camera open failed; falling back to RGB");
-                let mut rgb_cfg = env.config.camera.clone();
-                rgb_cfg.modality = CameraModality::Rgb;
-                state.acquire_camera_for_scan(&rgb_cfg).await
+    let mut attempt_cfgs: Vec<face_core::config::CameraConfig> = Vec::with_capacity(2);
+    match eff_modality {
+        CameraModality::Rgb => {
+            let mut rgb_cfg = env.config.camera.clone();
+            rgb_cfg.modality = CameraModality::Rgb;
+            attempt_cfgs.push(rgb_cfg);
+        }
+        CameraModality::Ir => {
+            let mut ir_cfg = env.config.camera.clone();
+            ir_cfg.modality = CameraModality::Ir;
+            attempt_cfgs.push(ir_cfg);
+        }
+        CameraModality::Auto => {
+            if ir_avail && env.engine.has_ir_pad_models() {
+                attempt_cfgs.push(camera_config_for_auto_ir_probe(&env.config.camera));
             }
-            Err(e) => Err(e),
+            let mut rgb_cfg = env.config.camera.clone();
+            rgb_cfg.modality = CameraModality::Rgb;
+            attempt_cfgs.push(rgb_cfg);
         }
-    } else {
-        let mut rgb_cfg = env.config.camera.clone();
-        rgb_cfg.modality = CameraModality::Rgb;
-        state.acquire_camera_for_scan(&rgb_cfg).await
-    };
-    let (cam, _) = match cam_res {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = write_line(&mut write_half, &send_err(&format!("device_error: {e}"))).await;
-            return;
-        }
-    };
-    let _cleanup = crate::ScanCleanupGuard {
-        state: state.clone(),
-    };
+    }
 
     // Spawn client command reader (continue / finish / cancel / disconnect).
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<ControlSignal>(16);
@@ -371,29 +357,91 @@ pub async fn handle_enroll_guided(
     let model_sha256 = env.config.recognition.model_sha256.clone();
     let user = payload.user.clone();
 
-    let worker = tokio::task::spawn_blocking(move || {
-        run_guided_loop(
-            cam,
-            &engine,
-            &user,
-            &templates_dir,
-            &model_sha256,
-            &master_key,
-            total_passes,
-            &mut cmd_rx,
-            &out_tx,
-        );
+    let writer_task = tokio::spawn(async move {
+        while let Some(line) = out_rx.recv().await {
+            if write_line(&mut write_half, &line).await.is_err() {
+                break;
+            }
+        }
     });
 
-    while let Some(line) = out_rx.recv().await {
-        if write_line(&mut write_half, &line).await.is_err() {
-            break;
+    let mut last_open_err: Option<String> = None;
+    for (attempt_idx, cam_cfg) in attempt_cfgs.iter().enumerate() {
+        let has_fallback = attempt_idx + 1 < attempt_cfgs.len();
+        let (cam, _) = match state.acquire_camera_for_scan(cam_cfg).await {
+            Ok(c) => c,
+            Err(e) => {
+                if has_fallback && !is_fail_closed_pin_error(&e) {
+                    warn!(error = %e, "guided enroll auto IR camera open failed; falling back to RGB");
+                    last_open_err = Some(format!("device_error: {e}"));
+                    continue;
+                }
+                let _ = out_tx.send(send_err(&format!("device_error: {e}"))).await;
+                last_open_err = None;
+                break;
+            }
+        };
+        let _cleanup = crate::ScanCleanupGuard {
+            state: state.clone(),
+        };
+
+        let engine_c = engine.clone();
+        let templates_dir_c = templates_dir.clone();
+        let model_sha256_c = model_sha256.clone();
+        let master_key_c = master_key.clone();
+        let user_c = user.clone();
+        let out_tx_c = out_tx.clone();
+        let state_c = state.clone();
+
+        let (loop_res, returned_rx) = tokio::task::spawn_blocking(move || {
+            let res = run_guided_loop(
+                cam,
+                &engine_c,
+                &user_c,
+                &templates_dir_c,
+                &model_sha256_c,
+                &master_key_c,
+                total_passes,
+                has_fallback,
+                &mut cmd_rx,
+                &out_tx_c,
+            );
+            (res, cmd_rx)
+        })
+        .await
+        .expect("guided enroll worker panicked");
+        cmd_rx = returned_rx;
+        drop(_cleanup);
+
+        match loop_res {
+            GuidedLoopOutcome::Finished => {
+                last_open_err = None;
+                break;
+            }
+            GuidedLoopOutcome::IrEmitterOffFallback => {
+                state_c.set_ir_emitter_off(true);
+                warn!(
+                    user = %user,
+                    "guided enroll IR frames pitch black (emitter off); falling back to RGB"
+                );
+                continue;
+            }
         }
     }
 
+    if let Some(err) = last_open_err {
+        let _ = out_tx.send(send_err(&err)).await;
+    }
+    drop(out_tx);
     cmd_task.abort();
-    let _ = worker.await;
+    let _ = writer_task.await;
     info!(user = %payload.user, "guided enrollment session closed");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuidedLoopOutcome {
+    Finished,
+    IrEmitterOffFallback,
 }
 
 async fn write_line(write_half: &mut tokio::net::unix::OwnedWriteHalf, line: &str) -> std::io::Result<()> {
@@ -411,9 +459,10 @@ fn run_guided_loop(
     model_sha256: &str,
     master_key: &[u8; 32],
     total_passes: u8,
+    allow_ir_fallback: bool,
     cmd_rx: &mut mpsc::Receiver<ControlSignal>,
     out_tx: &mpsc::Sender<String>,
-) {
+) -> GuidedLoopOutcome {
     let _ = cam.drain_stale();
     let started = Instant::now();
     let mut crop_tracker = CropTracker::new();
@@ -421,6 +470,7 @@ fn run_guided_loop(
     let mut stage = Stage::Positioning;
     let mut pass: u8 = 1;
     let mut steady_count: usize = 0;
+    let mut missed_pos_frames: usize = 0;
     let mut yaw_samples: Vec<f32> = Vec::with_capacity(8);
     let mut pitch_samples: Vec<f32> = Vec::with_capacity(8);
     let mut baseline_yaw: f32 = 0.0;
@@ -434,8 +484,7 @@ fn run_guided_loop(
     } else {
         FrameModality::Rgb
     };
-    let mut ir_emitter_off_frames: usize = 0;
-    let mut saw_lit_ir = false;
+    let mut ir_strobe = IrStrobeTracker::new(10);
 
     let mut sectors_mask: u32 = 0;
     let mut smooth_dx: f32 = 0.0;
@@ -454,7 +503,7 @@ fn run_guided_loop(
             match sig {
                 ControlSignal::Cancel => {
                     cam.close();
-                    return;
+                    return GuidedLoopOutcome::Finished;
                 }
                 ControlSignal::Continue => {
                     if stage == Stage::Pass1Complete {
@@ -479,7 +528,7 @@ fn run_guided_loop(
                             total_passes,
                             &emit,
                         );
-                        return;
+                        return GuidedLoopOutcome::Finished;
                     }
                 }
             }
@@ -491,7 +540,7 @@ fn run_guided_loop(
                 "type": "error",
                 "error": "enrollment_timeout",
             }));
-            return;
+            return GuidedLoopOutcome::Finished;
         }
 
         if got_first_frame {
@@ -512,9 +561,27 @@ fn run_guided_loop(
                         "type": "error",
                         "error": "device_error: camera timed out waiting for frames",
                     }));
-                    return;
+                    return GuidedLoopOutcome::Finished;
                 }
                 continue;
+            }
+            Err(CaptureError::EndOfStream) => {
+                cam.close();
+                if active_modality.is_ir() && ir_strobe.emitter_never_lit() {
+                    if allow_ir_fallback {
+                        return GuidedLoopOutcome::IrEmitterOffFallback;
+                    }
+                    let _ = emit(serde_json::json!({
+                        "type": "error",
+                        "error": "ir_emitter_off: IR camera frames are dark — enable IR emitter (e.g. linux-enable-ir-emitter) or run `miru ir off`",
+                    }));
+                } else {
+                    let _ = emit(serde_json::json!({
+                        "type": "error",
+                        "error": "device_error: camera stream ended unexpectedly",
+                    }));
+                }
+                return GuidedLoopOutcome::Finished;
             }
             Err(e) => {
                 warn!(error = %e, "camera frame read failed during guided enroll");
@@ -523,27 +590,32 @@ fn run_guided_loop(
                     "type": "error",
                     "error": format!("device_error: {e}"),
                 }));
-                return;
+                return GuidedLoopOutcome::Finished;
             }
         };
 
         active_modality = frame.modality;
         let pad_threshold = engine.pad_threshold_for_modality(frame.modality);
         if frame.modality.is_ir() {
-            if is_ir_frame_emitter_off(&frame.rgb) {
-                ir_emitter_off_frames += 1;
-                if !saw_lit_ir && ir_emitter_off_frames >= 10 {
+            match ir_strobe.observe(&frame.rgb) {
+                IrStrobeAction::Process => {}
+                IrStrobeAction::SkipDarkFrame => {
+                    // Skip strobed IR emitter-off frames so the preview never flashes black
+                    // and Positioning does not bounce between "Position your face" and "Hold still…".
+                    continue;
+                }
+                IrStrobeAction::EmitterOffAbort => {
                     warn!("IR frames appear all-black during guided enroll (emitter off)");
                     cam.close();
+                    if allow_ir_fallback {
+                        return GuidedLoopOutcome::IrEmitterOffFallback;
+                    }
                     let _ = emit(serde_json::json!({
                         "type": "error",
                         "error": "ir_emitter_off: IR camera frames are dark — enable IR emitter (e.g. linux-enable-ir-emitter) or run `miru ir off`",
                     }));
-                    return;
+                    return GuidedLoopOutcome::Finished;
                 }
-            } else {
-                saw_lit_ir = true;
-                ir_emitter_off_frames = 0;
             }
         }
 
@@ -569,6 +641,7 @@ fn run_guided_loop(
                 let (pos_hint, good) = positioning_hint(det.as_ref(), frame.width, frame.height);
                 hint = pos_hint.to_string();
                 if good && let Some(d) = det.as_ref() {
+                    missed_pos_frames = 0;
                     if let Some((yr, pr)) = raw_yaw_pitch(&d.kps5) {
                         steady_count += 1;
                         yaw_samples.push(yr);
@@ -633,11 +706,17 @@ fn run_guided_loop(
                         }
                     }
                 } else {
-                    steady_count = 0;
-                    yaw_samples.clear();
-                    pitch_samples.clear();
-                    if !baseline_pad_passed {
-                        last_baseline_pad = None;
+                    missed_pos_frames += 1;
+                    if missed_pos_frames >= 3 {
+                        steady_count = 0;
+                        yaw_samples.clear();
+                        pitch_samples.clear();
+                        if !baseline_pad_passed {
+                            last_baseline_pad = None;
+                        }
+                    } else if steady_count > 0 {
+                        // Keep prompt stable across a single transient dropped frame.
+                        hint = "Hold still…".to_string();
                     }
                 }
             }
@@ -755,7 +834,7 @@ fn run_guided_loop(
                                     total_passes,
                                     &emit,
                                 );
-                                return;
+                                return GuidedLoopOutcome::Finished;
                             }
                         }
                     }
@@ -786,7 +865,7 @@ fn run_guided_loop(
         });
         if !emit(msg) {
             cam.close();
-            return;
+            return GuidedLoopOutcome::Finished;
         }
     }
 }

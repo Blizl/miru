@@ -201,10 +201,22 @@ lockout_seconds = 300
 #[test]
 fn daemon_and_cli_ir_auto_toggle_mismatch_emitter_fallback_and_rgb_regression_e2e() {
     let root = repo_root();
-    let models_dir = root.join("benchmarks/assets/models");
-    let sample_face = root.join("benchmarks/assets/datasets/celeba_spoof/test/live/9760_526108.png");
+    let models_dir = if root.join("benchmarks/assets/models/scrfd_2.5g_bnkps.onnx").is_file() {
+        root.join("benchmarks/assets/models")
+    } else if Path::new("/var/lib/miru/models/scrfd_2.5g_bnkps.onnx").is_file() {
+        PathBuf::from("/var/lib/miru/models")
+    } else {
+        root.join("models")
+    };
+    let sample_face = [
+        root.join("benchmarks/assets/datasets/celeba_spoof/test/live/9760_526108.png"),
+        root.join("benchmarks/assets/datasets/lfw/lfw_funneled/AJ_Cook/AJ_Cook_0001.jpg"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| root.join("benchmarks/assets/datasets/celeba_spoof/test/live/9760_526108.png"));
     if !sample_face.is_file() || !models_dir.join("scrfd_2.5g_bnkps.onnx").is_file() {
-        eprintln!("[SKIP] local ONNX models or celeba_spoof face sample not present");
+        eprintln!("[SKIP] local ONNX models or face sample not present");
         return;
     }
 
@@ -559,5 +571,129 @@ fn daemon_and_cli_ir_auto_toggle_mismatch_emitter_fallback_and_rgb_regression_e2
         assert_eq!(ver["ok"], true);
         assert_eq!(ver["payload"]["outcome"], "unlocked");
         assert_eq!(ver["payload"]["modality"], "rgb");
+    }
+
+    // =========================================================================
+    // Scenario E: Strobed IR camera (alternating lit / black / dim-ambient)
+    //             must advance guided enrollment without flashing AND unlock cleanly
+    // =========================================================================
+    {
+        let work = tmp.path().join("scen_e");
+        let seq = work.join("seq");
+        fs::create_dir_all(&seq).unwrap();
+
+        // Build a bright IR face centered in a 320x320 frame so positioning_hint passes.
+        let mut lit_canvas = image::RgbImage::from_pixel(320, 320, image::Rgb([110, 110, 110]));
+        let resized_ir = image::imageops::resize(
+            &ir_img,
+            200,
+            200,
+            image::imageops::FilterType::Triangle,
+        );
+        for (x, y, px) in resized_ir.enumerate_pixels() {
+            let v = px[0].saturating_add(30);
+            lit_canvas.put_pixel(x + 60, y + 60, image::Rgb([v, v, v]));
+        }
+        lit_canvas.save(seq.join("ir_lit.png")).unwrap();
+
+        let black_canvas = image::RgbImage::from_pixel(320, 320, image::Rgb([0, 0, 0]));
+        black_canvas.save(seq.join("ir_black.png")).unwrap();
+
+        // Dim ambient strobe-off frame (~22 luma, non-zero variance so it bypasses pitch-black check)
+        let mut dim_canvas = image::RgbImage::new(320, 320);
+        for (x, y, px) in dim_canvas.enumerate_pixels_mut() {
+            let v = 18u8 + (((x + y) % 10) as u8);
+            *px = image::Rgb([v, v, v]);
+        }
+        dim_canvas.save(seq.join("ir_dim.png")).unwrap();
+
+        // Alternate lit, black, and dim-ambient strobe-off frames.
+        fs::write(
+            seq.join("manifest.json"),
+            r#"{
+                "modality": "ir_gray8",
+                "frames": [
+                    "ir_lit.png", "ir_black.png",
+                    "ir_lit.png", "ir_dim.png",
+                    "ir_lit.png", "ir_black.png",
+                    "ir_lit.png", "ir_dim.png",
+                    "ir_lit.png", "ir_black.png"
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let (cfg_path, sock_dir, _) =
+            write_test_config(&work, &models_dir, &seq, "ir", true);
+        let _daemon = spawn_mirud(&cfg_path, &sock_dir);
+        let auth_sock = sock_dir.join("auth.sock");
+        let ctl_sock = sock_dir.join("ctl.sock");
+
+        // 1. Guided enrollment over strobed IR must skip dark/dim frames (no "Position your face"
+        //    flash) and cleanly transition from "positioning" -> "scanning".
+        {
+            let mut stream = UnixStream::connect(&ctl_sock).expect("connect ctl.sock for guided");
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let req = serde_json::json!({
+                "verb": "enroll_guided",
+                "payload": {"user": user, "passes": 1}
+            });
+            writeln!(stream, "{req}").unwrap();
+            stream.flush().unwrap();
+
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut saw_scanning = false;
+            let mut saw_position_flash = false;
+            let mut line = String::new();
+            for _ in 0..16 {
+                line.clear();
+                let n = reader.read_line(&mut line).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                let msg: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+                if msg["type"] == "frame" {
+                    let hint = msg["hint"].as_str().unwrap_or("");
+                    if hint.contains("Position your face") {
+                        saw_position_flash = true;
+                    }
+                    if msg["stage"] == "scanning" {
+                        saw_scanning = true;
+                        let _ = writeln!(stream, r#"{{"cmd":"cancel"}}"#);
+                        let _ = stream.flush();
+                        break;
+                    }
+                } else if msg["type"] == "error" {
+                    panic!("unexpected guided enroll error on strobed IR: {msg}");
+                }
+            }
+            assert!(
+                !saw_position_flash,
+                "strobed IR dark frames leaked into guided enroll as 'Position your face' flash"
+            );
+            assert!(
+                saw_scanning,
+                "guided enroll failed to advance past positioning on strobed IR stream"
+            );
+        }
+
+        // 2. Headless enroll + authenticate over strobed IR must unlock (not spoof_denied).
+        let enr = send_rpc(
+            &ctl_sock,
+            &serde_json::json!({"verb": "enroll", "payload": {"user": user, "captures": 2}}),
+        );
+        assert_eq!(enr["ok"], true, "strobed IR enroll failed: {enr}");
+        assert_eq!(enr["payload"]["modality"], "ir");
+
+        let ver = send_rpc(
+            &auth_sock,
+            &serde_json::json!({
+                "verb": "authenticate",
+                "payload": {"user": user, "service": "omarchy-lock-password", "flash_capable": false}
+            }),
+        );
+        assert_eq!(ver["ok"], true, "strobed IR auth failed: {ver}");
+        assert_eq!(ver["payload"]["outcome"], "unlocked", "strobed IR auth verdict: {ver}");
+        assert_eq!(ver["payload"]["modality"], "ir");
     }
 }

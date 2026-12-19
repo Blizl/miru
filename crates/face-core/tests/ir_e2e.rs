@@ -19,10 +19,12 @@ use face_core::capture::{
     CamStreamFormat, CameraSession, CaptureError, LibcameraCamera, camera_config_for_auto_ir_probe,
 };
 use face_core::capture::{
-    FrameModality, V4L2_PIX_FMT_GREY, V4L2_PIX_FMT_Y10, V4L2_PIX_FMT_Y12, V4L2_PIX_FMT_Y16,
+    FrameModality, IrStrobeAction, IrStrobeTracker, V4L2_PIX_FMT_GREY, V4L2_PIX_FMT_MJPEG,
+    V4L2_PIX_FMT_Y10, V4L2_PIX_FMT_Y12, V4L2_PIX_FMT_Y16, V4L2_PIX_FMT_YUYV,
     decode_v4l2_planes_to_rgb24, detect_ir_camera_available_with_sysfs,
     filter_and_rank_libcamera_cameras, frame_modality_for_v4l2_pixfmt, is_ir_frame_emitter_off,
-    is_supported_v4l2_pixfmt_for_modality, parse_cam_list_output, y16_to_rgb24_adaptive,
+    is_supported_v4l2_pixfmt_for_modality, parse_cam_list_output, resolve_v4l2_frame_modality,
+    y16_to_rgb24_adaptive,
 };
 #[cfg(feature = "test-camera")]
 use face_core::config::PadModelConfig;
@@ -814,4 +816,87 @@ fn ir_production_selection_and_onnx_model_routing() {
         cfg.pad.effective_threshold(FrameModality::IrGray8),
         inf_ir.pad_score
     );
+}
+
+#[test]
+fn yuyv_mjpeg_ir_camera_modality_y16_hot_pixel_and_strobe_tracker() {
+    // 1. Hardware IR nodes exposing YUYV/MJPEG (common on ThinkPad/Dell/HP/Lenovo UVC IR)
+    //    must be classified as IrGray8 when opened in IR mode, while RGB cards stay Rgb.
+    assert_eq!(
+        resolve_v4l2_frame_modality(V4L2_PIX_FMT_YUYV, CameraModality::Ir, "Integrated IR Camera"),
+        FrameModality::IrGray8
+    );
+    assert_eq!(
+        resolve_v4l2_frame_modality(V4L2_PIX_FMT_MJPEG, CameraModality::Ir, "USB2.0 HD IR UVC WebCam"),
+        FrameModality::IrGray8
+    );
+    assert_eq!(
+        resolve_v4l2_frame_modality(V4L2_PIX_FMT_YUYV, CameraModality::Ir, "Integrated Webcam"),
+        FrameModality::Rgb
+    );
+    assert_eq!(
+        resolve_v4l2_frame_modality(V4L2_PIX_FMT_YUYV, CameraModality::Rgb, "Integrated IR Camera"),
+        FrameModality::Rgb
+    );
+    assert_eq!(
+        resolve_v4l2_frame_modality(V4L2_PIX_FMT_GREY, CameraModality::Auto, "Camera"),
+        FrameModality::IrGray8
+    );
+    assert_eq!(
+        resolve_v4l2_frame_modality(V4L2_PIX_FMT_Y16, CameraModality::Auto, "Camera"),
+        FrameModality::IrGray16
+    );
+
+    // 2. Dark 10-bit Y16 strobe-off frame with a few hot sensor pixels must NOT be stretched
+    //    into bright noise; it must remain dark so emitter-off detection catches it.
+    let (w, h) = (32u32, 32u32);
+    let mut y16_dark = Vec::with_capacity((w * h * 2) as usize);
+    for i in 0..(w * h) {
+        let v: u16 = if i < 3 {
+            120 // 3 isolated hot pixels
+        } else {
+            ((i % 18) + 2) as u16 // dark noise floor 2..19 out of 1023
+        };
+        y16_dark.extend_from_slice(&v.to_le_bytes());
+    }
+    let decoded = y16_to_rgb24_adaptive(&y16_dark, w, h, w * 2);
+    assert!(
+        is_ir_frame_emitter_off(&decoded),
+        "dark Y16 frame with isolated hot pixels should still be classified emitter-off"
+    );
+
+    // 3. IrStrobeTracker skips both pitch-black and dim ambient (<45% of peak) strobe-off frames.
+    let make_frame = |luma: u8, jitter: u8| -> Vec<u8> {
+        let mut buf = Vec::with_capacity(64 * 64 * 3);
+        for i in 0..(64 * 64) {
+            let v = luma.saturating_add(if i % 2 == 0 { jitter } else { 0 });
+            buf.extend_from_slice(&[v, v, v]);
+        }
+        buf
+    };
+    let lit = make_frame(130, 10);
+    let black = make_frame(0, 0);
+    let dim_ambient = make_frame(24, 8); // NOT pitch-black (mean ~28, std ~4), still strobe-off
+
+    let mut tracker = IrStrobeTracker::new(8);
+    assert_eq!(tracker.observe(&lit), IrStrobeAction::Process);
+    assert_eq!(tracker.observe(&black), IrStrobeAction::SkipDarkFrame);
+    assert_eq!(tracker.observe(&lit), IrStrobeAction::Process);
+    assert_eq!(tracker.observe(&dim_ambient), IrStrobeAction::SkipDarkFrame);
+    assert_eq!(tracker.observe(&lit), IrStrobeAction::Process);
+    assert!(!tracker.emitter_never_lit());
+
+    // 4. Sustained dim shift (12+ frames) re-baselines cleanly instead of deadlocking.
+    for _ in 0..11 {
+        assert_eq!(tracker.observe(&dim_ambient), IrStrobeAction::SkipDarkFrame);
+    }
+    assert_eq!(tracker.observe(&dim_ambient), IrStrobeAction::Process);
+
+    // 5. Persistent emitter-off from startup aborts at initial_dark_limit.
+    let mut dead_tracker = IrStrobeTracker::new(8);
+    for _ in 0..7 {
+        assert_eq!(dead_tracker.observe(&black), IrStrobeAction::SkipDarkFrame);
+    }
+    assert_eq!(dead_tracker.observe(&black), IrStrobeAction::EmitterOffAbort);
+    assert!(dead_tracker.emitter_never_lit());
 }

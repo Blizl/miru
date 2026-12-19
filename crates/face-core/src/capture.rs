@@ -772,9 +772,11 @@ pub fn y16_to_rgb24_adaptive(src: &[u8], width: u32, height: u32, stride: u32) -
     let hi = ((b99 as u32 * bit_ceil) / (BINS as u32 - 1)).max(lo);
 
     // Guard against amplifying pitch-black emitter-off sensor noise or flat uniform frames.
-    let min_signal = (bit_ceil / 32).max(1);
+    // Use the 99th-percentile `hi` (not single-pixel `max_val`) so a few hot sensor pixels
+    // on a dark strobe-off Y16 frame never trigger full-range noise stretching.
+    let min_signal = (bit_ceil / 16).max(1);
     let min_span = (bit_ceil / 64).max(1);
-    let use_stretch = (max_val as u32) >= min_signal && hi.saturating_sub(lo) >= min_span;
+    let use_stretch = hi >= min_signal && hi.saturating_sub(lo) >= min_span;
     let span = hi.saturating_sub(lo).max(1);
 
     for row in 0..h {
@@ -845,6 +847,96 @@ pub fn is_ir_frame_emitter_off(rgb: &[u8]) -> bool {
     (mean < 4.0 && p99 < 12) || (mean < 12.0 && std < 2.0)
 }
 
+/// Fast strided mean luma estimate (`0.0..=255.0`) used for IR strobe-off detection.
+pub fn frame_mean_luma(rgb: &[u8]) -> f32 {
+    let n_pixels = rgb.len() / 3;
+    if n_pixels == 0 {
+        return 0.0;
+    }
+    let step = if n_pixels > 4096 { 4 } else { 1 };
+    let mut sum = 0.0f64;
+    let mut count = 0u64;
+    let mut px = 0usize;
+    while px < n_pixels {
+        let i = px * 3;
+        let luma =
+            0.299 * rgb[i] as f64 + 0.587 * rgb[i + 1] as f64 + 0.114 * rgb[i + 2] as f64;
+        sum += luma;
+        count += 1;
+        px += step;
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum / count as f64) as f32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrStrobeAction {
+    /// Lit IR frame; process normally.
+    Process,
+    /// Pitch-black or dim emitter-off strobe frame; skip without resetting state or tripping PAD.
+    SkipDarkFrame,
+    /// No lit IR frame arrived within the initial warmup window (IR emitter likely disabled).
+    EmitterOffAbort,
+}
+
+/// Filters strobed IR emitter-off frames (both pitch-black frames in dark rooms and dim
+/// ambient frames `< 45%` of peak lit IR brightness in lit rooms) across verification and
+/// enrollment sessions.
+#[derive(Debug, Clone)]
+pub struct IrStrobeTracker {
+    initial_dark_limit: usize,
+    dark_streak: usize,
+    dim_streak: usize,
+    saw_lit: bool,
+    peak_luma: f32,
+}
+
+impl IrStrobeTracker {
+    pub fn new(initial_dark_limit: usize) -> Self {
+        Self {
+            initial_dark_limit: initial_dark_limit.max(1),
+            dark_streak: 0,
+            dim_streak: 0,
+            saw_lit: false,
+            peak_luma: 0.0,
+        }
+    }
+
+    pub fn observe(&mut self, rgb: &[u8]) -> IrStrobeAction {
+        if is_ir_frame_emitter_off(rgb) {
+            self.dark_streak += 1;
+            if !self.saw_lit && self.dark_streak >= self.initial_dark_limit {
+                return IrStrobeAction::EmitterOffAbort;
+            }
+            return IrStrobeAction::SkipDarkFrame;
+        }
+
+        let luma = frame_mean_luma(rgb);
+        if self.saw_lit && self.peak_luma >= 45.0 && luma < self.peak_luma * 0.45 {
+            self.dim_streak += 1;
+            if self.dim_streak < 12 {
+                return IrStrobeAction::SkipDarkFrame;
+            }
+            // Sustained dimmer scene (e.g. user stepped back): re-baseline cleanly.
+            self.peak_luma = luma;
+            self.dim_streak = 0;
+        } else {
+            self.saw_lit = true;
+            self.dark_streak = 0;
+            self.dim_streak = 0;
+            self.peak_luma = self.peak_luma.max(luma);
+        }
+        IrStrobeAction::Process
+    }
+
+    pub fn emitter_never_lit(&self) -> bool {
+        !self.saw_lit && self.dark_streak > 0
+    }
+}
+
 pub fn is_ir_v4l2_pixfmt(pixfmt: u32) -> bool {
     matches!(
         pixfmt,
@@ -858,6 +950,29 @@ pub fn frame_modality_for_v4l2_pixfmt(pixfmt: u32) -> FrameModality {
         V4L2_PIX_FMT_Y16 | V4L2_PIX_FMT_Y10 | V4L2_PIX_FMT_Y12 => FrameModality::IrGray16,
         _ => FrameModality::Rgb,
     }
+}
+
+/// Resolves the effective `FrameModality` for an open V4L2 device.
+///
+/// Native monochrome formats (`GREY`/`Y16`/`Y10`/`Y12`) always map to IR. Many laptop IR
+/// cameras (ThinkPad/Dell/HP/Lenovo UVC IR modules) pack monochrome IR inside `YUYV` or `MJPG`;
+/// when opened with `CameraModality::Ir` on a kernel-verified IR device card name, classify
+/// those frames as `IrGray8` so IR PAD and strobe filtering apply instead of RGB PAD.
+pub fn resolve_v4l2_frame_modality(
+    pixelformat: u32,
+    requested_modality: CameraModality,
+    card_name: &str,
+) -> FrameModality {
+    let by_fmt = frame_modality_for_v4l2_pixfmt(pixelformat);
+    if by_fmt.is_ir() {
+        return by_fmt;
+    }
+    if requested_modality == CameraModality::Ir
+        && camera_pin::is_ir_or_depth_sensor_name(card_name)
+    {
+        return FrameModality::IrGray8;
+    }
+    FrameModality::Rgb
 }
 
 /// Decodes raw V4L2 single-planar or multi-planar frame slices into packed RGB24.
@@ -1024,6 +1139,7 @@ pub struct V4l2Camera {
     pub width: u32,
     pub height: u32,
     pub pixelformat: u32,
+    frame_modality: FrameModality,
     buf_type: u32,
     num_planes: usize,
     strides: [u32; VIDEO_MAX_PLANES],
@@ -1253,12 +1369,15 @@ impl V4l2Camera {
             });
         }
 
+        let frame_modality =
+            resolve_v4l2_frame_modality(pixelformat, config.modality, &pin_info.card);
         let mut cam = Self {
             fd: Some(fd),
             pin_info,
             width,
             height,
             pixelformat,
+            frame_modality,
             buf_type,
             num_planes,
             strides,
@@ -1441,7 +1560,7 @@ impl V4l2Camera {
         let (rgb, width, height) = decode_res?;
         q_res?;
 
-        let modality = frame_modality_for_v4l2_pixfmt(self.pixelformat);
+        let modality = self.frame_modality;
 
         Ok((
             CapturedFrame {
@@ -3856,7 +3975,7 @@ impl CameraSession {
 
     pub fn is_ir(&self) -> bool {
         match self {
-            Self::V4l2(c) => is_ir_v4l2_pixfmt(c.pixelformat),
+            Self::V4l2(c) => c.frame_modality.is_ir(),
             Self::Libcamera(c) => frame_modality_for_cam_format(&c.format.pixelformat).is_ir(),
             Self::Pipewire(_) => false,
             #[cfg(feature = "test-camera")]

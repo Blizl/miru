@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::attention::AttentionRejectReason;
 use crate::capture::{
-    CameraSession, CaptureError, CapturedFrame, FrameModality, is_ir_frame_emitter_off,
+    CameraSession, CaptureError, CapturedFrame, FrameModality, IrStrobeAction, IrStrobeTracker,
 };
 use crate::config::FaceConfig;
 use crate::inference::{
@@ -251,8 +251,7 @@ pub fn run_verification_scan_timed(
     let mut frame2_dino_carry: Option<Frame2DinoCarry> = None;
     let mut att_verified_bbox: Option<[f32; 4]> = None;
     let mut last_frame_modality = FrameModality::Rgb;
-    let mut ir_emitter_off_frames = 0usize;
-    let mut saw_lit_ir_frame = false;
+    let mut ir_strobe = IrStrobeTracker::new(8);
 
     let mut emit_progress = |prog: ScanProgress| {
         let Some(cb) = on_progress.as_deref_mut() else {
@@ -312,17 +311,15 @@ pub fn run_verification_scan_timed(
         timing.modality = Some(frame.modality);
 
         if frame.modality.is_ir() {
-            if is_ir_frame_emitter_off(&frame.rgb) {
-                ir_emitter_off_frames += 1;
-                if !saw_lit_ir_frame && ir_emitter_off_frames >= 3 {
+            match ir_strobe.observe(&frame.rgb) {
+                IrStrobeAction::Process => {}
+                IrStrobeAction::SkipDarkFrame => continue,
+                IrStrobeAction::EmitterOffAbort => {
                     return Ok(ScanDecision::IrEmitterOff {
                         frames: frames_seen,
                     });
                 }
-                continue;
             }
-            saw_lit_ir_frame = true;
-            ir_emitter_off_frames = 0;
         }
 
         let tmpl_mod = template.normalized_modality();
@@ -504,7 +501,7 @@ pub fn run_verification_scan_timed(
 
     if consecutive_ok < required_consecutive {
         if !any_face_seen {
-            if ir_emitter_off_frames > 0 && !saw_lit_ir_frame {
+            if ir_strobe.emitter_never_lit() {
                 return Ok(ScanDecision::IrEmitterOff {
                     frames: frames_seen,
                 });
@@ -732,8 +729,7 @@ pub fn capture_enrollment_embeddings_with_diag(
     let mut faces_seen = 0usize;
     let mut pad_passed = 0usize;
     let mut best_pad_score: Option<f32> = None;
-    let mut ir_emitter_off_frames = 0usize;
-    let mut saw_lit_ir = false;
+    let mut ir_strobe = IrStrobeTracker::new(8);
 
     while embeddings.len() < captures && Instant::now() < deadline {
         match camera.next_latest_frame(1000) {
@@ -741,9 +737,10 @@ pub fn capture_enrollment_embeddings_with_diag(
                 modality = frame.modality;
                 pad_threshold = engine.pad_threshold_for_modality(frame.modality);
                 if frame.modality.is_ir() {
-                    if is_ir_frame_emitter_off(&frame.rgb) {
-                        ir_emitter_off_frames += 1;
-                        if !saw_lit_ir && ir_emitter_off_frames >= 3 {
+                    match ir_strobe.observe(&frame.rgb) {
+                        IrStrobeAction::Process => {}
+                        IrStrobeAction::SkipDarkFrame => continue,
+                        IrStrobeAction::EmitterOffAbort => {
                             return Ok(EnrollmentCaptureDiag {
                                 embeddings,
                                 faces_seen,
@@ -754,10 +751,7 @@ pub fn capture_enrollment_embeddings_with_diag(
                                 ir_emitter_off: true,
                             });
                         }
-                        continue;
                     }
-                    saw_lit_ir = true;
-                    ir_emitter_off_frames = 0;
                 }
                 if let Some(inf) = engine.infer_frame_with_attention_and_modality(
                     &frame.rgb,
@@ -782,7 +776,7 @@ pub fn capture_enrollment_embeddings_with_diag(
             Err(e) => return Err(PipelineError::Capture(e)),
         }
     }
-    let ir_emitter_off = faces_seen == 0 && ir_emitter_off_frames > 0 && !saw_lit_ir;
+    let ir_emitter_off = faces_seen == 0 && ir_strobe.emitter_never_lit();
     Ok(EnrollmentCaptureDiag {
         embeddings,
         faces_seen,
