@@ -671,30 +671,49 @@ def augment_webcam_and_crop(
         small = cv2.resize(crop, (target_sz, target_sz), interpolation=cv2.INTER_AREA)
         crop = cv2.resize(small, (224, 224), interpolation=cv2.INTER_LINEAR)
 
-    # 6. Gamma / exposure / white-balance jitter (0.55 - 1.50)
+    # Decide symmetric harsh-lighting mode before Step 6 so we don't stack harsh
+    # dark gamma/contrast on top of glare/side-light (applied identically to live & spoof).
+    lit_mode = "none"
+    if backlit_aug and sidelight_aug:
+        u_lit = float(rng.random())
+        both_prob = min(0.03, 0.25 * min(backlit_prob, sidelight_prob))
+        if u_lit < backlit_prob:
+            lit_mode = "backlit"
+        elif u_lit < backlit_prob + sidelight_prob:
+            lit_mode = "sidelight"
+        elif u_lit < backlit_prob + sidelight_prob + both_prob:
+            lit_mode = "both"
+    elif backlit_aug and rng.random() < backlit_prob:
+        lit_mode = "backlit"
+    elif sidelight_aug and rng.random() < sidelight_prob:
+        lit_mode = "sidelight"
+
+    # 6. Gamma / exposure / white-balance jitter (milder when harsh lighting fires
+    #    so dim frames aren't double-crushed into washed-out mud)
     if rng.random() < 0.80:
-        gamma = float(rng.uniform(0.55, 1.50))
+        if lit_mode != "none":
+            gamma = float(rng.uniform(0.85, 1.20))
+            contrast = float(rng.uniform(0.92, 1.08))
+            bias = float(rng.uniform(-5.0, 5.0))
+        else:
+            gamma = float(rng.uniform(0.55, 1.50))
+            contrast = float(rng.uniform(0.85, 1.15))
+            bias = float(rng.uniform(-10.0, 10.0))
         inv_gamma = 1.0 / gamma
         lut = np.clip(((np.arange(256, dtype=np.float32) / 255.0) ** inv_gamma) * 255.0, 0, 255).astype(np.uint8)
         crop = cv2.LUT(crop, lut)
         # Subtle white-balance / contrast jitter
         f_img = crop.astype(np.float32)
         gains = rng.uniform(0.90, 1.10, size=(1, 1, 3)).astype(np.float32)
-        contrast = float(rng.uniform(0.85, 1.15))
-        bias = float(rng.uniform(-10.0, 10.0))
         mean_val = f_img.mean(axis=(0, 1), keepdims=True)
         f_img = (f_img - mean_val) * contrast + mean_val
         f_img = f_img * gains + bias
         crop = np.clip(f_img, 0.0, 255.0).astype(np.uint8)
 
-    # 6b. Optional backlit optical veiling glare (applied symmetrically to live & spoof
-    #     so models cannot use synthetic glare as a live-label shortcut; lens glare hits
-    #     the camera optics regardless of whether a live face or spoof is presented)
-    if backlit_aug and rng.random() < backlit_prob:
+    # 6b/6c. Symmetric backlit optical veiling glare and/or morning window side-light
+    if lit_mode in ("backlit", "both"):
         crop = apply_backlit_veiling_glare(crop, rng)
-
-    # 6c. Optional harsh directional window side-lighting (applied symmetrically to live & spoof)
-    if sidelight_aug and rng.random() < sidelight_prob:
+    if lit_mode in ("sidelight", "both"):
         crop = apply_sidelight_split(crop, rng)
 
     # 7. Random JPEG recompression (quality 55-95, mimicking 720p/1080p MJPG webcams)
@@ -731,6 +750,9 @@ class PadTrainDataset(Dataset):
         backlit_prob: float = 0.25,
         sidelight_aug: bool = False,
         sidelight_prob: float = 0.25,
+        lcc_live_weight: float = 1.3,
+        replay_weight: float = 2.0,
+        screen_photo_weight: float = 1.3,
     ):
         self.work_dir = work_dir
         self.records = records
@@ -739,6 +761,9 @@ class PadTrainDataset(Dataset):
         self.backlit_prob = backlit_prob
         self.sidelight_aug = sidelight_aug
         self.sidelight_prob = sidelight_prob
+        self.lcc_live_weight = lcc_live_weight
+        self.replay_weight = replay_weight
+        self.screen_photo_weight = screen_photo_weight
 
     def __len__(self) -> int:
         return len(self.records)
@@ -763,13 +788,12 @@ class PadTrainDataset(Dataset):
         tensor = rgb_uint8_to_half_tensor(rgb)
         # Class index convention matching Miru Rust daemon: 0 = live, 1 = spoof!
         target_cls = 0 if rec["label"] == 1 else 1
-        # Hard-replay loss upweighting (2x on screen_replay, 1.3x on screen_photo, 1.2x on lcc live)
         if rec["species"] == "screen_replay":
-            sample_w = 2.0
+            sample_w = self.replay_weight
         elif rec["species"] == "screen_photo":
-            sample_w = 1.3
+            sample_w = self.screen_photo_weight
         elif rec["dataset"] == "lcc_fasd" and rec["label"] == 1:
-            sample_w = 1.3
+            sample_w = self.lcc_live_weight
         else:
             sample_w = 1.0
         return tensor, target_cls, sample_w
@@ -800,9 +824,18 @@ class HFClassifierWrapper(nn.Module):
 
 
 class Dinov2PadClassifier(nn.Module):
-    def __init__(self, repo_id: str = "facebook/dinov2-small", dropout: float = 0.15):
+    def __init__(self, repo_id: str = "facebook/dinov2-small", dropout: float = 0.15, freeze_early_blocks: int = 0):
         super().__init__()
         self.backbone = AutoModel.from_pretrained(repo_id)
+        if freeze_early_blocks > 0:
+            if hasattr(self.backbone, "embeddings"):
+                for p in self.backbone.embeddings.parameters():
+                    p.requires_grad = False
+            layers = getattr(getattr(self.backbone, "encoder", None), "layer", None)
+            if layers is not None:
+                for blk in list(layers)[:freeze_early_blocks]:
+                    for p in blk.parameters():
+                        p.requires_grad = False
         hidden = self.backbone.config.hidden_size
         self.drop = nn.Dropout(dropout)
         # Combine CLS + mean patch token for strong local texture (moire/print) + global pose cues
@@ -825,7 +858,11 @@ class TimmPadClassifier(nn.Module):
         return self.model(pixel_values)
 
 
-def build_backbone(backbone: str) -> tuple[nn.Module, float]:
+def build_backbone(
+    backbone: str,
+    dropout_override: Optional[float] = None,
+    freeze_early_blocks: int = 0,
+) -> tuple[nn.Module, float]:
     """Return (model outputting [B, 2] with index 0=live, 1=spoof, default_lr)."""
     if backbone == "molkaatb":
         m = AutoModelForImageClassification.from_pretrained("Molkaatb/Liveness_Vit", subfolder="checkpoint-1268")
@@ -839,11 +876,14 @@ def build_backbone(backbone: str) -> tuple[nn.Module, float]:
         )
         return HFClassifierWrapper(m), 3.0e-5
     if backbone == "dinov2_small":
-        return Dinov2PadClassifier("facebook/dinov2-small"), 3.5e-5
+        dr = dropout_override if dropout_override is not None else 0.15
+        return Dinov2PadClassifier("facebook/dinov2-small", dropout=dr, freeze_early_blocks=freeze_early_blocks), 3.5e-5
     if backbone == "convnext_tiny":
-        return TimmPadClassifier("convnext_tiny.fb_in22k_ft_in1k", drop_rate=0.2), 1.0e-4
+        dr = dropout_override if dropout_override is not None else 0.2
+        return TimmPadClassifier("convnext_tiny.fb_in22k_ft_in1k", drop_rate=dr), 1.0e-4
     if backbone == "eva02_tiny":
-        return TimmPadClassifier("eva02_tiny_patch14_224.mim_in22k_ft_in22k_in1k", drop_rate=0.15), 5.0e-5
+        dr = dropout_override if dropout_override is not None else 0.15
+        return TimmPadClassifier("eva02_tiny_patch14_224.mim_in22k_ft_in22k_in1k", drop_rate=dr), 5.0e-5
     raise ValueError(f"Unknown backbone: {backbone}")
 
 
@@ -982,6 +1022,12 @@ def train_backbone(
     backlit_prob: float = 0.25,
     sidelight_aug: bool = False,
     sidelight_prob: float = 0.25,
+    lcc_live_weight: float = 1.3,
+    replay_weight: float = 2.0,
+    screen_photo_weight: float = 1.3,
+    dropout_override: Optional[float] = None,
+    freeze_early_blocks: int = 0,
+    weight_decay: float = 0.05,
 ) -> Path:
     seed_everything(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -995,13 +1041,15 @@ def train_backbone(
     val_labels = {dn: eval_npz[f"{dn}_labels"][eval_npz[f"{dn}_val_m"]] for dn in ("celeba_spoof", "lcc_fasd")}
     val_species = {dn: eval_npz[f"{dn}_species"][eval_npz[f"{dn}_val_m"]] for dn in ("celeba_spoof", "lcc_fasd")}
 
-    model, default_lr = build_backbone(backbone)
+    model, default_lr = build_backbone(backbone, dropout_override=dropout_override, freeze_early_blocks=freeze_early_blocks)
     lr = lr_override if lr_override is not None else default_lr
     model.to(device)
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
+    n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6
     print(
-        f"\n=== Training {backbone} ({n_params:.1f}M params) | lr={lr} | epochs={epochs} | "
-        f"backlit_aug={backlit_aug} (p={backlit_prob:.2f}) | sidelight_aug={sidelight_aug} (p={sidelight_prob:.2f}) | device={device} ===",
+        f"\n=== Training {backbone} ({n_params:.1f}M params, {n_trainable:.1f}M trainable) | lr={lr} wd={weight_decay} | epochs={epochs} | "
+        f"backlit_aug={backlit_aug} (p={backlit_prob:.2f}) | sidelight_aug={sidelight_aug} (p={sidelight_prob:.2f}) | "
+        f"lcc_live_w={lcc_live_weight:.2f} replay_w={replay_weight:.2f} sp_w={screen_photo_weight:.2f} freeze={freeze_early_blocks} | device={device} ===",
         flush=True,
     )
 
@@ -1013,11 +1061,14 @@ def train_backbone(
         backlit_prob=backlit_prob,
         sidelight_aug=sidelight_aug,
         sidelight_prob=sidelight_prob,
+        lcc_live_weight=lcc_live_weight,
+        replay_weight=replay_weight,
+        screen_photo_weight=screen_photo_weight,
     )
     sampler = build_balanced_sampler(train_records, samples_per_epoch=samples_per_epoch)
     dl = DataLoader(ds, batch_size=batch_size, sampler=sampler, num_workers=8, pin_memory=True, persistent_workers=True, drop_last=True)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.05)
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=weight_decay)
     total_steps = epochs * len(dl)
     warmup_steps = max(len(dl) // 2, 1)
 
@@ -1294,6 +1345,42 @@ def main() -> None:
         default=0.20,
         help="Probability of applying directional side-lighting augmentation (default: 0.20)",
     )
+    parser.add_argument(
+        "--lcc-live-weight",
+        type=float,
+        default=1.3,
+        help="Loss sample weight for LCC-FASD live frames (default: 1.3)",
+    )
+    parser.add_argument(
+        "--replay-weight",
+        type=float,
+        default=2.0,
+        help="Loss sample weight for screen_replay spoof frames (default: 2.0)",
+    )
+    parser.add_argument(
+        "--screen-photo-weight",
+        type=float,
+        default=1.3,
+        help="Loss sample weight for CelebA screen_photo spoof frames (default: 1.3)",
+    )
+    parser.add_argument(
+        "--dropout",
+        type=float,
+        default=None,
+        help="Override head dropout rate (default: backbone default)",
+    )
+    parser.add_argument(
+        "--freeze-early-blocks",
+        type=int,
+        default=0,
+        help="Freeze embeddings + first N ViT blocks on dinov2_small to prevent small-dataset subject overfitting (default: 0)",
+    )
+    parser.add_argument(
+        "--weight-decay",
+        type=float,
+        default=0.05,
+        help="AdamW weight decay (default: 0.05)",
+    )
     args = parser.parse_args()
 
     if args.prepare_data:
@@ -1313,6 +1400,12 @@ def main() -> None:
             backlit_prob=args.backlit_prob,
             sidelight_aug=args.sidelight_aug,
             sidelight_prob=args.sidelight_prob,
+            lcc_live_weight=args.lcc_live_weight,
+            replay_weight=args.replay_weight,
+            screen_photo_weight=args.screen_photo_weight,
+            dropout_override=args.dropout,
+            freeze_early_blocks=args.freeze_early_blocks,
+            weight_decay=args.weight_decay,
         )
     if args.export:
         export_and_quantize(args.backbone, args.work_dir)
