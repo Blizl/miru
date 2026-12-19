@@ -592,6 +592,11 @@ impl DaemonState {
         self.display_ready_notify.notify_waiters();
     }
 
+    pub fn ui_subscribed_user(&self, conn_id: u64) -> Option<String> {
+        let guard = self.ui_clients.lock().expect("ui_clients mutex poisoned");
+        guard.get(&conn_id).and_then(|c| c.subscribed_user.clone())
+    }
+
     pub fn set_ui_lock_state(&self, conn_id: u64, locked: bool) {
         let was_locked;
         let now_locked;
@@ -993,6 +998,15 @@ impl DaemonState {
 
     pub fn broadcast_ui_state(&self, target_user: &str, target_uid: Option<u32>, state_str: &str) {
         self.broadcast_ui_state_detail(target_user, target_uid, state_str, None);
+    }
+
+    pub fn broadcast_ui_failed_or_locked(&self, target_user: &str, target_uid: Option<u32>) {
+        if let Some(rem_secs) = self.check_lockout(target_user) {
+            let detail = format!("locked_out:{rem_secs}");
+            self.broadcast_ui_state_detail(target_user, target_uid, "failed", Some(&detail));
+        } else {
+            self.broadcast_ui_state(target_user, target_uid, "failed");
+        }
     }
 
     pub fn broadcast_ui_state_detail(

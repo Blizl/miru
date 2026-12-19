@@ -998,6 +998,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
 
     // Check per-user lockout
     if let Some(rem_secs) = state.check_lockout(&payload.user) {
+        state.broadcast_ui_failed_or_locked(&payload.user, target_uid);
         let resp = auth_fail_json(
             "locked_out",
             &payload.user,
@@ -1066,6 +1067,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
         return;
     }
     if let Some(rem_secs) = state.check_lockout(&payload.user) {
+        state.broadcast_ui_failed_or_locked(&payload.user, target_uid);
         let resp = auth_fail_json(
             "locked_out",
             &payload.user,
@@ -1429,7 +1431,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     Some(inf_ms),
                     scan_modality_str,
                 );
-                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                state.broadcast_ui_failed_or_locked(&payload.user, target_uid);
                 if !is_test_service {
                     state.record_rapid_failure(&payload.user);
                 }
@@ -1473,7 +1475,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     Some(inf_ms),
                     scan_modality_str,
                 );
-                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                state.broadcast_ui_failed_or_locked(&payload.user, target_uid);
                 auth_fail_json_full(
                     "spoof_denied",
                     &payload.user,
@@ -1618,7 +1620,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     env.config.security.max_failures,
                     env.config.security.lockout_seconds,
                 );
-                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                state.broadcast_ui_failed_or_locked(&payload.user, target_uid);
                 auth_fail_json_full(
                     "flash_failed",
                     &payload.user,
@@ -1643,7 +1645,7 @@ async fn handle_auth_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                     env.config.security.max_failures,
                     env.config.security.lockout_seconds,
                 );
-                state.broadcast_ui_state(&payload.user, target_uid, "failed");
+                state.broadcast_ui_failed_or_locked(&payload.user, target_uid);
                 auth_fail_json_full(
                     "timed_out",
                     &payload.user,
@@ -2108,6 +2110,9 @@ async fn handle_ui_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 let _ = tx.send(ok_json(serde_json::json!({ "subscribed": payload.user })));
                 if let Some(detail) = state.active_scan_detail_for(&payload.user) {
                     let _ = tx.send(ui_state_event_detail("scanning", Some(&detail)));
+                } else if let Some(rem_secs) = state.check_lockout(&payload.user) {
+                    let detail = format!("locked_out:{rem_secs}");
+                    let _ = tx.send(ui_state_event_detail("failed", Some(&detail)));
                 }
             }
             "lock_state" => {
@@ -2117,6 +2122,14 @@ async fn handle_ui_conn(mut stream: UnixStream, state: Arc<DaemonState>) {
                 };
                 state.set_ui_lock_state(conn_id, payload.locked);
                 let _ = tx.send(ok_json(serde_json::json!({ "locked": payload.locked })));
+                if payload.locked {
+                    if let Some(sub_user) = state.ui_subscribed_user(conn_id) {
+                        if let Some(rem_secs) = state.check_lockout(&sub_user) {
+                            let detail = format!("locked_out:{rem_secs}");
+                            let _ = tx.send(ui_state_event_detail("failed", Some(&detail)));
+                        }
+                    }
+                }
             }
             "display_ready" => {
                 let Ok(payload) = serde_json::from_value::<DisplayReadyPayload>(req.payload) else {
