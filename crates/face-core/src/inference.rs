@@ -1371,16 +1371,15 @@ impl InferenceEngine {
         Ok((emb, t0.elapsed().as_secs_f64() * 1000.0))
     }
 
-    fn run_single_pad(
-        &self,
+    fn build_pad_blob(
         runner: &PadRunner,
         rgb: &[u8],
         w: usize,
         h: usize,
         bbox_xywh: [f32; 4],
-    ) -> Result<f32, InferenceError> {
+    ) -> Result<Array4<f32>, InferenceError> {
         let [pw, ph] = runner.spec.input_size;
-        let blob = silent_face_crop_nchw(
+        silent_face_crop_nchw(
             rgb,
             w,
             h,
@@ -1390,10 +1389,16 @@ impl InferenceEngine {
             ph as usize,
             runner.spec.channel_order,
             runner.spec.norm,
-        )?;
+        )
+    }
 
+    fn run_single_pad_with_blob(
+        &self,
+        runner: &PadRunner,
+        blob: &Array4<f32>,
+    ) -> Result<f32, InferenceError> {
         let mut sess = runner.session.lock().expect("pad mutex poisoned");
-        let outputs = sess.run(ort::inputs![TensorRef::from_array_view(&blob)?])?;
+        let outputs = sess.run(ort::inputs![TensorRef::from_array_view(blob)?])?;
         let (_, logits) = outputs[0].try_extract_tensor::<f32>()?;
         let probs = softmax_slice(logits);
         probs
@@ -1407,6 +1412,41 @@ impl InferenceEngine {
                     probs.len()
                 ))
             })
+    }
+
+    fn run_single_pad(
+        &self,
+        runner: &PadRunner,
+        rgb: &[u8],
+        w: usize,
+        h: usize,
+        bbox_xywh: [f32; 4],
+    ) -> Result<f32, InferenceError> {
+        let blob = Self::build_pad_blob(runner, rgb, w, h, bbox_xywh)?;
+        self.run_single_pad_with_blob(runner, &blob)
+    }
+
+    fn same_pad_crop_spec(a: &ResolvedPadModel, b: &ResolvedPadModel) -> bool {
+        a.scale.to_bits() == b.scale.to_bits()
+            && a.input_size == b.input_size
+            && a.channel_order == b.channel_order
+            && a.norm == b.norm
+    }
+
+    fn run_fast_pads(
+        &self,
+        fast: &[(usize, &PadRunner)],
+        rgb: &[u8],
+        w: usize,
+        h: usize,
+        bbox_xywh: [f32; 4],
+    ) -> Result<Vec<(usize, f32)>, InferenceError> {
+        let mut out = Vec::with_capacity(fast.len());
+        for &(idx, runner) in fast {
+            let p = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
+            out.push((idx, p));
+        }
+        Ok(out)
     }
 
     fn run_parallel_heavy_pads(
@@ -1424,11 +1464,20 @@ impl InferenceEngine {
                 Ok(vec![(*idx, p)])
             }
             [(idx_a, runner_a), (idx_b, runner_b)] => {
-                let (ra, rb) = rayon::join(
-                    || self.run_single_pad(runner_a, rgb, w, h, bbox_xywh),
-                    || self.run_single_pad(runner_b, rgb, w, h, bbox_xywh),
-                );
-                Ok(vec![(*idx_a, ra?), (*idx_b, rb?)])
+                if Self::same_pad_crop_spec(&runner_a.spec, &runner_b.spec) {
+                    let shared = Self::build_pad_blob(runner_a, rgb, w, h, bbox_xywh)?;
+                    let (ra, rb) = rayon::join(
+                        || self.run_single_pad_with_blob(runner_a, &shared),
+                        || self.run_single_pad_with_blob(runner_b, &shared),
+                    );
+                    Ok(vec![(*idx_a, ra?), (*idx_b, rb?)])
+                } else {
+                    let (ra, rb) = rayon::join(
+                        || self.run_single_pad(runner_a, rgb, w, h, bbox_xywh),
+                        || self.run_single_pad(runner_b, rgb, w, h, bbox_xywh),
+                    );
+                    Ok(vec![(*idx_a, ra?), (*idx_b, rb?)])
+                }
             }
             _ => {
                 let mid = runners.len() / 2;
@@ -1571,93 +1620,95 @@ impl InferenceEngine {
         }
 
         let mut probs_by_idx = vec![0.0f32; self.pad_runners.len()];
-        let mut fast_all_strong = !fast.is_empty();
-        let mut fast_contrib = 0.0f32;
-        let mut fast_weight_sum = 0.0f32;
-        for (idx, runner) in &fast {
-            let p_live = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
-            probs_by_idx[*idx] = p_live;
-            if p_live < 0.85 {
-                fast_all_strong = false;
-            }
-            fast_weight_sum += runner.spec.weight;
-            match self.pad_score_space {
-                PadScoreSpace::Logit => {
-                    fast_contrib += runner.spec.weight * prob_to_logit(p_live);
-                }
-                PadScoreSpace::Probability => {
-                    fast_contrib += runner.spec.weight * p_live;
-                }
-            }
-        }
-
         let allow_fast_confirm_bypass = !frame_modality.is_ir()
             && !heavy.iter().any(|(_, r)| {
                 r.spec.weight > 0.25 || r.spec.name.to_ascii_lowercase().contains("molkaatb")
             });
-        if allow_fast_confirm_bypass
-            && let Some(prev_score) = carry_pad_score
-            && fast_all_strong
-            && !heavy.is_empty()
+
+        // Serial fast-first path is only needed when attention already failed (skip heavy),
+        // or when legacy MiniFASNet-only Frame-2 bypass is active (no heavy model > 0.25).
+        if fast_only_attention_rejected || (allow_fast_confirm_bypass && carry_pad_score.is_some())
         {
-            let mut model_probs = Vec::with_capacity(fast.len());
+            let mut fast_all_strong = !fast.is_empty();
+            let mut fast_contrib = 0.0f32;
+            let mut fast_weight_sum = 0.0f32;
             for (idx, runner) in &fast {
-                model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
+                let p_live = self.run_single_pad(runner, rgb, w, h, bbox_xywh)?;
+                probs_by_idx[*idx] = p_live;
+                if p_live < 0.85 {
+                    fast_all_strong = false;
+                }
+                fast_weight_sum += runner.spec.weight;
+                match self.pad_score_space {
+                    PadScoreSpace::Logit => {
+                        fast_contrib += runner.spec.weight * prob_to_logit(p_live);
+                    }
+                    PadScoreSpace::Probability => {
+                        fast_contrib += runner.spec.weight * p_live;
+                    }
+                }
             }
-            return Ok((prev_score, model_probs, t0.elapsed().as_secs_f64() * 1000.0));
-        }
 
-        // Attention already failed on this frame so it CANNOT unlock; skip heavy ViT/MobileViT
-        // and return the weight-normalized fast-model score to still distinguish spoofs from
-        // genuine blinks / lid-lift frames.
-        if fast_only_attention_rejected && !fast.is_empty() && fast_weight_sum > 0.0 {
-            let total_weight_sum: f32 = matching_runners.iter().map(|(_, r)| r.spec.weight).sum();
-            let normalized_score = fast_contrib * (total_weight_sum / fast_weight_sum);
-            let mut model_probs = Vec::with_capacity(fast.len());
-            for (idx, runner) in &fast {
-                model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
+            if allow_fast_confirm_bypass
+                && let Some(prev_score) = carry_pad_score
+                && fast_all_strong
+                && !heavy.is_empty()
+            {
+                let mut model_probs = Vec::with_capacity(fast.len());
+                for (idx, runner) in &fast {
+                    model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
+                }
+                return Ok((prev_score, model_probs, t0.elapsed().as_secs_f64() * 1000.0));
             }
-            return Ok((
-                normalized_score,
-                model_probs,
-                t0.elapsed().as_secs_f64() * 1000.0,
-            ));
-        }
 
-        // Fast fail-closed early-exit for live scans: after the ~2.7ms MiniFASNet pass,
-        // if even an extremely high heavy-model score (`logit = 7.5`, i.e. p_live ≈ 0.99945
-        // on heavy ViT models) cannot lift the ensemble to `pad_threshold`,
-        // skip heavy models immediately. Strictly fail-closed (never accepts a frame).
-        if allow_impossible_early_exit && !fast.is_empty() && !heavy.is_empty() {
-            let eff_threshold = self.pad_threshold_for_modality(frame_modality);
-            let heavy_weight_sum: f32 = heavy.iter().map(|(_, r)| r.spec.weight).sum();
-            let max_heavy_unit = match self.pad_score_space {
-                PadScoreSpace::Logit => 7.5f32,
-                PadScoreSpace::Probability => 1.0f32,
-            };
-            if fast_contrib + heavy_weight_sum * max_heavy_unit < eff_threshold {
+            // Attention already failed on this frame so it CANNOT unlock; skip heavy ViT/MobileViT
+            // and return the weight-normalized fast-model score to still distinguish spoofs from
+            // genuine blinks / lid-lift frames.
+            if fast_only_attention_rejected && !fast.is_empty() && fast_weight_sum > 0.0 {
+                let total_weight_sum: f32 =
+                    matching_runners.iter().map(|(_, r)| r.spec.weight).sum();
+                let normalized_score = fast_contrib * (total_weight_sum / fast_weight_sum);
                 let mut model_probs = Vec::with_capacity(fast.len());
                 for (idx, runner) in &fast {
                     model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
                 }
                 return Ok((
-                    fast_contrib,
+                    normalized_score,
                     model_probs,
                     t0.elapsed().as_secs_f64() * 1000.0,
                 ));
             }
-        }
 
-        // Safe Frame-2 partial carry: run ConvNeXt-Tiny freshly on Frame 2 alongside
-        // MiniFASNetV2/V1SE; only reuse Frame 1's DINOv2-Small probability when every
-        // fresh Frame-2 model confirms strongly live (>= 0.85). Otherwise fall back
-        // seamlessly and run DINOv2-Small on Frame 2 too.
-        let mut carried_dino_applied = false;
-        if let Some(carried_dino_p) = carry_dino_prob
+            if allow_impossible_early_exit && !fast.is_empty() && !heavy.is_empty() {
+                let eff_threshold = self.pad_threshold_for_modality(frame_modality);
+                let heavy_weight_sum: f32 = heavy.iter().map(|(_, r)| r.spec.weight).sum();
+                let max_heavy_unit = match self.pad_score_space {
+                    PadScoreSpace::Logit => 7.5f32,
+                    PadScoreSpace::Probability => 1.0f32,
+                };
+                if fast_contrib + heavy_weight_sum * max_heavy_unit < eff_threshold {
+                    let mut model_probs = Vec::with_capacity(fast.len());
+                    for (idx, runner) in &fast {
+                        model_probs.push((runner.spec.name.clone(), probs_by_idx[*idx]));
+                    }
+                    return Ok((
+                        fast_contrib,
+                        model_probs,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                    ));
+                }
+            }
+
+            for (idx, p_live) in self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh)? {
+                probs_by_idx[idx] = p_live;
+            }
+        } else if let Some(carried_dino_p) = carry_dino_prob
             && !frame_modality.is_ir()
-            && fast_all_strong
             && heavy.len() >= 2
         {
+            // Safe Frame-2 partial carry: run MiniFASNetV2/V1SE and ConvNeXt-Tiny in parallel;
+            // only reuse Frame 1's DINOv2-Small probability when every fresh Frame-2 model
+            // confirms strongly live (>= 0.85). Otherwise fall back and run DINOv2-Small too.
             let mut dino_entries: Vec<(usize, &PadRunner)> = Vec::new();
             let mut non_dino_heavy: Vec<(usize, &PadRunner)> = Vec::new();
             for &(idx, runner) in &heavy {
@@ -1668,30 +1719,98 @@ impl InferenceEngine {
                 }
             }
             if dino_entries.len() == 1 && !non_dino_heavy.is_empty() {
-                let mut non_dino_strong = true;
-                for (idx, p_live) in
-                    self.run_parallel_heavy_pads(&non_dino_heavy, rgb, w, h, bbox_xywh)?
-                {
+                let (fast_res, non_dino_res) = rayon::join(
+                    || self.run_fast_pads(&fast, rgb, w, h, bbox_xywh),
+                    || self.run_parallel_heavy_pads(&non_dino_heavy, rgb, w, h, bbox_xywh),
+                );
+                let mut all_fresh_strong = !fast.is_empty();
+                for (idx, p_live) in fast_res? {
                     probs_by_idx[idx] = p_live;
                     if p_live < 0.85 {
-                        non_dino_strong = false;
+                        all_fresh_strong = false;
                     }
                 }
-                if non_dino_strong {
+                for (idx, p_live) in non_dino_res? {
+                    probs_by_idx[idx] = p_live;
+                    if p_live < 0.85 {
+                        all_fresh_strong = false;
+                    }
+                }
+                if all_fresh_strong {
                     probs_by_idx[dino_entries[0].0] = carried_dino_p;
-                    carried_dino_applied = true;
                 } else {
                     for (idx, p_live) in
                         self.run_parallel_heavy_pads(&dino_entries, rgb, w, h, bbox_xywh)?
                     {
                         probs_by_idx[idx] = p_live;
                     }
-                    carried_dino_applied = true;
+                }
+            } else {
+                let (fast_res, heavy_res) = rayon::join(
+                    || self.run_fast_pads(&fast, rgb, w, h, bbox_xywh),
+                    || self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh),
+                );
+                for (idx, p_live) in fast_res? {
+                    probs_by_idx[idx] = p_live;
+                }
+                for (idx, p_live) in heavy_res? {
+                    probs_by_idx[idx] = p_live;
                 }
             }
-        }
-
-        if !carried_dino_applied {
+        } else if !fast.is_empty() && heavy.len() == 2 {
+            // Full 4-model ensemble: share one 224x224 crop when both heavy models match,
+            // and hide MiniFASNetV2/V1SE behind the slower heavy model (DINOv2) by running
+            // them sequentially after the faster heavy model (ConvNeXt) on the same worker
+            // thread — keeping peak concurrent ORT sessions at 3 (w600k + ConvNeXt + DINOv2).
+            let (faster_heavy, slower_heavy) =
+                if heavy[0].1.spec.name.to_ascii_lowercase().contains("dinov2") {
+                    (heavy[1], heavy[0])
+                } else {
+                    (heavy[0], heavy[1])
+                };
+            let (branch_a, branch_b) =
+                if Self::same_pad_crop_spec(&faster_heavy.1.spec, &slower_heavy.1.spec) {
+                    let shared = Self::build_pad_blob(faster_heavy.1, rgb, w, h, bbox_xywh)?;
+                    rayon::join(
+                        || -> Result<Vec<(usize, f32)>, InferenceError> {
+                            let p_heavy = self.run_single_pad_with_blob(faster_heavy.1, &shared)?;
+                            let mut out = self.run_fast_pads(&fast, rgb, w, h, bbox_xywh)?;
+                            out.push((faster_heavy.0, p_heavy));
+                            Ok(out)
+                        },
+                        || self.run_single_pad_with_blob(slower_heavy.1, &shared),
+                    )
+                } else {
+                    rayon::join(
+                        || -> Result<Vec<(usize, f32)>, InferenceError> {
+                            let p_heavy =
+                                self.run_single_pad(faster_heavy.1, rgb, w, h, bbox_xywh)?;
+                            let mut out = self.run_fast_pads(&fast, rgb, w, h, bbox_xywh)?;
+                            out.push((faster_heavy.0, p_heavy));
+                            Ok(out)
+                        },
+                        || self.run_single_pad(slower_heavy.1, rgb, w, h, bbox_xywh),
+                    )
+                };
+            for (idx, p_live) in branch_a? {
+                probs_by_idx[idx] = p_live;
+            }
+            probs_by_idx[slower_heavy.0] = branch_b?;
+        } else if !fast.is_empty() && !heavy.is_empty() {
+            let (fast_res, heavy_res) = rayon::join(
+                || self.run_fast_pads(&fast, rgb, w, h, bbox_xywh),
+                || self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh),
+            );
+            for (idx, p_live) in fast_res? {
+                probs_by_idx[idx] = p_live;
+            }
+            for (idx, p_live) in heavy_res? {
+                probs_by_idx[idx] = p_live;
+            }
+        } else {
+            for (idx, p_live) in self.run_fast_pads(&fast, rgb, w, h, bbox_xywh)? {
+                probs_by_idx[idx] = p_live;
+            }
             for (idx, p_live) in self.run_parallel_heavy_pads(&heavy, rgb, w, h, bbox_xywh)? {
                 probs_by_idx[idx] = p_live;
             }

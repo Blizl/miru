@@ -362,7 +362,7 @@ pub fn run_verification_scan_timed(
             ScanFrameOutcome::NoFace => {
                 consecutive_ok = 0;
                 fast_confirm_pad_score = None;
-            frame2_dino_carry = None;
+                frame2_dino_carry = None;
                 continue;
             }
             ScanFrameOutcome::AttentionRejectedFast {
@@ -376,7 +376,7 @@ pub fn run_verification_scan_timed(
                 att_verified_bbox = Some(detection.bbox_xyxy);
                 consecutive_ok = 0;
                 fast_confirm_pad_score = None;
-            frame2_dino_carry = None;
+                frame2_dino_carry = None;
                 attention_blocked = true;
                 timing.att_short_circuits = timing.att_short_circuits.saturating_add(1);
                 let reason = attention.reason;
@@ -410,7 +410,9 @@ pub fn run_verification_scan_timed(
         best_sim = best_sim.max(sim);
         last_pad_score = inf.pad_score;
 
-        if let Some(rois) = extract_face_rois(&frame.rgb, frame.width, frame.height, &inf.detection.kps5)
+        if flash_active
+            && let Some(rois) =
+                extract_face_rois(&frame.rgb, frame.width, frame.height, &inf.detection.kps5)
         {
             baseline_obs.push(FlashObservation {
                 timestamp_mono_ns: frame.timestamp_mono_ns,
@@ -455,7 +457,7 @@ pub fn run_verification_scan_timed(
                 } else {
                     None
                 };
-                frame2_dino_carry = if strong_sim && inf.pad_score >= pad_threshold + 1.5 {
+                frame2_dino_carry = if strong_sim && inf.pad_score >= pad_threshold + 0.5 {
                     inf.pad_model_probs
                         .iter()
                         .find(|(n, _)| n.to_ascii_lowercase().contains("dinov2"))
