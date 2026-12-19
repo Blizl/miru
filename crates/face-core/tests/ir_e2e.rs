@@ -23,8 +23,8 @@ use face_core::capture::{
     V4L2_PIX_FMT_Y10, V4L2_PIX_FMT_Y12, V4L2_PIX_FMT_Y16, V4L2_PIX_FMT_YUYV,
     decode_v4l2_planes_to_rgb24, detect_ir_camera_available_with_sysfs,
     filter_and_rank_libcamera_cameras, frame_modality_for_v4l2_pixfmt, is_ir_frame_emitter_off,
-    is_supported_v4l2_pixfmt_for_modality, parse_cam_list_output, resolve_v4l2_frame_modality,
-    y16_to_rgb24_adaptive,
+    is_supported_v4l2_pixfmt_for_modality, negotiate_v4l2_priority, parse_cam_list_output,
+    resolve_v4l2_frame_modality, y16_to_rgb24_adaptive,
 };
 #[cfg(feature = "test-camera")]
 use face_core::config::PadModelConfig;
@@ -899,4 +899,32 @@ fn yuyv_mjpeg_ir_camera_modality_y16_hot_pixel_and_strobe_tracker() {
     }
     assert_eq!(dead_tracker.observe(&black), IrStrobeAction::EmitterOffAbort);
     assert!(dead_tracker.emitter_never_lit());
+
+    // 6. V4L2 VIDIOC_S_FMT two-pass negotiation: when driver coerces unsupported GREY -> YUYV
+    //    but genuinely supports Y16, negotiation must continue and pick exact Y16 instead of
+    //    stopping early on coerced YUYV.
+    let ir_priority = [
+        V4L2_PIX_FMT_GREY,
+        V4L2_PIX_FMT_Y16,
+        V4L2_PIX_FMT_Y10,
+        V4L2_PIX_FMT_YUYV,
+    ];
+    let mut tried = Vec::new();
+    let res = negotiate_v4l2_priority(&ir_priority, CameraModality::Ir, |req| {
+        tried.push(req);
+        if req == V4L2_PIX_FMT_Y16 {
+            Some((V4L2_PIX_FMT_Y16, "y16"))
+        } else {
+            // Simulate Linux uvcvideo coercing unsupported GREY to default YUYV with rc=0
+            Some((V4L2_PIX_FMT_YUYV, "yuyv"))
+        }
+    });
+    assert_eq!(res, Some((V4L2_PIX_FMT_Y16, "y16")));
+    assert_eq!(tried, vec![V4L2_PIX_FMT_GREY, V4L2_PIX_FMT_Y16]);
+
+    // And if a camera only supports YUYV (no GREY/Y16/Y10), it cleanly falls back to YUYV.
+    let res_fb = negotiate_v4l2_priority(&ir_priority, CameraModality::Ir, |_| {
+        Some((V4L2_PIX_FMT_YUYV, "yuyv"))
+    });
+    assert_eq!(res_fb, Some((V4L2_PIX_FMT_YUYV, "yuyv")));
 }

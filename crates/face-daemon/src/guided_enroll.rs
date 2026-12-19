@@ -232,7 +232,7 @@ fn positioning_hint(det: Option<&DetectedFace>, fw: u32, fh: u32) -> (&'static s
     let cx_ratio = ((x1 + x2) * 0.5) / (fw as f32);
     let cy_ratio = ((y1 + y2) * 0.5) / (fh as f32);
 
-    if h_ratio < 0.16 || bw < 56.0 {
+    if h_ratio < 0.16 || bw < 40.0 {
         return ("Move closer", false);
     }
     if h_ratio > 0.80 {

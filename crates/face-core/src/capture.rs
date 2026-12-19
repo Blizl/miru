@@ -1159,18 +1159,51 @@ fn zero_plane() -> V4l2Plane {
     }
 }
 
+/// Two-pass V4L2 format negotiation helper: tries every format in `priority` looking for an
+/// exact driver match (`returned_fmt == requested_fmt`) first, because Linux `VIDIOC_S_FMT`
+/// coerces unsupported formats to the device default (e.g. `GREY` -> `YUYV`) and returns `0`.
+/// Falls back to the first supported coerced format only if no exact match exists.
+pub fn negotiate_v4l2_priority<T, F>(
+    priority: &[u32],
+    modality: CameraModality,
+    mut try_set: F,
+) -> Option<(u32, T)>
+where
+    F: FnMut(u32) -> Option<(u32, T)>,
+{
+    let mut coerced_fallback: Option<u32> = None;
+    for &requested in priority {
+        if let Some((got, meta)) = try_set(requested) {
+            if got == requested && is_supported_v4l2_pixfmt_for_modality(got, modality) {
+                return Some((got, meta));
+            }
+            if coerced_fallback.is_none() && is_supported_v4l2_pixfmt_for_modality(got, modality) {
+                coerced_fallback = Some(got);
+            }
+        }
+    }
+    if let Some(fb) = coerced_fallback
+        && let Some((got, meta)) = try_set(fb)
+        && is_supported_v4l2_pixfmt_for_modality(got, modality)
+    {
+        return Some((got, meta));
+    }
+    None
+}
+
 fn try_negotiate_single_planar(
     raw_fd: i32,
     config: &CameraConfig,
 ) -> Option<(u32, u32, u32, usize, [u32; VIDEO_MAX_PLANES])> {
-    for &pixfmt in v4l2_format_priority(config.modality) {
+    let priority = v4l2_format_priority(config.modality);
+    let (pixfmt, (w, h, strides)) = negotiate_v4l2_priority(priority, config.modality, |req| {
         // SAFETY: zeroed union + valid fields.
         let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
         fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         fmt.fmt.pix = V4l2PixFormat {
             width: config.width,
             height: config.height,
-            pixelformat: pixfmt,
+            pixelformat: req,
             field: V4L2_FIELD_ANY,
             bytesperline: 0,
             sizeimage: 0,
@@ -1184,64 +1217,57 @@ fn try_negotiate_single_planar(
         if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
             // SAFETY: `pix` is the active union field for `V4L2_BUF_TYPE_VIDEO_CAPTURE`.
             let pix = unsafe { fmt.fmt.pix };
-            if is_supported_v4l2_pixfmt_for_modality(pix.pixelformat, config.modality) {
-                let mut strides = [0u32; VIDEO_MAX_PLANES];
-                strides[0] = pix.bytesperline;
-                return Some((
-                    pix.width,
-                    pix.height,
-                    pix.pixelformat,
-                    1,
-                    strides,
-                ));
-            }
+            let mut strides = [0u32; VIDEO_MAX_PLANES];
+            strides[0] = pix.bytesperline;
+            Some((pix.pixelformat, (pix.width, pix.height, strides)))
+        } else {
+            None
         }
-    }
-    None
+    })?;
+    Some((w, h, pixfmt, 1, strides))
 }
 
 fn try_negotiate_mplane(
     raw_fd: i32,
     config: &CameraConfig,
 ) -> Option<(u32, u32, u32, usize, [u32; VIDEO_MAX_PLANES])> {
-    for &pixfmt in v4l2_format_priority(config.modality) {
-        // SAFETY: zeroed union + valid fields.
-        let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
-        fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-        fmt.fmt.pix_mp = V4l2PixFormatMplane {
-            width: config.width,
-            height: config.height,
-            pixelformat: pixfmt,
-            field: V4L2_FIELD_ANY,
-            colorspace: 0,
-            plane_fmt: [V4l2PlanePixFormat::default(); VIDEO_MAX_PLANES],
-            num_planes: 0,
-            flags: 0,
-            ycbcr_enc: 0,
-            quantization: 0,
-            xfer_func: 0,
-            reserved: [0; 7],
-        };
-        if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
-            // SAFETY: `pix_mp` is the active union field for `V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE`.
-            let pix_mp = unsafe { fmt.fmt.pix_mp };
-            if is_supported_v4l2_pixfmt_for_modality(pix_mp.pixelformat, config.modality) {
+    let priority = v4l2_format_priority(config.modality);
+    let (pixfmt, (w, h, num_planes, strides)) =
+        negotiate_v4l2_priority(priority, config.modality, |req| {
+            // SAFETY: zeroed union + valid fields.
+            let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
+            fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+            fmt.fmt.pix_mp = V4l2PixFormatMplane {
+                width: config.width,
+                height: config.height,
+                pixelformat: req,
+                field: V4L2_FIELD_ANY,
+                colorspace: 0,
+                plane_fmt: [V4l2PlanePixFormat::default(); VIDEO_MAX_PLANES],
+                num_planes: 0,
+                flags: 0,
+                ycbcr_enc: 0,
+                quantization: 0,
+                xfer_func: 0,
+                reserved: [0; 7],
+            };
+            if xioctl(raw_fd, VIDIOC_S_FMT, &mut fmt, "VIDIOC_S_FMT").is_ok() {
+                // SAFETY: `pix_mp` is the active union field for `V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE`.
+                let pix_mp = unsafe { fmt.fmt.pix_mp };
                 let num_planes = (pix_mp.num_planes as usize).clamp(1, VIDEO_MAX_PLANES);
                 let mut strides = [0u32; VIDEO_MAX_PLANES];
                 for p in 0..num_planes {
                     strides[p] = pix_mp.plane_fmt[p].bytesperline;
                 }
-                return Some((
-                    pix_mp.width,
-                    pix_mp.height,
+                Some((
                     pix_mp.pixelformat,
-                    num_planes,
-                    strides,
-                ));
+                    (pix_mp.width, pix_mp.height, num_planes, strides),
+                ))
+            } else {
+                None
             }
-        }
-    }
-    None
+        })?;
+    Some((w, h, pixfmt, num_planes, strides))
 }
 
 impl V4l2Camera {
