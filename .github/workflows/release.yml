@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build/upload (e.g. v0.3.1)"
+        description: "Release tag to build/upload (e.g. v0.3.2)"
         required: true
-        default: "v0.3.1"
+        default: "v0.3.2"
 
 permissions:
   contents: write
@@ -97,9 +97,11 @@ jobs:
 
           IR laptop fixes, lighting-resilient \`models-v3\` anti-spoofing pack, eyes-open calibration, and faster CPU unlocks:
 
-          - **IR camera onboarding & verification fixes:**
+          - **IR camera onboarding & verification fixes (v0.3.1 + v0.3.2):**
+            - Fixed two-pass V4L2 \`VIDIOC_S_FMT\` exact-match format negotiation so IR cameras that default to \`YUYV\`/\`MJPG\` but support \`Y16\`/\`Y10\`/\`Y12\` select their native IR format instead of stopping early on driver-coerced \`YUYV\`.
+            - Lowered \`miru-enroll\` minimum face width floor from \`56 px\` to \`40 px\` (keeping \`h_ratio >= 0.16\`) so low-resolution \`340x340\` / \`400x400\` laptop IR sensors don't bounce on *"Move closer"*.
             - Fixed \`miru-enroll\` flashing *"Position your face within the frame"* / *"Hold still…"* on strobed IR cameras by skipping emitter-off dark and dim-ambient (\`<45%\` peak luma) strobe frames via \`IrStrobeTracker\`, tolerating brief dropped frames in Positioning, and falling back to RGB in \`Auto\` mode when an IR emitter is off.
-            - Fixed false \`spoof_denied\` on ThinkPad/Dell/HP/Lenovo UVC IR cameras that stream monochrome IR over \`YUYV\`/\`MJPEG\` (previously misclassified as RGB and evaluated by the RGB PAD ensemble) and prevented hot pixels on dark \`Y16\` strobe-off frames from stretching into noisy gray.
+            - Fixed false \`spoof_denied\` on ThinkPad/Dell/HP/Lenovo UVC IR cameras that stream monochrome IR over \`YUYV\`/\`MJPEG\` and prevented hot pixels on dark \`Y16\` strobe-off frames from stretching into noisy gray.
           - **\`models-v3\` symmetric lighting-resilient PAD pack (\`<=6.64%\` max APCER, \`4.80%\` video replay, \`<4%\` BPCER):**
             - Retrained \`convnext_tiny_liveness.onnx\` (MIT) and \`dinov2_small_liveness.onnx\` (Apache-2.0) symmetrically on backlit veiling glare and morning window side-light with rebalanced weights (\`0.175 / 0.175 / 0.325 / 0.325 @ +2.09\`), cutting backlit live failures from \`27.91% -> 9.07%\` (CelebA) and \`20.57% -> 11.82%\` (LCC-FASD) while improving zero-shot CASIA-FASD (\`0.84%\` max AP, \`0.00%\` video) and NUAA BPCER (\`25.78% -> 8.56%\`).
             - Automatic in-place \`models-v2 -> models-v3\` config migration in \`install-miru.sh\` preserves camera pins, enrollments, and TPM 2.0 keys.

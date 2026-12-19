@@ -81,7 +81,7 @@
           mkMiruPackage = { withTestCamera ? false }:
             pkgs.rustPlatform.buildRustPackage {
               pname = if withTestCamera then "miru-test" else "miru";
-              version = "0.3.1";
+              version = "0.3.2";
               src = srcFiltered;
               cargoLock.lockFile = ./Cargo.lock;
 
@@ -139,7 +139,7 @@
 
           miruEnrollPkg = pkgs.stdenv.mkDerivation {
             pname = "miru-enroll";
-            version = "0.3.1";
+            version = "0.3.2";
             src = ./onboarding;
             nativeBuildInputs = [ pkgs.cmake pkgs.qt6.wrapQtAppsHook ];
             buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative ];
