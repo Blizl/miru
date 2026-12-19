@@ -12,7 +12,7 @@
 %{!?_miru_enrolldir:%global _miru_enrolldir %{_miru_srcdir}/onboarding/build}
 
 Name:           miru
-Version:        0.3.0
+Version:        0.3.1
 Release:        1
 Summary:        Offline RGB face unlock for Linux with 4-model Apache-2.0 anti-spoofing, eyes-open attention gate, and TPM 2.0 sealing
 License:        MIT

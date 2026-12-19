@@ -21,7 +21,7 @@ usage() {
 Usage: install-miru.sh [OPTIONS]
 
 Options:
-  --version <TAG>        Install a specific release tag (e.g. v0.3.0) instead of latest
+  --version <TAG>        Install a specific release tag (e.g. v0.3.1) instead of latest
   --local-dist <DIR>     Install from a local dist directory (offline/container testing)
   --pam-service <NAME>   Pass --service <NAME> to `miru setup-pam`
   --no-pam               Skip automatic `miru setup-pam` lock-screen wiring
@@ -389,7 +389,8 @@ else
   log "Skipping model fetch (--skip-models)."
 fi
 
-# 6. Ensure /etc/miru/config.toml exists with physical camera pin & arch-matched ORT SHA-256
+# 6. Ensure /etc/miru/config.toml exists with physical camera pin & arch-matched ORT SHA-256,
+#    or migrate shipped models-v2 PAD SHA-256s/weights -> models-v3 on upgrade.
 if [[ ! -f /etc/miru/config.toml ]]; then
   log "Rendering /etc/miru/config.toml (camera auto-pin + ORT SHA-256 for ${arch})..."
   run_root python3 /usr/share/miru/render_config.py \
@@ -399,6 +400,102 @@ if [[ ! -f /etc/miru/config.toml ]]; then
     --arch "$arch" \
     --output /etc/miru/config.toml
   run_root chmod 0644 /etc/miru/config.toml
+elif [[ "$SKIP_MODELS" -eq 0 ]] && [[ -f /usr/share/miru/selection.json ]]; then
+  run_root python3 - /etc/miru/config.toml /usr/share/miru/selection.json <<'PY'
+import hashlib
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import tomllib
+
+cfg_path = pathlib.Path(sys.argv[1])
+sel_path = pathlib.Path(sys.argv[2])
+raw = cfg_path.read_text(encoding="utf-8")
+cfg = tomllib.loads(raw)
+sel = json.loads(sel_path.read_text(encoding="utf-8"))
+
+V2_SHAS = {
+    "4b14edfaf8f8d64b5b643bf05e02f788ebc852c0927610f45017e52abb9d612c",
+    "d9b5653cc9b2722b44a153eb21cced5a07bf4cba8df94c498ff6ec6a8a45d0ea",
+}
+sel_by_name = {}
+for m in sel.get("pad", {}).get("models", []):
+    name = str(m.get("name", ""))
+    if name and not name.endswith(".onnx"):
+        name += ".onnx"
+    if name:
+        sel_by_name[name] = (float(m.get("weight", 0.0)), str(m.get("sha256", "")))
+
+existing_pad = cfg.get("pad", {}).get("models", [])
+has_v2_sha = any(str(m.get("sha256", "")).lower() in V2_SHAS for m in existing_pad)
+if not has_v2_sha:
+    sys.exit(0)
+
+models_dir = pathlib.Path(cfg.get("paths", {}).get("models_dir", "/var/lib/miru/models"))
+for mname in ("convnext_tiny_liveness.onnx", "dinov2_small_liveness.onnx"):
+    expected = sel_by_name.get(mname, (0.0, ""))[1].lower()
+    p = models_dir / mname
+    if not expected or not p.is_file():
+        sys.exit(0)
+    if hashlib.sha256(p.read_bytes()).hexdigest().lower() != expected:
+        sys.exit(0)
+
+lines = raw.splitlines()
+out = []
+cur_model = None
+in_pad_model = False
+in_attention = False
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("["):
+        in_pad_model = stripped == "[[pad.models]]"
+        in_attention = stripped == "[attention]"
+        cur_model = None
+        out.append(line)
+        continue
+    if in_pad_model:
+        m_name = re.match(r'^(\s*name\s*=\s*")([^"]+)(".*)$', line)
+        if m_name:
+            cur_model = m_name.group(2)
+            out.append(line)
+            continue
+        if cur_model in sel_by_name:
+            new_w, new_sha = sel_by_name[cur_model]
+            if re.match(r"^\s*weight\s*=", line):
+                out.append(f"weight = {new_w:.4f}")
+                continue
+            if re.match(r"^\s*sha256\s*=", line) and new_sha:
+                out.append(f'sha256 = "{new_sha}"')
+                continue
+    elif in_attention:
+        m_eye = re.match(r"^\s*eye_open_threshold\s*=\s*0\.50?\s*$", line)
+        if m_eye:
+            eye_thr = float(sel.get("attention", {}).get("eye_open_threshold", 0.30))
+            out.append(f"eye_open_threshold = {eye_thr:.2f}")
+            continue
+    out.append(line)
+
+updated = "\n".join(out) + "\n"
+tomllib.loads(updated)
+fd, tmp_name = tempfile.mkstemp(prefix=".config.toml.miru.", dir=str(cfg_path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(updated)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp_name, 0o644)
+    os.replace(tmp_name, cfg_path)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+print("[miru-install] Migrated /etc/miru/config.toml PAD ensemble from models-v2 -> models-v3.")
+PY
 fi
 
 # 7. Enable & (re)start mirud.service when systemd is active

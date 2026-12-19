@@ -1,6 +1,6 @@
 # Maintainer: BlizL <https://github.com/Blizl/miru>
 pkgname=miru-bin
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Offline RGB face unlock for Linux with 4-model Apache-2.0 anti-spoofing (<7% spoof rate), eyes-open attention gate, and TPM 2.0 key sealing (aarch64 experimental)"
 arch=('x86_64' 'aarch64')
