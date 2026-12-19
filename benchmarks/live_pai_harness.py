@@ -63,7 +63,7 @@ DEFAULT_ATTENTION_CFG: dict[str, Any] = {
     "input_size": [40, 24],
     "channel_order": "RGB",
     "norm": "unit_0_1",
-    "eye_open_threshold": 0.5,
+    "eye_open_threshold": 0.30,
     "max_yaw_ratio": 0.30,
     "min_pitch_ratio": 0.22,
     "max_pitch_ratio": 0.78,
@@ -361,7 +361,7 @@ def run_attention(
     left_prob = min(max(left_raw, 0.0), 1.0)
     right_prob = min(max(right_raw, 0.0), 1.0)
 
-    thr = float(cfg.get("eye_open_threshold", 0.5))
+    thr = float(cfg.get("eye_open_threshold", 0.30))
     eyes_open = (left_prob >= thr) and (right_prob >= thr)
     return {
         "pose": pose,
@@ -781,7 +781,7 @@ def run_attention_benchmark(
         "eye_crop_inter_ocular": [0.40, 0.18],
         "channel_order": att_cfg.get("channel_order", "RGB"),
         "norm": att_cfg.get("norm", "unit_0_1"),
-        "eye_open_threshold": float(att_cfg.get("eye_open_threshold", 0.5)),
+        "eye_open_threshold": float(att_cfg.get("eye_open_threshold", 0.30)),
         "head_pose_tolerances": {
             "max_yaw_ratio": float(att_cfg.get("max_yaw_ratio", 0.30)),
             "min_pitch_ratio": float(att_cfg.get("min_pitch_ratio", 0.22)),

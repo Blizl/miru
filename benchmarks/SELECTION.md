@@ -13,7 +13,7 @@
 | **Detector** | `scrfd_2.5g_bnkps` | `input_size: [480, 480]`, `det_thresh: 0.5` | `bc24bb349491481c3ca793cf89306723162c280cb284c5a5e49df3760bf5c2ce` |
 | **Recognizer** | `w600k_r50` | `RGB`, `arcface` `(x - 127.5) / 127.5`, `K=5` L2 centroid, `tau = 0.45` | `4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43` |
 | **PAD Ensemble** | `LogitFusion(MiniFASNetV2 + MiniFASNetV1SE + ConvNeXt-Tiny-INT8 + DINOv2-Small-INT8)` | Logit weights `(0.10, 0.10, 0.40, 0.40)`, `threshold = 2.09`, `59.6 MB` total | See `selection.json` (100% **MIT / Apache-2.0**) |
-| **Attention Gate** | `ocec_m` + 5-Landmark Head Pose | `1.69 MB`, `float32 [1, 3, 24, 40]` `RGB` `[0, 1]`, `eye_open_threshold = 0.5`, `1–2` threads (`allow_spinning = false`), `require_attention = true` | `810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e` |
+| **Attention Gate** | `ocec_m` + 5-Landmark Head Pose | `1.69 MB`, `float32 [1, 3, 24, 40]` `RGB` `[0, 1]`, `eye_open_threshold = 0.30`, `1–2` threads (`allow_spinning = false`), `require_attention = true` | `810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e` |
 | **Execution Provider** | `onnxruntime` (`CPUExecutionProvider`) | `allow_spinning = false`, `det=8`, parallel `[rec(5) + att(2) \|\| pad(3/4)]` | `ort_dylib_sha256`: `6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f` |
 | **Active Screen Flash** | Directional Left/Right Luma Illumination | `enabled_default = false`, `steps = ["left_bright", "right_bright"]`, `step_ms = 100`, `min_correlation = 0.55`, `min_shading_asymmetry = 0.08` | N/A |
 
@@ -99,12 +99,12 @@ Measured on **Framework Laptop 13** (Intel Core Ultra X7 358H, `CPUExecutionProv
 ## 5. Eyes-Open & Attention Gate (`ocec_m.onnx` + 5-Landmark Head Pose)
 
 - **Geometric Head Pose (`SCRFD-2.5G` 5 landmarks):** `|yaw_ratio| <= 0.30`, `0.22 <= pitch_ratio <= 0.78`, `|roll_deg| <= 25.0`.
-- **Eyes-Open Model (`ocec_m.onnx`, `PINTO0309/OCEC`, MIT):** `1,693,332` bytes (`1.69 MB`), SHA-256 `810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e`, `float32 [1, 3, 24, 40]` `RGB` `[0.0, 1.0]`, roll-invariant `0.40×d × 0.18×d` inter-ocular eye crop (matching `DEIMv2-Wholebody34` tight palpebral-fissure training boxes without eyebrow shadow), `eye_open_threshold = 0.50`, `intra_threads = 2` (`allow_spinning = false`), `1.23–1.49 ms` 2-eye pair p50 on Framework 13.
-- **Measured Eye-Crop Validation (`0.40×d × 0.18×d` vs prior `0.85×d × 0.51×d`):**
-  - `LCC-FASD` live webcam (`N=239`, `d=134 px`): `47.70%` → **`77.82%`** (`+30.12 pp`; median min-eye `0.451` → `0.995`).
-  - `CelebA-Spoof` live (`N=213`, `d=58 px`): `76.53%` → **`81.69%`** (`+5.16 pp`; median min-eye `0.922` → `0.999`).
+- **Eyes-Open Model (`ocec_m.onnx`, `PINTO0309/OCEC`, MIT):** `1,693,332` bytes (`1.69 MB`), SHA-256 `810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e`, `float32 [1, 3, 24, 40]` `RGB` `[0.0, 1.0]`, roll-invariant `0.40×d × 0.18×d` inter-ocular eye crop (matching `DEIMv2-Wholebody34` tight palpebral-fissure training boxes without eyebrow shadow), `eye_open_threshold = 0.30`, `intra_threads = 2` (`allow_spinning = false`), `1.23–1.49 ms` 2-eye pair p50 on Framework 13.
+- **Measured Eye-Crop & Threshold Validation (`0.40×d × 0.18×d`, `eye_open_threshold = 0.30`):**
+  - `LCC-FASD` live webcam (`N=239`, `d=134 px`): `47.70%` → **`77.82%`** at `0.50` (`+30.12 pp`; median min-eye `0.451` → `0.995`).
+  - `CelebA-Spoof` live (`N=213`, `d=58 px`): `76.53%` → **`81.69%`** at `0.50` (`+5.16 pp`; median min-eye `0.922` → `0.999`).
   - Reference probe `AJ_Cook_0001.jpg`: `FAIL` (`0.054 / 0.007`) → **`PASS`** (`0.969 / 1.000`).
-  - Framework 13 live `miru verify` E2E: `3/3` relaxed open-eye unlocks with `att_short_circuits = 0`; closed-eye scan rejected across `104/104` frames (`outcome=no_attention`, `0%` false accepts).
+  - Framework 13 live `miru verify` E2E: `eye_open_threshold = 0.30` eliminates relaxed-gaze short-circuit stalls (previously `0.53–0.72` dips below `0.50` added `550–650 ms`), while closed-eye scans read `0.00–0.02` on both eyes and are rejected across `114/114` frames (`outcome=no_attention`, `0%` false accepts).
 - **Blink-Tolerant Keep-Scanning:** Closed-eye or averted-gaze frames reset `consecutive_ok = 0` without spoof strike and return `"no_attention"` -> `PAM_IGNORE` on timeout.
 
 ---

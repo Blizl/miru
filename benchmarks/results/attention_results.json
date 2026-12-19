@@ -15,7 +15,7 @@
   ],
   "channel_order": "RGB",
   "norm": "unit_0_1",
-  "eye_open_threshold": 0.5,
+  "eye_open_threshold": 0.3,
   "head_pose_tolerances": {
     "max_yaw_ratio": 0.3,
     "min_pitch_ratio": 0.22,

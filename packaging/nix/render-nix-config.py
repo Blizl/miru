@@ -106,7 +106,7 @@ def main() -> None:
             f"model_sha256 = {toml_str(att_sha)}",
         ])
     lines.extend([
-        f"eye_open_threshold = {float(att.get('eye_open_threshold', 0.50)):.2f}",
+        f"eye_open_threshold = {float(att.get('eye_open_threshold', 0.30)):.2f}",
         f"max_yaw_ratio = {float(att.get('max_yaw_ratio', 0.30)):.2f}",
         f"min_pitch_ratio = {float(att.get('min_pitch_ratio', 0.22)):.2f}",
         f"max_pitch_ratio = {float(att.get('max_pitch_ratio', 0.78)):.2f}",

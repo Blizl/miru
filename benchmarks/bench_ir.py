@@ -48,7 +48,7 @@ from common_vision import (  # noqa: E402
 CBSR_FNAME_RE = re.compile(r"^(\d{4})-\d{2}-[a-z](-g)?\.bmp$", re.IGNORECASE)
 
 ATTENTION_CFG = {
-    "eye_open_threshold": 0.50,
+    "eye_open_threshold": 0.30,
     "max_yaw_ratio": 0.30,
     "min_pitch_ratio": 0.22,
     "max_pitch_ratio": 0.78,

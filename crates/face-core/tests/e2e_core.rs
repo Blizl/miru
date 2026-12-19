@@ -190,7 +190,7 @@ fn config_parses_render_config_and_template() {
         tmpl_cfg.attention.model_sha256,
         "810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e"
     );
-    assert!((tmpl_cfg.attention.eye_open_threshold - 0.50).abs() < 1e-6);
+    assert!((tmpl_cfg.attention.eye_open_threshold - 0.30).abs() < 1e-6);
     assert!((tmpl_cfg.attention.max_yaw_ratio - 0.30).abs() < 1e-6);
     assert!((tmpl_cfg.attention.min_pitch_ratio - 0.22).abs() < 1e-6);
     assert!((tmpl_cfg.attention.max_pitch_ratio - 0.78).abs() < 1e-6);

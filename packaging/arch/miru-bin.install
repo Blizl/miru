@@ -71,7 +71,7 @@ if not att_model.endswith(".onnx"):
     att_model += ".onnx"
 att_sha = str(att.get("sha256", "") or "")
 req_att_default = bool(att.get("require_attention_default", True)) if att_sha else False
-eye_thr = float(att.get("eye_open_threshold", 0.50))
+eye_thr = float(att.get("eye_open_threshold", 0.30))
 max_yaw = float(att.get("max_yaw_ratio", 0.30))
 min_pitch = float(att.get("min_pitch_ratio", 0.22))
 max_pitch = float(att.get("max_pitch_ratio", 0.78))

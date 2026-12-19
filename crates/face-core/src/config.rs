@@ -440,7 +440,7 @@ impl AttentionConfig {
 }
 
 fn default_eye_open_threshold() -> f32 {
-    0.50
+    0.30
 }
 fn default_max_yaw_ratio() -> f32 {
     0.30

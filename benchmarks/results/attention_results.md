@@ -3,7 +3,7 @@
 - **Model:** `ocec_m.onnx` (1,693,332 bytes, SHA-256 `810cf02f9c5a933fde688285aaf4548be0355092bcacbf3ee256ccfd01df6f6e`)
 - **Input Tensor:** `float32 [1, 3, 24, 40]` (`RGB`, `unit_0_1`, `0.40×d × 0.18×d` eye crop)
 - **Head-Pose Tolerances:** `|yaw_ratio| <= 0.3`, `0.22 <= pitch_ratio <= 0.78`, `|roll_deg| <= 25.0 deg`
-- **Eye-Open Threshold:** `0.5` (both eyes required, blink-tolerant keep-scanning)
+- **Eye-Open Threshold:** `0.3` (both eyes required, blink-tolerant keep-scanning)
 
 ## Standalone `ocec_m.onnx` CPU Latency (`allow_spinning = false`)
 

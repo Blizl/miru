@@ -420,7 +420,7 @@ def render_from_selection(
     att_name = resolve_model_filename(str(att.get("model", "")), "ocec_m.onnx")
     att_sha = str(att.get("sha256", "") or "")
     require_attention = bool(att.get("require_attention_default", True)) if att_sha else False
-    eye_open_threshold = float(att.get("eye_open_threshold", 0.50))
+    eye_open_threshold = float(att.get("eye_open_threshold", 0.30))
     max_yaw_ratio = float(att.get("max_yaw_ratio", 0.30))
     min_pitch_ratio = float(att.get("min_pitch_ratio", 0.22))
     max_pitch_ratio = float(att.get("max_pitch_ratio", 0.78))
