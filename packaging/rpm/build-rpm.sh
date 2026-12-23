@@ -10,7 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
-PKG_VER="0.3.2"
+PKG_VER="0.3.3"
 PKG_REL="1"
 REQ_ARCH="${MIRU_ARCH:-x86_64}"
 BASE_IMAGE="${MIRU_RPM_IMAGE:-quay.io/fedora/fedora:42}"

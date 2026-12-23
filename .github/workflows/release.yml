@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build/upload (e.g. v0.3.2)"
+        description: "Release tag to build/upload (e.g. v0.3.3)"
         required: true
-        default: "v0.3.2"
+        default: "v0.3.3"
 
 permissions:
   contents: write
@@ -95,22 +95,18 @@ jobs:
           notes="$(cat <<EOF
           ## Miru ${TAG}
 
-          IR laptop fixes, lighting-resilient \`models-v3\` anti-spoofing pack, eyes-open calibration, and faster CPU unlocks:
+          Apple Silicon camera support, selectable/copyable \`miru-enroll\` error details, plus all \`models-v3\` and IR camera fixes from \`v0.3.1\`–\`v0.3.2\`:
 
-          - **IR camera onboarding & verification fixes (v0.3.1 + v0.3.2):**
-            - Fixed two-pass V4L2 \`VIDIOC_S_FMT\` exact-match format negotiation so IR cameras that default to \`YUYV\`/\`MJPG\` but support \`Y16\`/\`Y10\`/\`Y12\` select their native IR format instead of stopping early on driver-coerced \`YUYV\`.
-            - Lowered \`miru-enroll\` minimum face width floor from \`56 px\` to \`40 px\` (keeping \`h_ratio >= 0.16\`) so low-resolution \`340x340\` / \`400x400\` laptop IR sensors don't bounce on *"Move closer"*.
-            - Fixed \`miru-enroll\` flashing *"Position your face within the frame"* / *"Hold still…"* on strobed IR cameras by skipping emitter-off dark and dim-ambient (\`<45%\` peak luma) strobe frames via \`IrStrobeTracker\`, tolerating brief dropped frames in Positioning, and falling back to RGB in \`Auto\` mode when an IR emitter is off.
-            - Fixed false \`spoof_denied\` on ThinkPad/Dell/HP/Lenovo UVC IR cameras that stream monochrome IR over \`YUYV\`/\`MJPEG\` and prevented hot pixels on dark \`Y16\` strobe-off frames from stretching into noisy gray.
-          - **\`models-v3\` symmetric lighting-resilient PAD pack (\`<=6.64%\` max APCER, \`4.80%\` video replay, \`<4%\` BPCER):**
-            - Retrained \`convnext_tiny_liveness.onnx\` (MIT) and \`dinov2_small_liveness.onnx\` (Apache-2.0) symmetrically on backlit veiling glare and morning window side-light with rebalanced weights (\`0.175 / 0.175 / 0.325 / 0.325 @ +2.09\`), cutting backlit live failures from \`27.91% -> 9.07%\` (CelebA) and \`20.57% -> 11.82%\` (LCC-FASD) while improving zero-shot CASIA-FASD (\`0.84%\` max AP, \`0.00%\` video) and NUAA BPCER (\`25.78% -> 8.56%\`).
-            - Automatic in-place \`models-v2 -> models-v3\` config migration in \`install-miru.sh\` preserves camera pins, enrollments, and TPM 2.0 keys.
-          - **Eyes-open attention & latency improvements:**
-            - Tightened \`ocec_m\` eye crop to \`0.40x0.18\` inter-ocular (matching training palpebral-fissure boxes without brow shadow; \`+30.12 pp\` live pass rate on LCC-FASD) and tuned default \`eye_open_threshold\` to \`0.30\` (eliminating relaxed-gaze stalls while rejecting \`114/114\` closed-eye frames).
-            - Overlapped \`MiniFASNet\` behind \`DINOv2-Small\`, shared one \`224x224\` crop between \`ConvNeXt\` and \`DINOv2\`, and added safe Frame-2 \`DINOv2\` carry (cutting 2-frame battery inference from \`~255 ms\` to \`~142–169 ms\`).
-            - Added \`locked_out:<secs>\` UI state broadcasts on \`ui.sock\` and guarded \`prewarm\` when paused or locked out.
+          - **Apple Silicon & Mac FaceTime camera support (#5):**
+            - Allowlisted \`apple-isp\` (Apple Silicon M-series FaceTime HD ISP) and \`facetimehd\` (Intel Mac Broadcom PCIe FaceTime HD) in \`PHYSICAL_CAMERA_DRIVERS\` and \`render_config.py\` while keeping virtual/loopback and \`/sys/devices/virtual\` rejection enforced.
+            - Updated \`backend = "auto"\` platform dispatch to prefer direct \`V4l2Camera\` before \`LibcameraCamera\` for hardware-ISP V4L2 drivers (\`apple-isp\`, \`facetimehd\`) when no explicit \`libcamera_id\` is pinned, avoiding unnecessary \`cam -l\` probing or libcamera hijacking while preserving \`libcamera\` SoftISP priority for raw-CSI drivers (\`qcom-camss\`, \`ipu6\`, etc.).
+          - **\`miru-enroll\` usability (#5):**
+            - Made enrollment error messages selectable (scrollable read-only monospace \`TextEdit\`) with a one-click **Copy** button and \`Ctrl+C\` shortcut for easier bug reporting.
+          - **Included from \`v0.3.1\`–\`v0.3.2\`:**
+            - Two-pass V4L2 exact-match format negotiation and low-res IR enroll bbox floor (\`40 px\`) plus strobed IR frame filtering (\`IrStrobeTracker\`).
+            - \`models-v3\` lighting-resilient PAD pack (\`<=6.64%\` max APCER, \`<4%\` BPCER), tightened \`ocec_m\` eye crop, and automatic in-place \`models-v2 -> models-v3\` config migration.
 
-          > Uses the \`models-v3\` model pack (~263 MB total, SHA-256 verified). Existing \`v0.2.x\` / \`v0.3.0\` enrollments and TPM 2.0 keys are preserved—no re-enrollment needed.
+          > Uses the \`models-v3\` model pack (~263 MB total, SHA-256 verified). Existing \`v0.2.x\` / \`v0.3.x\` enrollments and TPM 2.0 keys are preserved—no re-enrollment needed.
           EOF
           )"
           if gh release view "$TAG" >/dev/null 2>&1; then
