@@ -45,6 +45,7 @@ public:
     Q_INVOKABLE void continueSecondScan();
     Q_INVOKABLE void finishWithOneScan();
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void copyToClipboard(const QString &text) const;
 
 signals:
     void stateChanged();

@@ -36,6 +36,8 @@ IR_DEPTH_TOKENS = (
 )
 
 PLATFORM_CAMERA_DRIVERS = (
+    "apple-isp",
+    "facetimehd",
     "qcom-camss",
     "camss",
     "msm",

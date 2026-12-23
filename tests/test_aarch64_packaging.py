@@ -284,6 +284,25 @@ def test_render_config_py(repo_root: pathlib.Path, work_dir: pathlib.Path) -> No
         assert parsed_mipi.get("driver") == "qcom-camss", parsed_mipi
         assert "vendor_id" not in parsed_mipi, parsed_mipi
 
+        # Apple Silicon FaceTime HD Camera (Issue #5: apple-isp platform node)
+        assert "apple-isp" in render_config.PLATFORM_CAMERA_DRIVERS
+        mock_apple = work_dir / "sysfs_apple"
+        apple_dev = mock_apple / "devices" / "platform" / "soc" / "22a000000.isp"
+        v4l_apple = mock_apple / "class" / "video4linux" / "video0"
+        apple_dev.mkdir(parents=True, exist_ok=True)
+        v4l_apple.mkdir(parents=True, exist_ok=True)
+        (v4l_apple / "name").write_text("FaceTime HD Camera\n", encoding="utf-8")
+        (apple_dev / "uevent").write_text("DRIVER=apple-isp\n", encoding="utf-8")
+        (v4l_apple / "device").symlink_to(apple_dev)
+
+        cam_apple = "\n".join(render_config.detect_camera_config(sysfs_root=mock_apple))
+        parsed_apple = tomllib.loads(cam_apple)["camera"]
+        assert parsed_apple.get("device") == "/dev/video0", parsed_apple
+        assert parsed_apple.get("pin_mode") == "platform", parsed_apple
+        assert parsed_apple.get("driver") == "apple-isp", parsed_apple
+        assert parsed_apple.get("sysfs_path") == str(apple_dev.resolve()), parsed_apple
+        assert "vendor_id" not in parsed_apple, parsed_apple
+
         # Virtual device at video0 must be rejected (no fake vendor_id, no v4l2loopback)
         mock_virt = work_dir / "sysfs_virt"
         virt_dev = mock_virt / "devices" / "virtual" / "video4linux" / "video0"

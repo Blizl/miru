@@ -10,9 +10,9 @@ use face_core::camera_pin::{
     PHYSICAL_CAMERA_DRIVERS, PinError, V4L2_CAP_META_CAPTURE,
     V4L2_CAP_STREAMING, V4L2_CAP_VIDEO_CAPTURE, V4L2_CAP_VIDEO_CAPTURE_MPLANE,
     has_platform_camera_in_sysfs, has_uvcvideo_device_in_sysfs, is_allowlisted_physical_driver,
-    is_capture_capable_caps, is_ir_or_depth_format_name, is_ir_or_depth_sensor_name,
-    is_loopback_name, is_virtual_camera_name, is_virtual_sysfs_path, open_pinned_device_with_sysfs,
-    verify_sysfs_platform_pin,
+    is_capture_capable_caps, is_direct_v4l2_platform_driver, is_ir_or_depth_format_name,
+    is_ir_or_depth_sensor_name, is_loopback_name, is_virtual_camera_name, is_virtual_sysfs_path,
+    open_pinned_device_with_sysfs, verify_sysfs_platform_pin,
 };
 #[cfg(feature = "test-camera")]
 use face_core::capture::{
@@ -28,7 +28,8 @@ use face_core::capture::{
     parse_gst_device_monitor_output, parse_libcamera_location_property, parse_pw_dump_cameras,
     parse_pw_dump_cameras_with_sysfs, resolve_pipewire_runtime_dir_in, rgb24_to_rgb24,
     select_meaningful_stderr_line, select_pipewire_camera,
-    should_try_platform_backend_for_auto_device, uyvy_to_rgb24, yu12_to_rgb24,
+    should_prefer_v4l2_in_platform_chain, should_try_platform_backend_for_auto_device,
+    uyvy_to_rgb24, yu12_to_rgb24,
     yuyv_to_rgb24_strided,
 };
 #[cfg(feature = "test-camera")]
@@ -1071,4 +1072,152 @@ Failed to create /root/.cache for shader cache (Read-only file system)---disabli
         chosen.contains("DmaBufAllocator") && chosen.contains("dma-heap allocation failure"),
         "Expected real DMA allocation error instead of Mesa cache notice, got: {chosen}"
     );
+}
+
+// ============================================================================
+// 12. Apple Silicon (apple-isp) & Intel Mac (facetimehd) regression: Issue #5
+// ============================================================================
+
+#[test]
+fn apple_silicon_apple_isp_platform_pin_and_v4l2_first_dispatch() {
+    assert!(is_allowlisted_physical_driver("apple-isp"));
+    assert!(is_allowlisted_physical_driver("facetimehd"));
+    assert!(is_direct_v4l2_platform_driver("apple-isp"));
+    assert!(is_direct_v4l2_platform_driver("facetimehd"));
+    assert!(!is_direct_v4l2_platform_driver("qcom-camss"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sysfs = tmp.path();
+
+    // Exact sysfs layout from M1 MacBook Pro (Issue #5)
+    let isp_canon = create_platform_sysfs_node(
+        sysfs,
+        "video0",
+        "platform/soc/22a000000.isp",
+        "apple-isp",
+        "FaceTime HD Camera",
+    );
+
+    let info = verify_sysfs_platform_pin(
+        "video0",
+        Some("apple-isp"),
+        Some(&isp_canon.display().to_string()),
+        true,
+        sysfs,
+    )
+    .expect("apple-isp platform sysfs pin should succeed");
+    assert_eq!(info.driver, "apple-isp");
+    assert_eq!(info.card.as_deref(), Some("FaceTime HD Camera"));
+    assert!(!info.is_usb);
+    assert!(has_platform_camera_in_sysfs(sysfs, true));
+
+    // Driver mismatch and sysfs path mismatch still fail closed
+    assert!(matches!(
+        verify_sysfs_platform_pin("video0", Some("qcom-camss"), None, true, sysfs),
+        Err(PinError::DriverMismatch { .. })
+    ));
+    assert!(matches!(
+        verify_sysfs_platform_pin(
+            "video0",
+            Some("apple-isp"),
+            Some("/sys/devices/platform/soc/999999.isp"),
+            true,
+            sysfs,
+        ),
+        Err(PinError::PlatformMismatch { .. })
+    ));
+
+    // Spoofed apple-isp under /sys/devices/virtual must still be rejected
+    let virt_tmp = tempfile::tempdir().unwrap();
+    let virt_target = virt_tmp.path().join("devices/virtual/video4linux/video0");
+    let virt_v4l = virt_tmp.path().join("class/video4linux/video0");
+    fs::create_dir_all(&virt_target).unwrap();
+    fs::create_dir_all(&virt_v4l).unwrap();
+    fs::write(virt_target.join("uevent"), "DRIVER=apple-isp\n").unwrap();
+    fs::write(virt_v4l.join("name"), "FaceTime HD Camera\n").unwrap();
+    symlink(&virt_target, virt_v4l.join("device")).unwrap();
+    assert!(matches!(
+        verify_sysfs_platform_pin("video0", Some("apple-isp"), None, true, virt_tmp.path()),
+        Err(PinError::VirtualCameraRejected { .. })
+    ));
+
+    // Exact config from Issue #5 prefers V4L2 before libcamera in backend = "auto"
+    let apple_cfg = FaceConfig::from_toml_str(&base_toml_with_camera(&format!(
+        r#"
+device = "/dev/video0"
+backend = "auto"
+pin_mode = "platform"
+driver = "apple-isp"
+sysfs_path = "{}"
+modality = "auto"
+width = 640
+height = 480
+fps = 30
+reject_v4l2loopback = true
+"#,
+        isp_canon.display()
+    )))
+    .expect("parse Apple Silicon config")
+    .camera;
+    assert!(should_try_platform_backend_for_auto_device(&apple_cfg, sysfs));
+    assert!(should_prefer_v4l2_in_platform_chain(&apple_cfg, sysfs));
+
+    // Auto-detected apple-isp without explicit driver field also prefers V4L2
+    let auto_cfg = FaceConfig::from_toml_str(&base_toml_with_camera(
+        r#"
+device = "/dev/video0"
+backend = "auto"
+pin_mode = "auto"
+"#,
+    ))
+    .expect("parse auto config")
+    .camera;
+    assert!(should_prefer_v4l2_in_platform_chain(&auto_cfg, sysfs));
+
+    // Explicit libcamera_id overrides V4L2-first preference
+    let mut lc_override = apple_cfg.clone();
+    lc_override.libcamera_id = Some("/base/soc/isp@22a000000".to_string());
+    assert!(!should_prefer_v4l2_in_platform_chain(&lc_override, sysfs));
+
+    // qcom-camss continues to prefer libcamera SoftISP first
+    let camss_tmp = tempfile::tempdir().unwrap();
+    create_platform_sysfs_node(
+        camss_tmp.path(),
+        "video0",
+        "platform/soc@0/acb3000.isp",
+        "qcom-camss",
+        "Qualcomm Camera Subsystem",
+    );
+    assert!(!should_prefer_v4l2_in_platform_chain(&auto_cfg, camss_tmp.path()));
+
+    // Verify Apple Silicon V4L2 device caps (0x04200001) and single-planar 640x480 NV12 decoding
+    assert!(is_capture_capable_caps(0x0420_0001));
+    let w = 640u32;
+    let h = 480u32;
+    let mut nv12_buf = vec![180u8; (w * h) as usize];
+    nv12_buf.extend(std::iter::repeat_n(128u8, (w * h / 2) as usize));
+    let rgb = decode_v4l2_planes_to_rgb24(V4L2_PIX_FMT_NV12, w, h, &[&nv12_buf], &[w]).unwrap();
+    assert_eq!(rgb.len(), (w * h * 3) as usize);
+
+    #[cfg(feature = "test-camera")]
+    {
+        let seq_dir = tmp.path().join("seq_apple");
+        fs::create_dir_all(&seq_dir).unwrap();
+        let img = image::RgbImage::from_raw(8, 8, vec![128u8; 8 * 8 * 3]).unwrap();
+        img.save(seq_dir.join("001.png")).unwrap();
+        fs::write(
+            seq_dir.join("manifest.json"),
+            r#"{"driver": "apple-isp", "frames": ["001.png"]}"#,
+        )
+        .unwrap();
+
+        let mut replay_cfg = apple_cfg;
+        replay_cfg.mock_sysfs_dir = Some(sysfs.to_path_buf());
+        replay_cfg.test_sequence_dir = Some(seq_dir);
+        let mut sess = CameraSession::open(&replay_cfg).expect("open apple-isp replay session");
+        assert_eq!(sess.pin_info().driver, "apple-isp");
+        let frame = sess.next_frame(1000).expect("read apple-isp frame");
+        assert_eq!((frame.width, frame.height), (8, 8));
+        sess.close();
+    }
 }

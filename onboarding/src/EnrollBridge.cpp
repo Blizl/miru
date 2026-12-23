@@ -1,6 +1,8 @@
 #include "EnrollBridge.h"
 
 #include <QByteArray>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -81,6 +83,15 @@ void EnrollBridge::finishWithOneScan() {
 void EnrollBridge::cancel() {
     sendCommand("cancel");
     stopProcess();
+}
+
+void EnrollBridge::copyToClipboard(const QString &text) const {
+    if (auto *clipboard = QGuiApplication::clipboard()) {
+        clipboard->setText(text, QClipboard::Clipboard);
+        if (clipboard->supportsSelection()) {
+            clipboard->setText(text, QClipboard::Selection);
+        }
+    }
 }
 
 void EnrollBridge::sendCommand(const char *cmd) {

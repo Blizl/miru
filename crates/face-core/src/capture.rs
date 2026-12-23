@@ -3820,17 +3820,88 @@ pub fn camera_config_for_auto_ir_probe(config: &CameraConfig) -> CameraConfig {
     ir_cfg
 }
 
-fn open_platform_fallback_chain(config: &CameraConfig) -> Result<CameraSession, CaptureError> {
-    let mut errors: Vec<String> = Vec::new();
-    match LibcameraCamera::open(config) {
-        Ok(c) => return Ok(CameraSession::Libcamera(c)),
-        Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
-        Err(e) => errors.push(format!("libcamera: {e}")),
+/// Returns true when a platform camera should try `V4l2Camera` before `LibcameraCamera`
+/// in `backend = "auto"` mode (e.g. Apple Silicon `apple-isp`, whose coprocessor firmware
+/// runs the ISP and exposes ready-to-stream NV12 directly over V4L2).
+pub fn should_prefer_v4l2_in_platform_chain(config: &CameraConfig, sysfs_root: &Path) -> bool {
+    if config.backend == CameraBackend::Libcamera {
+        return false;
     }
-    match V4l2Camera::open(config) {
-        Ok(c) => return Ok(CameraSession::V4l2(c)),
-        Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
-        Err(e) => errors.push(format!("v4l2: {e}")),
+    if config
+        .libcamera_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return false;
+    }
+    if let Some(drv) = config.driver.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return camera_pin::is_direct_v4l2_platform_driver(drv);
+    }
+    if let Some(dev_str) = config.device.as_deref().filter(|d| !d.trim().is_empty()) {
+        let dev_name = Path::new(dev_str)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("video0");
+        if let Ok(info) = camera_pin::verify_sysfs_platform_pin(
+            dev_name,
+            None,
+            None,
+            config.reject_v4l2loopback,
+            sysfs_root,
+        ) {
+            return camera_pin::is_direct_v4l2_platform_driver(&info.driver);
+        }
+    }
+    if let Ok(names) = camera_pin::scan_sysfs_video_nodes(sysfs_root) {
+        let mut has_direct = false;
+        let mut has_other_platform = false;
+        for name in names {
+            if let Ok(info) = camera_pin::verify_sysfs_platform_pin(
+                &name,
+                None,
+                None,
+                config.reject_v4l2loopback,
+                sysfs_root,
+            ) && !info.is_usb
+            {
+                if camera_pin::is_direct_v4l2_platform_driver(&info.driver) {
+                    has_direct = true;
+                } else {
+                    has_other_platform = true;
+                }
+            }
+        }
+        return has_direct && !has_other_platform;
+    }
+    false
+}
+
+fn open_platform_fallback_chain(config: &CameraConfig) -> Result<CameraSession, CaptureError> {
+    let sysfs_root = camera_pin::default_sysfs_root(config);
+    let mut errors: Vec<String> = Vec::new();
+    if should_prefer_v4l2_in_platform_chain(config, sysfs_root) {
+        match V4l2Camera::open(config) {
+            Ok(c) => return Ok(CameraSession::V4l2(c)),
+            Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
+            Err(e) => errors.push(format!("v4l2: {e}")),
+        }
+        match LibcameraCamera::open(config) {
+            Ok(c) => return Ok(CameraSession::Libcamera(c)),
+            Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
+            Err(e) => errors.push(format!("libcamera: {e}")),
+        }
+    } else {
+        match LibcameraCamera::open(config) {
+            Ok(c) => return Ok(CameraSession::Libcamera(c)),
+            Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
+            Err(e) => errors.push(format!("libcamera: {e}")),
+        }
+        match V4l2Camera::open(config) {
+            Ok(c) => return Ok(CameraSession::V4l2(c)),
+            Err(e) if is_fail_closed_pin_error(&e) => return Err(e),
+            Err(e) => errors.push(format!("v4l2: {e}")),
+        }
     }
     // PipeWire requires a user session socket under /run/user/<uid>/pipewire-0, which is hidden
     // under mirud.service's ProtectHome=true sandbox; report all prior failures rather than letting

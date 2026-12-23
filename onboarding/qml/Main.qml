@@ -36,6 +36,16 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequences: [StandardKey.Copy]
+        enabled: win.stage === "error" && errTxt.selectedText.length === 0
+        onActivated: {
+            enrollBridge.copyToClipboard(enrollBridge.errorText)
+            errorCard.copied = true
+            copiedResetTimer.restart()
+        }
+    }
+
+    Shortcut {
         sequences: ["Return", "Enter", "Space"]
         onActivated: {
             if (stage === "welcome" || stage === "error") {
@@ -173,7 +183,7 @@ ApplicationWindow {
                     case "complete":
                         return "Your encrypted template is saved for " + enrollBridge.userName + " (" + enrollBridge.capturesKept + " angles)."
                     case "error":
-                        return enrollBridge.errorText
+                        return "Review or copy the error details below, then try again."
                     default:
                         return ""
                     }
@@ -183,6 +193,7 @@ ApplicationWindow {
 
         // Main center area: Omarchy info card (welcome) OR PixelRing (live) OR Error card
         Item {
+            id: centerArea
             Layout.fillWidth: true
             Layout.fillHeight: true
 
@@ -209,7 +220,7 @@ ApplicationWindow {
                             { k: "USER", v: enrollBridge.userName },
                             { k: "STORAGE", v: "ChaCha20-Poly1305 · root-only" },
                             { k: "LIVENESS", v: "4-model local PAD · zero cloud" },
-                            { k: "CAMERA", v: "USB hardware-pinned · LED off on idle" }
+                            { k: "CAMERA", v: "Hardware-pinned · LED off on idle" }
                         ]
 
                         RowLayout {
@@ -271,27 +282,121 @@ ApplicationWindow {
                 dangerColor: omarchyTheme.danger
             }
 
-            // Clean error details box
+            // Clean selectable & copyable error details box
             Rectangle {
+                id: errorCard
                 visible: win.stage === "error"
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                height: errTxt.implicitHeight + 32
+                height: Math.min(errorCardCol.implicitHeight + 28, Math.max(120, centerArea.height - 20))
                 radius: 10
                 color: omarchyTheme.surface
                 border.color: omarchyTheme.danger
                 border.width: 1
 
-                Text {
-                    id: errTxt
+                property bool copied: false
+
+                Timer {
+                    id: copiedResetTimer
+                    interval: 1500
+                    onTriggered: errorCard.copied = false
+                }
+
+                Connections {
+                    target: enrollBridge
+                    function onStateChanged() {
+                        if (win.stage !== "error") {
+                            errorCard.copied = false
+                            copiedResetTimer.stop()
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    id: errorCardCol
                     anchors.fill: parent
-                    anchors.margins: 16
-                    wrapMode: Text.WordWrap
-                    color: omarchyTheme.brightForeground
-                    font.family: "monospace"
-                    font.pixelSize: 13
-                    text: enrollBridge.errorText
+                    anchors.margins: 14
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            text: "ERROR DETAILS"
+                            color: omarchyTheme.muted
+                            font.family: "monospace"
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            id: copyErrBtn
+                            implicitHeight: 26
+                            leftPadding: 10
+                            rightPadding: 10
+                            text: errorCard.copied ? "Copied" : "Copy"
+                            onClicked: {
+                                enrollBridge.copyToClipboard(enrollBridge.errorText)
+                                errorCard.copied = true
+                                copiedResetTimer.restart()
+                            }
+
+                            contentItem: Text {
+                                text: copyErrBtn.text
+                                color: errorCard.copied
+                                       ? omarchyTheme.accentBright
+                                       : (copyErrBtn.hovered ? omarchyTheme.brightForeground : omarchyTheme.foreground)
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            background: Rectangle {
+                                radius: 6
+                                color: copyErrBtn.hovered ? omarchyTheme.background : "transparent"
+                                border.color: errorCard.copied ? omarchyTheme.accent : omarchyTheme.border
+                                border.width: 1
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: omarchyTheme.border
+                    }
+
+                    Flickable {
+                        id: errFlick
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        implicitHeight: Math.min(errTxt.contentHeight + 4, Math.max(64, centerArea.height - 96))
+                        contentWidth: width
+                        contentHeight: errTxt.contentHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        TextEdit {
+                            id: errTxt
+                            width: errFlick.width
+                            readOnly: true
+                            selectByMouse: true
+                            persistentSelection: true
+                            wrapMode: TextEdit.Wrap
+                            color: omarchyTheme.brightForeground
+                            selectionColor: omarchyTheme.accent
+                            selectedTextColor: omarchyTheme.background
+                            font.family: "monospace"
+                            font.pixelSize: 13
+                            text: enrollBridge.errorText
+                        }
+                    }
                 }
             }
         }

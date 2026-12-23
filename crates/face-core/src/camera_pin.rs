@@ -21,6 +21,8 @@ const PIX_FMT_Y10: u32 = u32::from_le_bytes(*b"Y10 ");
 const PIX_FMT_Y12: u32 = u32::from_le_bytes(*b"Y12 ");
 
 pub const PHYSICAL_CAMERA_DRIVERS: &[&str] = &[
+    "apple-isp",
+    "facetimehd",
     "qcom-camss",
     "camss",
     "msm",
@@ -37,6 +39,10 @@ pub const PHYSICAL_CAMERA_DRIVERS: &[&str] = &[
     "imx7-mipi-csis",
     "uvcvideo",
 ];
+
+/// Platform/PCIe camera drivers whose hardware ISP already exposes ready-to-stream V4L2
+/// pixel formats (e.g. NV12/YUYV) directly without requiring libcamera SoftISP.
+pub const DIRECT_V4L2_PLATFORM_DRIVERS: &[&str] = &["apple-isp", "facetimehd"];
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -195,6 +201,11 @@ pub fn is_allowlisted_physical_driver(driver: &str) -> bool {
     !norm.is_empty()
         && !is_virtual_camera_name(&norm)
         && PHYSICAL_CAMERA_DRIVERS.iter().any(|&d| d == norm)
+}
+
+pub fn is_direct_v4l2_platform_driver(driver: &str) -> bool {
+    let norm = driver.trim().to_ascii_lowercase();
+    !norm.is_empty() && DIRECT_V4L2_PLATFORM_DRIVERS.iter().any(|&d| d == norm)
 }
 
 pub fn is_virtual_sysfs_path(resolved_dev: &Path, sysfs_root: &Path) -> bool {
